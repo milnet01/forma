@@ -21,13 +21,9 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - name: Run Clippy lints
-        run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+        run: scripts/local-ci.sh --step clippy
       - name: Run Rust workspace test suite
-        run: >
-          cargo test --locked --release
-          -p forma-core -p forma-lang -p forma-cli -p forma-mcp -p forma-server -p forma-print
-          -p forma-texture
-          -- --skip test_10000_fuzzed_modeling_operations_zero_crashes_zero_nans
+        run: scripts/local-ci.sh --step test
 
   wasm-npm-smoke:
     name: WASM & npm smoke
@@ -44,7 +40,7 @@ jobs:
       - name: Install Binaryen (wasm-opt)
         run: sudo apt-get update && sudo apt-get install -y binaryen
       - name: Build WASM and run npm smoke tests
-        run: npm run build:wasm && npm test
+        run: scripts/local-ci.sh --step wasm
 
   local-path-guard:
     name: Local path guard
@@ -52,7 +48,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Check tracked files for hardcoded local paths
-        run: python3 scripts/check_local_paths.py
+        run: scripts/local-ci.sh --step paths
 
   occt-step-verify:
     name: OpenCASCADE STEP B-Rep verification
@@ -62,7 +58,5 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - uses: astral-sh/setup-uv@v5
-      - name: Build release forma CLI
-        run: cargo build --locked --release -p forma-cli
-      - name: Verify analytic B-Rep STEP exports with OpenCASCADE
-        run: uv run --python 3.12 --with cadquery-ocp python bench/verify_occt_step.py --suite
+      - name: Verify B-Rep STEP exports with OpenCASCADE
+        run: scripts/local-ci.sh --step occt

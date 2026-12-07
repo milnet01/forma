@@ -28,10 +28,14 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: fix.
   Source: planned.
 
-- 📋 [FORMA-0003] **Add a local gate script that pushes run first.**
+- ✅ [FORMA-0003] **Add a local gate script that pushes run first.**
   The pre-push hook reports no local gate (git config ants.gate.command unset). Add scripts/local-ci.sh running the ci.yml jobs we can run here (clippy -D warnings, workspace tests, wasm smoke, local path guard), set ants.gate.command, per local-gate.md.
   Share the machine (coding.md § 6, 2026-12-07): the gate script runs
   cargo with -j 4 and any pytest with -n 4, under quiet-machine.
+  Shipped 2026-12-07: scripts/local-ci.sh runs all five ci.yml checks
+  (clippy, tests, wasm smoke, path guard, OCCT STEP), and ci.yml calls
+  it per job. Hook keys are committed in .ants/gate.conf; --docs runs
+  the path guard.
   **Layman:** Makes every push run the same checks GitHub would, on this machine first.
   Kind: implement.
   Source: planned.
