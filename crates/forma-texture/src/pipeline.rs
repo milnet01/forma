@@ -146,6 +146,8 @@ pub fn run(req: &Request) -> Result<Outcome, Failure> {
 }
 
 /// Write the outputs `run` built.
+/// Never create missing folders here: `Roots::check` resolves `missing/../x` lexically,
+/// which is safe only because the write then fails on the missing folder.
 pub fn write_outputs(req: &Request, outcome: &Outcome) -> Result<(), Failure> {
     std::fs::write(&req.out, &outcome.glb)
         .map_err(|e| Failure::error(format!("cannot write '{}': {e}", req.out.display())))?;

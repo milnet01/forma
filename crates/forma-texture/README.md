@@ -12,12 +12,14 @@ Design and rules: [FORMA-0001](../../docs/specs/FORMA-0001-texture-addon.md).
 
 ## Build and install
 
-You need a Rust toolchain (1.82 or newer). From the root of the Forma
-repository:
+You need a Rust toolchain (1.82 or newer). The add-on lives on the
+`ants-integration` branch of the fork:
 
 ```sh
+git clone -b ants-integration https://github.com/milnet01/forma.git
+cd forma
 cargo build --release -p forma-texture
-install -m 755 target/release/forma-texture ~/.local/bin/
+install -D -m 755 target/release/forma-texture ~/.local/bin/forma-texture
 ```
 
 The examples below assume `~/.local/bin` is on your `PATH`.
@@ -60,7 +62,9 @@ check fails, it prints `ERR: ...` and writes nothing.
 - `--camera` takes `iso` (the default), `front`, `back`, `left`,
   `right` or `top`, which frame the whole model automatically. For a known
   position, give `{"eye":[x,y,z],"target":[x,y,z],"fov":40,"up":[0,0,1]}`:
-  `fov` is vertical, in degrees, and `fov` and `up` are optional.
+  `fov` is vertical, in degrees, above 1 and below 170; `fov` and `up`
+  are optional. `eye` must differ from `target`, and `up` must not point
+  along the view.
 - `--unit` sets the script's starting unit (default metres; a script's own
   `units("mm")` also changes it).
 - Without `--scene`, only the part the script modified last is exported, as
@@ -99,8 +103,13 @@ add-on converts for you.
 - Each key under `materials` is a name given with `mat("name", ...)` in the
   script. A key the exported model does not have stops the call, and the
   message lists the names it does have. Unknown fields anywhere are refused.
-- Every map is optional. `orm` packs three maps in one picture: red is
-  occlusion, green roughness, blue metallic.
+- A material's keys are `base`, `normal`, `orm`, `emissive`, `project`,
+  `axis`, `tile` and `alpha`. Every map is optional. `orm` packs three
+  maps in one picture: red is occlusion, green roughness, blue metallic.
+  `emissive` is the glow picture.
+- `alpha` makes a cut-out: `{"mode": "mask", "cutoff": 0.5}`. `mask` is the
+  only mode; pixels whose alpha is below `cutoff` (0 to 1, default 0.5)
+  are not drawn.
 - Images are PNG or JPEG files on disk, checked by their content, at most
   32 MiB each and 256 MiB together. They are embedded byte for byte.
   Relative paths resolve against the set file's folder.
@@ -108,11 +117,13 @@ add-on converts for you.
   the picture's own colours.
 - `tile` is the size of one picture repeat, in the script's unit (default 1).
   `project` is `box` (the default; each face takes its nearest axis),
-  `cylinder` (around `axis`, default `z`, through the part's centre) or
+  `cylinder` (around `axis`: `x`, `y` or `z`, default `z`, through the
+  part's centre) or
   `keep` (the script's own UVs; `unwrap()` must be the part's last op,
   because `cut`, `bevel` and `subsurf` drop UVs).
 - Decals are single-sided, alpha-masked rectangles: `at`, `normal`, `up`
-  and `size` are in the script's unit, Z-up. `lift` raises a decal off the
+  and `size` are in the script's unit, Z-up. `up` defaults to `[0, 0, 1]`
+  and must not be parallel to `normal`. `lift` raises a decal off the
   surface, in the script's unit; its default is 0.2 mm, converted. `cutoff`
   defaults to 0.5. At most 256 decals, each with its own name.
 
@@ -133,4 +144,6 @@ whole script. Programs that do not speak MCP run the command line instead.
 
 The preview shows base colour and emissive maps, cut-outs and decals. Normal
 and ORM maps, and the metallic and roughness settings, have no effect on it.
-See-through (`BLEND`) materials draw as solid.
+See-through (`BLEND`) materials draw as solid. With `--render`, an image
+wider or taller than 8192 pixels is refused, since the preview must decode
+it.
