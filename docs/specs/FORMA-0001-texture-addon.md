@@ -1,7 +1,7 @@
 <!-- ants-spec-format: 1 -->
 # FORMA-0001 — Add an opt-in texture add-on crate
 
-**Status:** accepted (2026-12-07).
+**Status:** built (2026-12-07).
 **Kind:** implement.
 **Source:** ROADMAP FORMA-0001 (user, 2026-12-07; needs gathered from the RetroDB, Vestige, UT Ants and DOOM Ants sessions the same day).
 
