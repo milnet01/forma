@@ -475,5 +475,7 @@ Rows live in `../reviews/FORMA-0001-texture-addon-loop-log.md`.
 
 - Answered (Vestige, 2026-12-07): Vestige uses `TANGENT` when present and
   computes its own only when it is missing. Tangents stay as §4.3 says.
-- Which model format does DOOM Ants' engine load? If it is not `.glb`, a
-  converter is a separate item.
+- Answered (DOOM Ants, 2026-12-07): its engine loads its own `.dmdl`
+  format, with textures as PNGs listed in a materials table, and turned
+  down glTF on purpose. A `.glb` to `.dmdl` converter would be a
+  separate item; none is queued.
