@@ -1,25 +1,23 @@
 # MCP, JS/TS/Edge, and HTTP API reference
 
-The JavaScript and HTTP sections describe [Forma v0.4.5](https://github.com/wrong-nebula/forma/tree/v0.4.5). The MCP tool table below describes the native and npm servers on [main at `16fb483`](https://github.com/wrong-nebula/forma/tree/16fb483ba01b82baa3f8932ff095f8f5e8aaaa1f).
+Exact interface contracts verified against `wrong-nebula/forma` `v0.4.6` (`crates/forma-mcp/src/main.rs`, `bin/forma-mcp.mjs`, `lib/edge.mjs`, `lib/workerd.mjs`, `lib/index.mjs`, `lib/index.d.ts`, and `crates/forma-server/src/main.rs`).
 
 ## MCP stdio JSON-RPC 2.0 API
 
 - **Executables**: native `forma-mcp` (`crates/forma-mcp`) or npm WASM `forma-3d-mcp` / `forma-3d mcp` (`bin/forma-mcp.mjs`).
 - **Transport**: newline-delimited JSON-RPC 2.0 over stdin/stdout.
 - **Protocol version**: `"2024-11-05"`.
-- **Server identity**: `{ "name": "forma-mcp", "version": "0.4.5" }`.
+- **Server identity**: `{ "name": "forma-mcp", "version": "0.4.6" }`.
 - **Supported methods**: `initialize`, `ping`, `tools/list`, `tools/call`.
 - **Token budget**: The contributor ceiling is fewer than 800 `o200k` tokens across all four tool definitions.
 - **File-access roots (opt-in)**: start either server with `--root DIR` (repeatable) or `FORMA_MCP_ROOT=DIR[:DIR]` to confine `eval.out`, `export.path`/`paths`, and (npm server) `load()`/`import()` files to those folders. Symlinks are resolved and `..` is collapsed before the check; a request with any path outside the roots is refused whole, before anything is written. Without a root the servers keep their unrestricted behaviour. Recommended whenever an agent can be steered by untrusted content.
 
 ### MCP tools
 
-In the v0.4.5 release, `tools/list` omits `eval.part` and advertises `eval.view` as a string. The main-branch schema includes `eval.part` and lists the supported views. Query `tools/list` on the running server to check which arguments it advertises.
-
 | Tool | Arguments | Defaults / behavior |
 | --- | --- | --- |
 | `eval` | `{ code: string, strict?: boolean, out?: string[], part?: string, scene?: boolean, size?: integer, view?: "quad" \| "front" \| "back" \| "right" \| "left" \| "top" \| "iso" }` | `strict` defaults to `true`. Executes `Forma-Pipe` transactionally with auto-rollback on error or strict invariant failure. Scalar variables persist across calls (and roll back with `tx`); `_`-prefixed mesh vars stay local. Embeds `SPEC_PIPE` in the tool description. `out` exports or renders the listed paths in the same call (`.png` also returns inline). `scene: true` includes all named parts; `size` and `view` apply to fused previews. |
-| `inspect` | `{ topic?: "deform" \| "curves" \| "uv" \| "remesh" \| "scene", part?: string, lint?: boolean }` | With no `topic`, `part`, or `lint`, returns compact scene state, invariants, and tags. `part` returns that part's compiled features. `lint: true` runs Layer A craftsmanship checks and the pairwise contact graph. With `topic`, returns the domain specification for that topic. |
+| `inspect` | `{ topic?: "deform" \| "curves" \| "uv" \| "normals" \| "remesh" \| "scene", part?: string, lint?: boolean }` | With no `topic`, `part`, or `lint`, returns compact scene state, invariants, and tags. `part` returns that part's compiled features. `lint: true` runs Layer A craftsmanship checks and the pairwise contact graph. With `topic`, returns the domain specification for that topic. |
 | `tx` | `{ action: "checkpoint" \| "rollback" \| "undo" \| "reset", tag?: string }` | `tag` defaults to `"default"`. Mutates or restores O(1) `Arc<PolyMesh>` scene snapshots (including scalar variables and `Scene.unit`). |
 | `export` | `{ path?: string, paths?: string[], part?: string, scene?: boolean, size?: integer, view?: "quad" \| "front" \| "back" \| "right" \| "left" \| "top" \| "iso" }` | Writes `.glb`, `.step`, `.3mf`, `.stl`, `.obj`, `.svg`, `.blend` (via local Blender bridge), or `.png` (`size` defaults to `512`). Provide `path` and/or a non-empty `paths` array; omitting both returns `ERR: missing 'path' or non-empty 'paths'`. Named `view` selects the PNG camera. When `scene: true`, exports or renders all named parts together. |
 
@@ -90,7 +88,7 @@ Binary built with `cargo build --profile static-release -p forma-server` (exclud
 
 | Method and path | Request | Response |
 | --- | --- | --- |
-| `GET /health` | None | `200 OK` JSON: `{"status":"ok","version":"0.4.5","workers":N}` |
+| `GET /health` | None | `200 OK` JSON: `{"status":"ok","version":"0.4.6","workers":N}` |
 | `GET /spec` | Optional query `gbnf=1`, `dialect=compact`, or `topic=<name>` | `200 OK` `text/plain; charset=utf-8` |
 | `POST /v1/eval` | JSON `{ code, strict?, dialect?, format?, size?, part?, unit?, assets? }` | `format="json"` (default) returns JSON (`ok`, `elapsed_ms`, `text`, `parts`, `diff`, `warnings`); `format="text"` returns `text/plain`; `glb`, `obj`, `stl`, `3mf`, `step`/`stp`, `png`, `svg` return binary + `X-Forma-*` headers. |
 | `POST /v1/process` | JSON `{ asset_base64, input_format?, output_format?, size?, yup?, scale?, center_z0?, decimate?, target_faces?, unit? }` | `scale` accepts a uniform number or `[sx, sy, sz]`; `target_faces` works with or without `decimate`. Returns binary mesh/render (`output_format` defaults to `"glb"`) + `X-Forma-*` headers. |

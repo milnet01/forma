@@ -54,8 +54,20 @@ fn is_opt_kw(tok: &str) -> bool {
     matches!(tok, "@" | "z0" | "ax" | "rot")
 }
 
+fn parse_axis_tok(tok: &str) -> Option<char> {
+    match tok {
+        "x" => Some('x'),
+        "y" => Some('y'),
+        "z" => Some('z'),
+        "X" => Some('X'),
+        "Y" => Some('Y'),
+        "Z" => Some('Z'),
+        _ => None,
+    }
+}
+
 fn is_axis_tok(tok: &str) -> bool {
-    matches!(tok, "x" | "y" | "z" | "X" | "Y" | "Z")
+    parse_axis_tok(tok).is_some()
 }
 
 /// Parse a primitive expression starting at `tokens[idx]`, returning `(mesh, next_idx, multi_at)`.
@@ -242,8 +254,14 @@ fn parse_prim(
             "ax" => {
                 idx += 1;
                 match tokens.get(idx) {
-                    Some(t) if is_axis_tok(t) => axis = t.chars().next().unwrap(),
-                    Some(t) => return Err(format!("line {line}: ax: invalid axis '{t}' (usage: ax x|y|z)")),
+                    Some(t) => match parse_axis_tok(t) {
+                        Some(a) => axis = a,
+                        None => {
+                            return Err(format!(
+                                "line {line}: ax: invalid axis '{t}' (usage: ax x|y|z)"
+                            ));
+                        }
+                    },
                     None => return Err(format!("line {line}: ax requires x|y|z")),
                 }
                 idx += 1;

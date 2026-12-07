@@ -1,6 +1,6 @@
 # Language, units, and formats reference
 
-Authoritative specification for Forma's two modeling dialects, semantic selectors, progressive topic extensions, unit system, and import/export formats (`v0.4.5`). For the exact live compiled prompt text, run `forma spec` or `npx forma-3d spec`.
+Authoritative specification for Forma's two modeling dialects, semantic selectors, progressive topic extensions, unit system, and import/export formats (`v0.4.6`). For the exact live compiled prompt text, run `forma spec` or `npx forma-3d spec`.
 
 ## Coordinate system and evaluation rules
 

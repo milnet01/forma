@@ -28,7 +28,7 @@ curl -s http://127.0.0.1:8080/health
 Expected response:
 
 ```json
-{"status":"ok","version":"0.4.5","workers":4}
+{"status":"ok","version":"0.4.6","workers":4}
 ```
 
 ## Option B: Deploy the `FROM scratch` Docker image (AWS, Cloudflare, Cloud Run, Fly.io)
@@ -36,8 +36,8 @@ Expected response:
 The repository [`Dockerfile`](../../Dockerfile) builds static `musl` binaries (`forma-server` and `forma` using `--profile static-release`) and copies them into `FROM scratch` (`< 5 MB` final image) with `FORMA_BIND=0.0.0.0:8080` and port `8080` exposed:
 
 ```bash
-docker build -t forma-server:0.4.5 .
-docker run --rm -p 8080:8080 -e FORMA_WORKERS=4 forma-server:0.4.5
+docker build -t forma-server:0.4.6 .
+docker run --rm -p 8080:8080 -e FORMA_WORKERS=4 forma-server:0.4.6
 ```
 
 Because the container requires zero GPU and ~15 MB RAM, it deploys directly to **AWS ECS/Fargate/App Runner**, **Cloudflare Containers**, **Google Cloud Run**, **Azure Container Apps**, **Fly.io**, **Railway**, and **Render**.

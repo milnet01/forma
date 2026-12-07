@@ -1,6 +1,6 @@
 # Forma Documentation
 
-Forma (`v0.4.5`) is a headless, pure-Rust 3D polyhedral modeling engine built for AI agents, edge runtimes, CI pipelines, and developers. It runs through a native CLI (`forma`), a zero-dependency universal npm WASM package (`forma-3d` for Node.js, Cloudflare Workers, Edge, and browsers), an MCP stdio server (`forma-mcp` / `forma-3d-mcp`), an opt-in HTTP microservice (`forma-server`), and an offline Python sandbox kit (`sandbox/forma.py`).
+Forma (`v0.4.6`) is a headless, pure-Rust 3D polyhedral modeling engine built for AI agents, edge runtimes, CI pipelines, and developers. It runs through a native CLI (`forma`), a zero-dependency universal npm WASM package (`forma-3d` for Node.js, Cloudflare Workers, Edge, and browsers), an MCP stdio server (`forma-mcp` / `forma-3d-mcp`), an opt-in HTTP microservice (`forma-server`), and an offline Python sandbox kit (`sandbox/forma.py`).
 
 ```mermaid
 flowchart LR

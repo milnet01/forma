@@ -1,6 +1,6 @@
 # CLI reference (forma and forma-3d)
 
-Forma ships two command-line executables backed by the same `forma-lang` and `forma-core` crates (`v0.4.5`):
+Forma ships two command-line executables backed by the same `forma-lang` and `forma-core` crates (`v0.4.6`):
 
 - `forma`: native Rust binary compiled from `crates/forma-cli/src/main.rs`.
 - `forma-3d` (alias `forma` inside the npm package): Node.js (`>=18.0.0`) WebAssembly wrapper at `bin/forma.mjs`.
@@ -15,7 +15,7 @@ Forma ships two command-line executables backed by the same `forma-lang` and `fo
 | `draw` | Yes | Yes | Evaluate a script and generate a 3-view orthographic SVG blueprint (`--out blueprint.svg` required; pass `--scene` for all parts). |
 | `spec` | Yes | Yes | Print the compiled `Forma-Pipe` or `Forma-DSL` specification, a progressive `--topic` spec, or the `--gbnf` grammar. |
 | `mcp` | Separate binary (`forma-mcp`) | Yes (`forma-3d mcp` / `forma-3d-mcp`) | Start the stdio JSON-RPC 2.0 MCP server. |
-| `version` / `--version` / `-V` | Yes | Yes | Print the CLI version string (`forma 0.4.5`). |
+| `version` / `--version` / `-V` | Yes | Yes | Print the CLI version string (`forma 0.4.6`). |
 | `help` / `--help` / `-h` | Yes | Yes | Print usage summary. |
 
 ## `eval` options
