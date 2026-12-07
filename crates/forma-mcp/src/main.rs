@@ -104,10 +104,26 @@ fn check_inside_roots(roots: &[PathBuf], p: &str, what: &str) -> Result<(), Stri
     ))
 }
 
+/// A fresh scene whose script `load()`/`import()` reads obey the --root folders.
+/// One root becomes core's import root; several cannot be expressed in core, so
+/// file imports are switched off.
+fn new_scene(roots: &[PathBuf]) -> Scene {
+    let mut scene = Scene::new();
+    match roots {
+        [] => {}
+        [one] => scene.fs_import_root = Some(one.clone()),
+        _ => scene.allow_fs_import = false,
+    }
+    scene
+}
+
+fn allowed_roots() -> &'static [PathBuf] {
+    ROOTS.get().map(Vec::as_slice).unwrap_or(&[])
+}
+
 fn check_out_paths(paths: &[String]) -> Result<(), String> {
-    let roots = ROOTS.get().map(Vec::as_slice).unwrap_or(&[]);
     for p in paths {
-        check_inside_roots(roots, p, "output path")?;
+        check_inside_roots(allowed_roots(), p, "output path")?;
     }
     Ok(())
 }
@@ -535,7 +551,7 @@ fn handle_tool_call(scene: &mut Scene, name: &str, args: &Value) -> ToolCallResu
                     .map(|_| format!("OK undo\n{}", scene.observe(0.0, None).text))
                     .map_err(|e| e.to_string()),
                 "reset" => {
-                    *scene = Scene::new();
+                    *scene = new_scene(allowed_roots());
                     Ok("OK scene reset".into())
                 }
                 _ => Err(format!(
@@ -678,7 +694,7 @@ fn main() {
     let _ = ROOTS.set(parse_roots_from(std::env::args().skip(1), std::env::var("FORMA_MCP_ROOT").ok()));
     let stdin = io::stdin();
     let stdout = io::stdout();
-    let mut scene = Scene::new();
+    let mut scene = new_scene(allowed_roots());
     let mut rec_seq: u64 = 0;
 
     loop {
@@ -812,6 +828,45 @@ mod tests {
         }
         assert!(check_inside_roots(&[], abs_out.to_str().unwrap(), "output path").is_ok());
         assert!(parse_roots_from(Vec::<String>::new(), None).is_empty());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn root_confinement_limits_script_loads() {
+        let base = std::env::temp_dir().join(format!("forma_mcp_load_root_{}", std::process::id()));
+        let root = base.join("root");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let tetra = "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nf 1 3 2\nf 1 2 4\nf 1 4 3\nf 2 3 4\n";
+        let inside_obj = root.join("in.obj");
+        let outside_obj = outside.join("out.obj");
+        std::fs::write(&inside_obj, tetra).unwrap();
+        std::fs::write(&outside_obj, tetra).unwrap();
+        let load = |scene: &mut Scene, p: &Path| {
+            let code = format!("a = load(\"{}\")", p.to_str().unwrap().replace('\\', "/"));
+            handle_tool_call(scene, "eval", &json!({ "code": code }))
+        };
+
+        let roots = parse_roots_from(["--root", root.to_str().unwrap()], None);
+        let mut scene = new_scene(&roots);
+        let ok = load(&mut scene, &inside_obj);
+        assert!(!ok.is_error, "{}", ok.text);
+        let refused = load(&mut scene, &outside_obj);
+        assert!(refused.is_error, "load outside --root must fail: {}", refused.text);
+        assert!(refused.text.contains("escapes allowed directory"), "{}", refused.text);
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside_obj, root.join("link.obj")).unwrap();
+            assert!(load(&mut scene, &root.join("link.obj")).is_error);
+        }
+
+        // Several roots cannot be expressed in core, so file loads are refused.
+        let two = parse_roots_from(["--root", root.to_str().unwrap(), "--root", outside.to_str().unwrap()], None);
+        assert!(load(&mut new_scene(&two), &inside_obj).is_error);
+
+        // No --root keeps the previous, unrestricted behaviour.
+        assert!(!load(&mut new_scene(&[]), &outside_obj).is_error);
         let _ = std::fs::remove_dir_all(&base);
     }
 

@@ -22,8 +22,10 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: implement.
   Source: user.
 
-- 📋 [FORMA-0002] **Limit native load() and import() reads to the MCP --root folders.**
+- ✅ [FORMA-0002] **Limit native load() and import() reads to the MCP --root folders.**
   PR #273 limits writes only; native forma-mcp still reads any .obj/.stl/.glb named in load(). Follow-up 1 in upstream issue #272. Fix with a test, then offer upstream.
+  Shipped 2026-12-07: one --root becomes core's import root; several
+  switch file loads off, as forma-texture does. Upstream PR not yet offered.
   **Layman:** Stops an agent from pulling model files from anywhere on the computer into a scene.
   Kind: fix.
   Source: planned.
