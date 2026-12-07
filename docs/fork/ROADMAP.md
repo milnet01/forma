@@ -1,0 +1,20 @@
+<!-- ants-roadmap-format: 1 -->
+<!-- Generated from the Ants Terminal roadmap store. Edit it with roadmap_log; hand edits are discarded by the next write. -->
+<!-- ants-roadmap-id-high-water: FORMA=2 -->
+# Forma (fork) — Roadmap
+
+Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.md`.
+
+## FP01 — Texture add-on and first fixes
+
+- 📋 [FORMA-0001] **Texture add-on crate for Forma.**
+  Opt-in workspace crate, excluded from default-members, so upstream core keeps 0 bytes and 0 tokens (CONTRIBUTING.md rule 4). Covers image textures (baseColorTexture), alpha MASK, tiling PBR maps (normal, roughness/ORM, emissive) and small label decals, exported in .glb. Needs from RetroDB, Vestige, UT Ants and DOOM Ants (replies 2026-12-07). Needs a spec first.
+  **Layman:** Lets Forma models carry real textures: pictures, labels, see-through cut-outs and surface detail.
+  Kind: implement.
+  Source: user.
+
+- 📋 [FORMA-0002] **Limit native load() and import() reads to the MCP --root folders.**
+  PR #273 limits writes only; native forma-mcp still reads any .obj/.stl/.glb named in load(). Follow-up 1 in upstream issue #272. Fix with a test, then offer upstream.
+  **Layman:** Stops an agent from pulling model files from anywhere on the computer into a scene.
+  Kind: fix.
+  Source: planned.

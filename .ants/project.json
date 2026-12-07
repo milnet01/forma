@@ -1,0 +1,8 @@
+{
+    "_comment": "Fork-only, on the ants-integration branch. The root ROADMAP.md is the upstream author's; ours is docs/fork/ROADMAP.md.",
+    "id_format": {
+        "prefix": "FORMA"
+    },
+    "roadmap": "docs/fork/ROADMAP.md",
+    "specs_dir": "docs/specs"
+}
