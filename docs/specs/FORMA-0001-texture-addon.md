@@ -473,8 +473,7 @@ Rows live in `../reviews/FORMA-0001-texture-addon-loop-log.md`.
 
 ## 14. Open questions
 
-- Does Vestige's tinygltf loader use `TANGENT` when present, or always
-  compute its own? Either works with §4.3. The answer only decides whether
-  tangents should be optional.
+- Answered (Vestige, 2026-12-07): Vestige uses `TANGENT` when present and
+  computes its own only when it is missing. Tangents stay as §4.3 says.
 - Which model format does DOOM Ants' engine load? If it is not `.glb`, a
   converter is a separate item.
