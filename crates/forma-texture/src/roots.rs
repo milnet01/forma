@@ -17,9 +17,10 @@ impl Roots {
         if self.0.is_empty() {
             return Ok(());
         }
-        let real = canonical_path(p);
-        if self.0.iter().any(|root| real.starts_with(root)) {
-            return Ok(());
+        if let Some(real) = resolve(p, 0) {
+            if self.0.iter().any(|root| real.starts_with(root)) {
+                return Ok(());
+            }
         }
         let list: Vec<String> = self.0.iter().map(|r| r.display().to_string()).collect();
         Err(format!(
@@ -40,14 +41,27 @@ impl Roots {
     }
 }
 
-/// Resolve symlinks on the nearest existing ancestor, so a link cannot point out of a root,
-/// then collapse any `.` and `..` left in the part that does not exist yet.
+/// Most symlinks followed while resolving one path, as Linux's own limit.
+const MAX_LINK_HOPS: usize = 40;
+
+/// Where `p` really points: symlinks resolved on the nearest existing ancestor, and any
+/// `.` and `..` collapsed in the part that does not exist yet. Falls back to the plain
+/// absolute path when it cannot be resolved; `Roots::check` refuses that case instead.
 pub fn canonical_path(p: &Path) -> PathBuf {
-    let abs = if p.is_absolute() {
+    resolve(p, 0).unwrap_or_else(|| normalize_lexically(&absolute(p)))
+}
+
+fn absolute(p: &Path) -> PathBuf {
+    if p.is_absolute() {
         p.to_path_buf()
     } else {
         std::env::current_dir().unwrap_or_default().join(p)
-    };
+    }
+}
+
+/// `None` for a symlink loop or an unreadable link.
+fn resolve(p: &Path, hops: usize) -> Option<PathBuf> {
+    let abs = absolute(p);
     let mut cur = abs.as_path();
     let mut tail: Vec<std::ffi::OsString> = Vec::new();
     loop {
@@ -56,14 +70,30 @@ pub fn canonical_path(p: &Path) -> PathBuf {
             for part in tail.iter().rev() {
                 out.push(part);
             }
-            return normalize_lexically(&out);
+            return Some(normalize_lexically(&out));
+        }
+        // A link whose target does not exist yet (or a loop) fails canonicalize, but
+        // writing through it would follow it: resolve its target instead.
+        let is_link = std::fs::symlink_metadata(cur).is_ok_and(|m| m.file_type().is_symlink());
+        if is_link {
+            if hops >= MAX_LINK_HOPS {
+                return None;
+            }
+            let target = std::fs::read_link(cur).ok()?;
+            let mut next = cur
+                .parent()
+                .map_or_else(PathBuf::new, |dir| dir.join(&target));
+            for part in tail.iter().rev() {
+                next.push(part);
+            }
+            return resolve(&next, hops + 1);
         }
         match (cur.parent(), cur.file_name()) {
             (Some(parent), Some(name)) => {
                 tail.push(name.to_os_string());
                 cur = parent;
             }
-            _ => return normalize_lexically(&abs),
+            _ => return Some(normalize_lexically(&abs)),
         }
     }
 }

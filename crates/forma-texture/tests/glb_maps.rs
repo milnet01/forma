@@ -78,6 +78,31 @@ fn mask_replaces_core_blend() {
 }
 
 #[test]
+fn front_face_tangent_points_right_with_bitangent_up() {
+    // The model's -Y face is the export frame's +Z face. Box UVs run u along +X and v down
+    // the picture, so glTF's bitangent cross(N, T) * w must point up (+Y): w = +1.
+    let (_, glb) = run_ok(&request(
+        r#"a = box(1,1,1) | mat("stone")"#,
+        all_maps(),
+        scratch("tangent-sign").join("a.glb"),
+    ));
+    let mut checked = 0;
+    for (_, p) in primitives_of(&glb, materials_named(&glb, "stone")[0]) {
+        let nrm = attr(&glb, &p, "NORMAL", 3);
+        let tan = attr(&glb, &p, "TANGENT", 4);
+        for v in 0..nrm.len() / 3 {
+            if nrm[3 * v + 2] > 0.99 {
+                let t = &tan[4 * v..4 * v + 4];
+                assert!(t[0] > 0.99, "tangent should be +X, got {t:?}");
+                assert_eq!(t[3], 1.0, "w should be +1 so the bitangent points up");
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 0, "no front-face vertices found");
+}
+
+#[test]
 fn normal_mapped_primitives_carry_unit_orthogonal_tangents() {
     let (_, glb) = run_ok(&request(
         r#"a = box(1,1,1) | mat("stone")"#,

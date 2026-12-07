@@ -466,7 +466,9 @@ pub fn compute_tangents(pos: &[f32], nrm: &[f32], uv: &[f32], indices: &[u32]) -
         .unwrap_or([0.0, 0.0, 1.0]);
         let ortho = sub(tan[v], scale(n, dot(n, tan[v])));
         let t = normalize(ortho).unwrap_or_else(|| any_perpendicular(n));
-        let w = if dot(cross(n, t), bit[v]) < 0.0 {
+        // `bit` is dP/dv, and glTF's v runs down the picture while a normal map's green
+        // channel points up it, so glTF's bitangent cross(N, T) * w must oppose `bit`.
+        let w = if dot(cross(n, t), bit[v]) > 0.0 {
             -1.0
         } else {
             1.0

@@ -99,6 +99,25 @@ fn output_paths_outside_are_refused() {
 }
 
 #[test]
+fn a_dangling_symlink_out_of_the_root_is_refused() {
+    let l = layout("roots-dangling");
+    let target = l.outside.join("not-yet.glb");
+    std::os::unix::fs::symlink(&target, l.root.join("dangle.glb")).expect("symlink");
+    let req = confined(&l, "in.png", l.root.join("dangle.glb"));
+    let result = run(&req).and_then(|o| forma_texture::pipeline::write_outputs(&req, &o));
+    assert!(
+        !target.exists(),
+        "the write followed the link out of the root"
+    );
+    let err = result.expect_err("a link pointing outside the root");
+    assert!(
+        err.message.contains("outside the allowed --root"),
+        "{}",
+        err.message
+    );
+}
+
+#[test]
 fn script_load_outside_is_refused() {
     let l = layout("roots-load");
     let mut req = confined(&l, "in.png", l.root.join("a.glb"));

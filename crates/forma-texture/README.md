@@ -10,31 +10,75 @@ Core Forma does not change. The crate is not in the workspace's
 `default-members`, so a plain `cargo build` does not build it.
 Design and rules: [FORMA-0001](../../docs/specs/FORMA-0001-texture-addon.md).
 
-## Build
+## Build and install
+
+You need a Rust toolchain (1.82 or newer). From the root of the Forma
+repository:
 
 ```sh
 cargo build --release -p forma-texture
+install -m 755 target/release/forma-texture ~/.local/bin/
 ```
 
-The binary is `target/release/forma-texture`.
+The examples below assume `~/.local/bin` is on your `PATH`.
 
-## Use from the command line
+## A first textured model
+
+Three files in one folder: a script, a texture set, and a picture
+(`brick.png`, any PNG or JPEG).
+
+`crate.forma` — the script. `mat("wood", ...)` names the material the
+texture set refers to; `color=(1,1,1)` keeps the picture's own colours.
+The script language is described in Forma's `SKILL.md` and `llms.txt`.
+
+```text
+a = box(1, 1, 1) | mat("wood", color=(1,1,1))
+```
+
+`set.json` — the texture set:
+
+```json
+{ "materials": { "wood": { "base": "brick.png", "tile": 0.5 } } }
+```
+
+Run:
 
 ```sh
-forma-texture eval --textures set.json --out crate.glb --render crate.png --camera iso crate.forma
+forma-texture eval --textures set.json --out crate.glb --render crate.png --camera front crate.forma
 ```
 
+This writes `crate.glb` and the preview `crate.png`, and prints Forma's
+summary of the model followed by one line per material and decal. If any
+check fails, it prints `ERR: ...` and writes nothing.
+
+## Command-line options
+
+- The script is a file argument, or `-` (or nothing) to read standard input.
 - `--out` must end in `.glb`; other formats cannot carry textures.
-- `--render` writes a preview. `--camera` takes `iso`, `front`, `back`,
-  `left`, `right`, `top`, or `{"eye":[x,y,z],"target":[x,y,z],"fov":40,"up":[0,0,1]}`
-  in model units. `--size` sets the preview's side in pixels (default 768).
-- `--scene` exports every part and instance, as in core `forma`.
-- `--root DIR` (repeatable) limits every file read and write to those
-  folders. The script's own `load()` is limited to the one root; with several
-  roots, `load()` from disk is switched off.
+- `--render` writes a preview and must end in `.png`. `--size` sets its
+  side in pixels: default 768, kept between 16 and 4096.
+- `--camera` takes `iso` (the default), `front`, `back`, `left`,
+  `right` or `top`, which frame the whole model automatically. For a known
+  position, give `{"eye":[x,y,z],"target":[x,y,z],"fov":40,"up":[0,0,1]}`:
+  `fov` is vertical, in degrees, and `fov` and `up` are optional.
+- `--unit` sets the script's starting unit (default metres; a script's own
+  `units("mm")` also changes it).
+- Without `--scene`, only the part the script modified last is exported, as
+  in core `forma`. Give `--scene` to export every part and instance.
+- Strict checks are on by default: a model that is not watertight stops the
+  call with exit code 3. `--no-strict` turns them off.
+- `--root DIR` (repeatable) refuses any file read or written outside those
+  folders. The script's own `load()` is limited to the one root; with
+  several roots, `load()` from disk is switched off.
 - Exit codes: 0 success, 1 error, 2 usage, 3 strict check failed.
 
 `forma-texture spec` prints a one-screen reference.
+
+## Coordinates
+
+Scripts, decal positions and the camera all use the script's unit with Z up.
+The `.glb` is written in metres with Y up, as core Forma writes it; the
+add-on converts for you.
 
 ## The texture set
 
@@ -53,31 +97,37 @@ forma-texture eval --textures set.json --out crate.glb --render crate.png --came
 ```
 
 - Each key under `materials` is a name given with `mat("name", ...)` in the
-  script. A key the exported model does not have stops the call.
-- Every map is optional. Images must be PNG or JPEG, at most 32 MiB each, and
-  are embedded byte for byte. Relative paths resolve against the set file's
-  folder.
+  script. A key the exported model does not have stops the call, and the
+  message lists the names it does have. Unknown fields anywhere are refused.
+- Every map is optional. `orm` packs three maps in one picture: red is
+  occlusion, green roughness, blue metallic.
+- Images are PNG or JPEG files on disk, checked by their content, at most
+  32 MiB each and 256 MiB together. They are embedded byte for byte.
+  Relative paths resolve against the set file's folder.
 - `mat()`'s colour tints the `base` picture. Use `color=(1,1,1)` to keep
   the picture's own colours.
-- `tile` is the size of one picture repeat, in the script's unit.
-  `project` is `box` (each face takes its nearest axis), `cylinder`
-  (around `axis`, through the part's centre) or `keep` (the script's own
-  UVs; `unwrap()` must be the part's last op, because `cut`, `bevel` and
-  `subsurf` drop UVs).
-- Decals are single-sided, alpha-masked rectangles in model units, Z-up.
-  `lift` (default 0.2 mm) keeps them just off the surface.
+- `tile` is the size of one picture repeat, in the script's unit (default 1).
+  `project` is `box` (the default; each face takes its nearest axis),
+  `cylinder` (around `axis`, default `z`, through the part's centre) or
+  `keep` (the script's own UVs; `unwrap()` must be the part's last op,
+  because `cut`, `bevel` and `subsurf` drop UVs).
+- Decals are single-sided, alpha-masked rectangles: `at`, `normal`, `up`
+  and `size` are in the script's unit, Z-up. `lift` raises a decal off the
+  surface, in the script's unit; its default is 0.2 mm, converted. `cutoff`
+  defaults to 0.5. At most 256 decals, each with its own name.
 
 ## Use as an MCP server
 
 ```sh
-claude mcp add forma-texture -- forma-texture --mcp --root .
+claude mcp add --scope user forma-texture -- ~/.local/bin/forma-texture --mcp --root .
 ```
 
 The server has one tool, `texture_eval`, with arguments
-`{code, textures, out, scene?, strict?, unit?, camera?, size?}`. `textures`
-is the set above, inline, with paths relative to the server's folder. `out`
-lists one `.glb` and optionally one `.png`; the preview also comes back as an
-image in the reply. Each call carries the whole script.
+`{code, textures, out, scene?, strict?, unit?, camera?, size?}`. `code` is
+the script as text. `textures` is the set above, inline, with paths relative
+to the server's folder. `out` lists one `.glb` and optionally one `.png`;
+the preview also comes back as an image in the reply. Each call carries the
+whole script. Programs that do not speak MCP run the command line instead.
 
 ## Limits of the preview
 
