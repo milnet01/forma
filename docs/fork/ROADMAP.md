@@ -1,6 +1,6 @@
 <!-- ants-roadmap-format: 1 -->
 <!-- Generated from the Ants Terminal roadmap store. Edit it with roadmap_log; hand edits are discarded by the next write. -->
-<!-- ants-roadmap-id-high-water: FORMA=2 -->
+<!-- ants-roadmap-id-high-water: FORMA=3 -->
 # Forma (fork) — Roadmap
 
 Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.md`.
@@ -17,4 +17,10 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   PR #273 limits writes only; native forma-mcp still reads any .obj/.stl/.glb named in load(). Follow-up 1 in upstream issue #272. Fix with a test, then offer upstream.
   **Layman:** Stops an agent from pulling model files from anywhere on the computer into a scene.
   Kind: fix.
+  Source: planned.
+
+- 📋 [FORMA-0003] **Add a local gate script that pushes run first.**
+  The pre-push hook reports no local gate (git config ants.gate.command unset). Add scripts/local-ci.sh running the ci.yml jobs we can run here (clippy -D warnings, workspace tests, wasm smoke, local path guard), set ants.gate.command, per local-gate.md.
+  **Layman:** Makes every push run the same checks GitHub would, on this machine first.
+  Kind: implement.
   Source: planned.
