@@ -64,7 +64,9 @@ from a named camera. The upstream core crates (`forma-core`, `forma-lang`,
 crates/forma-texture/
   Cargo.toml        [[bin]] name = "forma-texture"; deps: forma-core, forma-lang (path),
                     serde, serde_json, png, zune-jpeg
+  src/lib.rs        library root: the modules below, used by main.rs and the tests
   src/main.rs       CLI: eval | spec | --mcp
+  src/pipeline.rs   one call end to end; every check runs before the first write
   src/texset.rs     texture-set JSON: parse and validate
   src/project.rs    UV projection: box, cylinder, keep
   src/glb.rs        GLB container read and patch: images, samplers, textures,
@@ -83,9 +85,10 @@ not build it.
 
 ```text
 script ─► forma_lang::eval_script ─► Scene (strict by default)
-        ─► for each part: get_part ─► apply UV projection to textured faces ─► set_part
-        ─► Scene::export_scene_glb_bytes(true) (or export_part_glb_bytes without --scene;
-           both Y-up)
+        ─► without --scene: last part: get_part ─► UV projection ─► set_part
+              ─► export_part_glb_bytes
+        ─► with --scene: each distinct mesh of placed_nodes() ─► UV projection
+              ─► export::write_scene_glb_bytes_with_options (default options, Y-up)
         ─► glb.rs patch: embed images, add samplers/textures, set material
            texture slots, alphaMode MASK, TANGENT, decal nodes
         ─► write .glb ; optionally render.rs ─► .png
@@ -98,7 +101,9 @@ chunk.
 
 Without `--scene`, the add-on reads `last_part_name()` before the loop and
 exports that part by name: `set_part` makes the part it writes the
-last-modified one.
+last-modified one. With `--scene`, each mesh is projected once and core's
+scene writer exports the result, so instances sharing a prototype share its
+new UVs.
 
 ### 4.3 Texture set (the contract callers write)
 
@@ -146,7 +151,9 @@ last-modified one.
   - `box`: each face takes the axis nearest its normal. With (x, y, z) the
     model coordinates divided by `tile`, ±X faces get u = ±y, v = z; ±Y
     faces get u = ∓x, v = z; ±Z faces get u = x, v = y. Walls keep v
-    upward, as `contribute/forma-ue.md` §4.2 does.
+    upward, as `contribute/forma-ue.md` §4.2 does. The written v is then
+    negated, in every mode, because glTF puts v = 0 at the top of a
+    picture; spans are unchanged.
   - `cylinder`: around `axis` (default `z`, through the part's bounding-box
     centre). u is the angle around the axis in radians times the
     vertex's distance from the axis, divided by `tile`; v is height divided
@@ -215,7 +222,8 @@ whole script. `tools/list` stays at or below 400 o200k tokens (INV-11).
 - `base` is sampled bilinearly in linear space, using each sampler's wrap
   mode. `MASK` discards texels below the cutoff. `emissive` adds light.
 - Lighting is a key light, a fill light and an ambient term. The `normal`
-  and `orm` maps are not shown in the preview; only their factors are.
+  and `orm` maps, and the metallic and roughness factors, have no effect on
+  the preview.
 - Untextured materials draw in their factor colour.
 - Output is an 8-bit RGB PNG.
 

@@ -15,6 +15,12 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   were read by no lane; the build is their reader. One open question for
   the build: under --scene, do instances that share a re-UV'd prototype
   export with the new UVs?
+  Built 2026-12-07 on branch forma-0001-texture-addon:
+  crates/forma-texture (CLI, MCP server, preview); 29 cargo tests and 3
+  MCP e2e tests green; every invariant test seen red against a plain-GLB
+  stub. Under --scene, instances share their prototype's new UVs (spec
+  §4.2). Open: merge into ants-integration; the Vestige and DOOM Ants
+  questions in spec §14.
   **Layman:** Lets Forma models carry real textures: pictures, labels, see-through cut-outs and surface detail.
   Kind: implement.
   Source: user.
