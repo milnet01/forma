@@ -1,6 +1,6 @@
 <!-- ants-roadmap-format: 1 -->
 <!-- Generated from the Ants Terminal roadmap store. Edit it with roadmap_log; hand edits are discarded by the next write. -->
-<!-- ants-roadmap-id-high-water: FORMA=3 -->
+<!-- ants-roadmap-id-high-water: FORMA=5 -->
 # Forma (fork) — Roadmap
 
 Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.md`.
@@ -25,7 +25,8 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
 - ✅ [FORMA-0002] **Limit native load() and import() reads to the MCP --root folders.**
   PR #273 limits writes only; native forma-mcp still reads any .obj/.stl/.glb named in load(). Follow-up 1 in upstream issue #272. Fix with a test, then offer upstream.
   Shipped 2026-12-07: one --root becomes core's import root; several
-  switch file loads off, as forma-texture does. Upstream PR not yet offered.
+  switch file loads off, as forma-texture does. Offered upstream 2026-12-07 as a comment on PR #273, which now
+  conflicts with the Sculta rename.
   **Layman:** Stops an agent from pulling model files from anywhere on the computer into a scene.
   Kind: fix.
   Source: planned.
@@ -41,3 +42,27 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   **Layman:** Makes every push run the same checks GitHub would, on this machine first.
   Kind: implement.
   Source: planned.
+
+- 📋 [FORMA-0004] **Limit forma-cad's file reads to a project folder.**
+  forma-cad has no --root option, so it reads any file on the machine
+  in three places: script load()/import() (scenes are built with
+  Scene::new()), and the MCP "input" argument, read by
+  load_step_bytes_arg (STEP files) and load_script_text_arg (script
+  files) in crates/forma-cad/src/mcp.rs. Add --root and check all three:
+  one root becomes core's fs_import_root, as in FORMA-0002; the two
+  "input" readers check the path against the roots. Add a test.
+  **Layman:** Stops the CAD tool from pulling model files from anywhere on the computer into a scene.
+  Kind: security.
+  Source: user-2026-12-07.
+
+- 📋 [FORMA-0005] **Merge upstream's Forma-to-Sculta rename into the fork.**
+  Upstream wrong-nebula/forma is now wrong-nebula/sculta: every crate
+  and binary is renamed (forma-mcp is now sculta-mcp), the npm package
+  is now sculta-3d, and a large hardening commit (97141a4) came with it.
+  Plan the merge as its own step, including forma-texture, the
+  installed binaries in ~/.local/bin, the user-scope MCP servers other
+  projects use, and the fork's upstream remote, which still points at
+  wrong-nebula/forma.
+  **Layman:** Brings the fork up to date with the original project's new name, Sculta, and updates the tools your other projects use.
+  Kind: chore.
+  Source: user-2026-12-07.
