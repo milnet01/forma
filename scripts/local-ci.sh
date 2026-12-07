@@ -7,7 +7,8 @@
 #   scripts/local-ci.sh --docs       documentation-only push: paths only
 #
 # Off CI it re-runs itself under quiet-machine, so the desktop stays usable,
-# and builds with 4 jobs unless CARGO_BUILD_JOBS says otherwise.
+# and builds with 4 jobs unless CARGO_BUILD_JOBS says otherwise. On CI cargo
+# keeps its own default.
 #
 # The wasm step needs the wasm32-unknown-unknown target, node and wasm-opt
 # (Binaryen); the occt step needs uv and downloads cadquery-ocp on first run.
@@ -15,10 +16,12 @@ set -Eeuo pipefail
 
 cd "$(dirname "$0")/.."
 
-if [[ -z ${CI:-} && -z ${FORMA_GATE_INNER:-} ]] && command -v quiet-machine >/dev/null 2>&1; then
-    exec env FORMA_GATE_INNER=1 quiet-machine run "forma local CI" -- "$0" "$@"
+if [[ -z ${CI:-} ]]; then
+    if [[ -z ${FORMA_GATE_INNER:-} ]] && command -v quiet-machine >/dev/null 2>&1; then
+        exec env FORMA_GATE_INNER=1 quiet-machine run "forma local CI" -- "$PWD/scripts/local-ci.sh" "$@"
+    fi
+    export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-4}
 fi
-export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-4}
 
 step_clippy() {
     cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
@@ -33,12 +36,16 @@ step_test() {
 
 # build:wasm overwrites the tracked wasm/forma.wasm; put the original back
 # afterwards, so a local run leaves the tree as it found it.
+# A fresh checkout has no target/ yet; the trap restores on Ctrl-C too.
 step_wasm() {
-    local saved rc=0
-    saved=$(mktemp target/forma.wasm.XXXXXX)
-    cp -p wasm/forma.wasm "$saved"
+    local rc=0
+    mkdir -p target
+    wasm_saved=$(mktemp target/forma.wasm.XXXXXX)
+    cp -p wasm/forma.wasm "$wasm_saved"
+    trap 'mv -f "$wasm_saved" wasm/forma.wasm' EXIT
     { npm run build:wasm && npm test; } || rc=$?
-    mv -f "$saved" wasm/forma.wasm
+    mv -f "$wasm_saved" wasm/forma.wasm
+    trap - EXIT
     return "$rc"
 }
 
