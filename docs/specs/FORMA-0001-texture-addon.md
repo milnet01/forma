@@ -38,7 +38,7 @@ from a named camera. The upstream core crates (`forma-core`, `forma-lang`,
    while `box | cut(cyl(...)) | unwrap()` does. Texture coordinates must
    therefore be made after modelling ends.
 4. **The core preview cannot show a texture.** `forma_core::render` shades
-   each face flat from its material colour, through the orthographic
+   each face from its material colour, through the orthographic
    `OrthoCam`. RetroDB checks each model against reference photos taken
    from a known position, which needs a perspective camera.
 5. **CONTRIBUTING.md rule 4** puts domain pipelines in opt-in crates excluded
@@ -83,7 +83,8 @@ not build it.
 ```text
 script ─► forma_lang::eval_script ─► Scene (strict by default)
         ─► for each part: get_part ─► apply UV projection to textured faces ─► set_part
-        ─► Scene::export_scene_glb_bytes (or export_part_glb_bytes without --scene)
+        ─► Scene::export_scene_glb_bytes(true) (or export_part_glb_bytes without --scene;
+           both Y-up)
         ─► glb.rs patch: embed images, add samplers/textures, set material
            texture slots, alphaMode MASK, TANGENT, decal nodes
         ─► write .glb ; optionally render.rs ─► .png
@@ -118,10 +119,11 @@ chunk.
 }
 ```
 
-- **Keys** are material names as set by `mat("name", ...)`. Faces with no
-  `mat()` use the core default material, named `default`. Every key must
-  name a material present in the evaluated scene, otherwise the call fails
-  (INV-7).
+- **Keys** are material names as set by `mat("name", ...)`. Every key must
+  name a material present in the exported glTF, otherwise the call fails
+  (INV-7). Without `--scene` only the last-modified part is exported. Core
+  writes no glTF material for a part never given a `mat()`, so such faces
+  need a `mat()` before they can be textured.
 - **Every map is optional.** `base` goes to `baseColorTexture`, `normal` to
   `normalTexture`, `orm` to `occlusionTexture` and
   `metallicRoughnessTexture` (same image, glTF channel layout: R occlusion,
@@ -129,11 +131,14 @@ chunk.
   material's existing factors stay, and glTF multiplies them with the maps.
 - **`project`** defaults to `box`, and `tile` (default 1.0) is the size of
   one picture repeat, in the scene's model unit (`Scene::unit`).
-  - `box`: each face takes the axis nearest its normal and uses the other two
-    model coordinates divided by `tile`.
+  - `box`: each face takes the axis nearest its normal. With (x, y, z) the
+    model coordinates divided by `tile`, ±X faces get u = ±y, v = z; ±Y
+    faces get u = ∓x, v = z; ±Z faces get u = x, v = y. Walls keep v
+    upward, as `contribute/forma-ue.md` §4.2 does.
   - `cylinder`: around `axis` (default `z`, through the part's bounding-box
-    centre). u is arc length divided by `tile`, v is height divided by
-    `tile`. Faces whose normal is within 45° of the axis are projected flat,
+    centre). u is the angle around the axis in radians times the
+    vertex's distance from the axis, divided by `tile`; v is height divided
+    by `tile`. Faces whose normal is within 45° of the axis are projected flat,
     as `box` would. A face that straddles the seam has its u values made
     continuous.
   - `keep`: use the UVs the script made (`| unwrap()` as the last op). Any
@@ -142,8 +147,11 @@ chunk.
 - **`alpha.mode`** `mask` writes `alphaMode: "MASK"` and `alphaCutoff`
   (default 0.5), replacing any `BLEND` core wrote for that material.
 - **Decals** are single-sided rectangles. Each is centred at `at` and offset
-  `lift` along `normal` (default 0.0002 model units), with `size` [w, h] and
-  `up` fixing rotation. Each is written as its own glTF node, mesh and
+  `lift` along `normal` (default 0.0002 m, converted to the scene unit), with
+  `size` [w, h] and `up` fixing rotation. `at`, `normal`, `up`, `size` and
+  `lift` are in model units, Z-up, like the camera; `glb.rs` converts them
+  to the export frame (metres, Y-up) as core converts `POSITION`. Each is
+  written as its own glTF node, mesh and
   material, named `decal_<name>`, with UVs spanning 0..1, `alphaMode: "MASK"`
   and `CLAMP_TO_EDGE` sampling. Decals are added to the glTF only. They never
   enter the `Scene`, so strict watertight checks do not apply to them (§8).
@@ -248,7 +256,7 @@ whole script. `tools/list` stays at or below 400 o200k tokens (INV-11).
   *Test:* `crates/forma-texture/tests/projection.rs` uses `units("mm")`,
   `a = box(1000, 500, 100) | mat("w")` and `tile` 250. It asserts the top
   face's u span is 4.0 and v span is 2.0. A cylinder of radius 159.155 mm
-  (circumference 1000 mm) with `tile` 250 must span u 4.0 around. The mm unit
+  (circumference 1000 mm) with `tile` 250 must span u 4.0 ± 0.001 around. The mm unit
   isolates scaling: a projection using metres or the exported Y-up
   coordinates gives 0.004 or swapped spans.
   *Breaks when:* `tile` is read in metres while the scene is in mm, or
@@ -259,27 +267,31 @@ whole script. `tools/list` stays at or below 400 o200k tokens (INV-11).
   texture set.
   *Test:* `crates/forma-texture/tests/geometry.rs` exports four fixtures
   (box with cut, bevelled box, subsurf, two-part `--scene`) both ways. It
-  compares triangle counts and `POSITION` min/max per mesh, ignoring decal
-  nodes.
+  compares the total triangle count and each part's world-space bounds
+  (`POSITION` min/max with its node transform), ignoring decal nodes. Core's
+  mesh de-duplication hashes UVs, so the mesh lists may differ.
   *Breaks when:* `set_part` with new UVs triggers re-welding or winding flips
   that change triangles, or the patch rewrites index buffers.
 
 - **INV-6** — With one or more `--root` folders, every image read and every
   output write must resolve, after following symlinks on the nearest existing
   ancestor and collapsing `..`, inside a root. Otherwise the call is refused
-  before anything is written. Without `--root` there is no limit, matching
+  before anything is written. The script file counts as an image read. The
+  script's own `load()` reads are limited through core: with one root the
+  add-on sets `Scene::fs_import_root` to it, and with several it sets
+  `allow_fs_import` to false. Without `--root` there is no limit, matching
   core `forma-mcp`.
   *Test:* `crates/forma-texture/tests/roots.rs` covers `../x.png`, an absolute
   path outside the root and a symlink pointing out, for both a texture path
-  and an `out` path. A mixed request with one good and one bad `out` leaves
+  and an `out` path, and a script `load("../x.obj")`. A mixed request with one good and one bad `out` leaves
   no file. The mixed-request fixture isolates the "before anything is
   written" half: a per-path check would leave the good file behind.
   *Breaks when:* paths are checked lexically only, or checked one by one
   while writing.
 
-- **INV-7** — A texture set naming a material the scene does not have, or a
+- **INV-7** — A texture set naming a material the export does not have, or a
   `keep` material with faces lacking UVs, fails the call with exit 1. The
-  message names the bad key and lists the scene's material names, and no file
+  message names the bad key and lists the exported material names, and no file
   is written.
   *Test:* `crates/forma-texture/tests/errors.rs` uses key `"stoen"` against
   `mat("stone")` and asserts exit 1, both names in the message, and no
@@ -292,8 +304,8 @@ whole script. `tools/list` stays at or below 400 o200k tokens (INV-11).
   *Test:* `crates/forma-texture/tests/errors.rs` uses a GIF renamed
   `x.png`, and a 33 MiB file of PNG signature plus padding. Both are refused
   with the reason named.
-  *Breaks when:* the check trusts the extension, or a size check runs after
-  the bytes are copied into the buffer.
+  *Breaks when:* the check trusts the extension, or the size limit is not
+  checked.
 
 - **INV-9** — The same script, texture set and image files give a
   byte-identical `.glb` and `.png`.
@@ -352,8 +364,9 @@ whole script. `tools/list` stays at or below 400 o200k tokens (INV-11).
   `crates/forma-texture/tests/fixtures/` (under 64 KiB in total).
 - `tests/e2e/test_texture_mcp.py` follows the existing `tests/e2e` pattern.
 - Each test is first run against a stub that writes core's plain GLB, and
-  must fail there. INV-1 is the exception: it is a check on the branch
-  itself.
+  must fail there. INV-1, INV-5 and INV-9 are the exceptions: INV-1 checks
+  the branch itself, and core's plain GLB already keeps core's geometry and
+  is deterministic.
 - The local gate (FORMA-0003) and the fork's CI add `-p forma-texture` to the
   test command.
 

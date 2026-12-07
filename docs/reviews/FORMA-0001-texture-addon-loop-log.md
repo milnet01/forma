@@ -4,3 +4,4 @@
 
 | Loop | Date | Reviewer | Q1 | Q2 | Q3 | Q4 | Outcome |
 |---|---|---|---|---|---|---|---|
+| 1 | 2026-12-07 | review-contract, 2 lanes (neutral-lane, every lane held every question) | 1 | 2 | 5 | 1 | 9 verified, 9 fixed (7 from lanes, both lanes found 5 of them; 2 from settling a lane's open question). Main fixes: untextured parts carry no glTF material; decal frame and lift unit; box u/v orientation; cylinder u as angle × radius with a tolerance; script `load()` reads under `--root`; INV-5/INV-9 exempt from the plain-GLB stub; INV-5 compares world-space part bounds. 4 dismissed (not material or local detail), 1 open question resolved clean. Packet build (1b) found no citation defect. Deletion carve-out: "flat" removed from §2.4. |
