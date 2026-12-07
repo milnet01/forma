@@ -4,5 +4,6 @@
         "prefix": "FORMA"
     },
     "roadmap": "docs/fork/ROADMAP.md",
+    "spec_test_clause_coverage": true,
     "specs_dir": "docs/specs"
 }
