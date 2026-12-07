@@ -9,6 +9,12 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
 
 - 📋 [FORMA-0001] **Texture add-on crate for Forma.**
   Opt-in workspace crate, excluded from default-members, so upstream core keeps 0 bytes and 0 tokens (CONTRIBUTING.md rule 4). Covers image textures (baseColorTexture), alpha MASK, tiling PBR maps (normal, roughness/ORM, emissive) and small label decals, exported in .glb. Needs from RetroDB, Vestige, UT Ants and DOOM Ants (replies 2026-12-07). Needs a spec first.
+  Spec gated by review-contract on 2026-12-07: 2 loops (the cap for a
+  spec), 17 verified findings, all fixed; Status set to accepted. Loop
+  log: docs/reviews/FORMA-0001-texture-addon-loop-log.md. Loop 2's fixes
+  were read by no lane; the build is their reader. One open question for
+  the build: under --scene, do instances that share a re-UV'd prototype
+  export with the new UVs?
   **Layman:** Lets Forma models carry real textures: pictures, labels, see-through cut-outs and surface detail.
   Kind: implement.
   Source: user.
