@@ -1,7 +1,7 @@
 <!-- ants-spec-format: 1 -->
 # FORMA-0001 — Add an opt-in texture add-on crate
 
-**Status:** spec draft (2026-12-07).
+**Status:** accepted (2026-12-07).
 **Kind:** implement.
 **Source:** ROADMAP FORMA-0001 (user, 2026-12-07; needs gathered from the RetroDB, Vestige, UT Ants and DOOM Ants sessions the same day).
 
@@ -22,9 +22,10 @@ from a named camera. The upstream core crates (`forma-core`, `forma-lang`,
 ## 2. Problem
 
 1. **Core cannot carry a texture.** `forma_core::mesh::Material` has no
-   texture fields, and `forma_core::export::build_gltf_material` writes only
-   factors: `baseColorFactor`, `metallicFactor`, `roughnessFactor`,
-   `emissiveFactor`, and `alphaMode` `BLEND` when alpha is below 1. The
+   texture fields, and `forma_core::export::build_gltf_material` writes
+   factors (`baseColorFactor`, `metallicFactor`, `roughnessFactor`,
+   `emissiveFactor`), `alphaMode` `BLEND` when alpha is below 1,
+   `doubleSided` and `KHR_materials_*` extensions, but no texture slot. The
    exporter writes no `images`, `textures` or `samplers`, and never writes
    `MASK`.
 2. **Core has no extension point for an add-on.** The Forma-Pipe op list is
@@ -95,6 +96,10 @@ UVs are written to `Face::uvs` before core export, so core writes
 `MASK`, tangents, decals) is added afterwards, in the glTF JSON and binary
 chunk.
 
+Without `--scene`, the add-on reads `last_part_name()` before the loop and
+exports that part by name: `set_part` makes the part it writes the
+last-modified one.
+
 ### 4.3 Texture set (the contract callers write)
 
 ```json
@@ -128,7 +133,14 @@ chunk.
   `normalTexture`, `orm` to `occlusionTexture` and
   `metallicRoughnessTexture` (same image, glTF channel layout: R occlusion,
   G roughness, B metallic), and `emissive` to `emissiveTexture`. The
-  material's existing factors stay, and glTF multiplies them with the maps.
+  patch adds the slots to core's material objects and keeps every key core
+  wrote, so glTF multiplies the existing factors with the maps. Where an
+  `emissive` map is given and core wrote no `emissiveFactor`, the patch
+  sets it to [1, 1, 1]. `mat()` without `color` gives the factor
+  (0.78, 0.80, 0.84), which tints a `base` map; `color=(1,1,1)` keeps the
+  picture's own colours.
+- **Paths.** A relative image path resolves against the texture-set file's
+  folder (CLI) or the server's working directory (MCP).
 - **`project`** defaults to `box`, and `tile` (default 1.0) is the size of
   one picture repeat, in the scene's model unit (`Scene::unit`).
   - `box`: each face takes the axis nearest its normal. With (x, y, z) the
@@ -226,9 +238,11 @@ whole script. `tools/list` stays at or below 400 o200k tokens (INV-11).
   members by crate name → `['forma-cli', 'forma-core', 'forma-lang', 'forma-mcp']`;
   and, on the add-on's branch cut from `ants-integration`,
   `git diff --stat ants-integration...HEAD -- crates ':!crates/forma-texture'`
-  → (no output).
-  *Breaks when:* the crate is added to `default-members`, or a core file is
-  edited to make the add-on work.
+  → (no output); and `git diff ants-integration...HEAD -- Cargo.lock` adds
+  packages only, changing no existing `version` line.
+  *Breaks when:* the crate is added to `default-members`, a core file is
+  edited to make the add-on work, or a new dependency moves a version core
+  locks.
 
 - **INV-2** — Each map given for a material appears on every glTF material of
   that name, in its slot, pointing at an image whose bytes equal the input
@@ -236,7 +250,7 @@ whole script. `tools/list` stays at or below 400 o200k tokens (INV-11).
   *Test:* `crates/forma-texture/tests/glb_maps.rs` builds `a = box(1,1,1) |
   mat("stone")` with all four maps from fixture PNGs. It parses the output
   GLB and compares the four slots and the four `bufferView` byte ranges with
-  the fixture files. It isolates the slot wiring: with one slot left
+  the fixture files, and asserts `emissiveFactor` [1, 1, 1]. It isolates the slot wiring: with one slot left
   unwritten, that slot's comparison fails while the others pass.
   *Breaks when:* a map is written to the wrong slot, the image is re-encoded,
   or a same-named material made by dedup is skipped.
@@ -276,7 +290,7 @@ whole script. `tools/list` stays at or below 400 o200k tokens (INV-11).
 - **INV-6** — With one or more `--root` folders, every image read and every
   output write must resolve, after following symlinks on the nearest existing
   ancestor and collapsing `..`, inside a root. Otherwise the call is refused
-  before anything is written. The script file counts as an image read. The
+  before anything is written. The script file and the texture-set file count as image reads. The
   script's own `load()` reads are limited through core: with one root the
   add-on sets `Scene::fs_import_root` to it, and with several it sets
   `allow_fs_import` to false. Without `--root` there is no limit, matching
@@ -310,7 +324,7 @@ whole script. `tools/list` stays at or below 400 o200k tokens (INV-11).
 - **INV-9** — The same script, texture set and image files give a
   byte-identical `.glb` and `.png`.
   *Test:* `crates/forma-texture/tests/determinism.rs` runs the INV-2 fixture
-  plus two decals twice and compares bytes. The fixture uses only `box` and
+  plus two decals twice, with `--render`, and compares both files' bytes. The fixture uses only `box` and
   `cyl`, so core's own nondeterminism (upstream issue #282, `shell` on a
   cone) cannot cause a failure. A failure can only come from this crate,
   for example map iteration order or a timestamp.
@@ -364,9 +378,9 @@ whole script. `tools/list` stays at or below 400 o200k tokens (INV-11).
   `crates/forma-texture/tests/fixtures/` (under 64 KiB in total).
 - `tests/e2e/test_texture_mcp.py` follows the existing `tests/e2e` pattern.
 - Each test is first run against a stub that writes core's plain GLB, and
-  must fail there. INV-1, INV-5 and INV-9 are the exceptions: INV-1 checks
-  the branch itself, and core's plain GLB already keeps core's geometry and
-  is deterministic.
+  must fail there. INV-1, INV-5, INV-9 and INV-11 are the exceptions: INV-1
+  checks the branch itself, core's plain GLB already keeps core's geometry
+  and is deterministic, and INV-11 measures the tool list, not the GLB.
 - The local gate (FORMA-0003) and the fork's CI add `-p forma-texture` to the
   test command.
 
@@ -444,9 +458,9 @@ Rows live in `../reviews/FORMA-0001-texture-addon-loop-log.md`.
 
 - **New dependencies, add-on only:** `png` and `zune-jpeg`, both pure Rust.
   Core's dependency set is unchanged (INV-1).
-- **Memory:** bounded by the §4.7 limits. Images are held once, even when
-  shared. A preview decodes each used image once, up to 8192², or 256 MiB
-  RGBA at most.
+- **Memory:** images are held once, even when shared, within the §4.7
+  limits. A preview decodes each used image once, up to 8192² (256 MiB
+  RGBA) per image; nothing caps the decoded total.
 - **No persistent state.** The MCP server keeps nothing between calls.
 
 ## 14. Open questions
