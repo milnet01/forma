@@ -136,8 +136,8 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   wrong-nebula/sculta#347: on upstream main, root/link/../x.stl, with
   link pointing outside the root, was written outside it. Upstream
   merged #347 on 2026-12-08.
-  The exit-2 half is ready for upstream as branch fix/npm-root-exit-2
-  (e67f096, reviewed by retrodb); the user opens the PR.
+  The exit-2 half is offered upstream as wrong-nebula/sculta#359
+  (branch fix/npm-root-exit-2, reviewed by retrodb), opened 2026-12-08.
   **Layman:** Makes the npm version of the Sculta server refuse a blank or missing project folder instead of silently running with no limit.
   Kind: security.
   Source: review-2026-12-08.
