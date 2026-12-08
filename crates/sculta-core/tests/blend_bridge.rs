@@ -16,9 +16,11 @@ while [ $# -gt 0 ] && [ "$1" != "--" ]; do shift; done
 printf 'DIR %s\n' "$(dirname "$2")" >> "$log"
 printf 'DIRMODE %s\n' "$(stat -c %a "$(dirname "$2")")" >> "$log"
 printf 'FILEMODE %s\n' "$(stat -c %a "$2")" >> "$log"
+case "$3" in *fail.blend) exit 1 ;; esac
 cp "$2" "$3"
 "#;
 
+// One test, not several: each would set the process-wide BLENDER_BIN, and tests run in parallel.
 #[test]
 fn blend_bridge_uses_private_temp_file_and_path_arguments() {
     let work =
@@ -73,6 +75,17 @@ fn blend_bridge_uses_private_temp_file_and_path_arguments() {
     assert!(
         !std::path::Path::new(&tmp_dir).exists(),
         "temp folder left behind: {tmp_dir}"
+    );
+
+    // A failing Blender still leaves no temp folder behind.
+    let err = write_blend_from_glb_bytes(glb, &work.join("fail.blend")).unwrap_err();
+    assert!(err.contains("export failed"), "{err}");
+    let log = fs::read_to_string(work.join("log.txt")).unwrap();
+    let failed_dir = log.lines().find_map(|l| l.strip_prefix("DIR ")).unwrap();
+    assert_ne!(failed_dir, tmp_dir, "each run gets a new temp folder");
+    assert!(
+        !std::path::Path::new(failed_dir).exists(),
+        "temp folder left behind after a failed run: {failed_dir}"
     );
 
     fs::remove_dir_all(&work).unwrap();

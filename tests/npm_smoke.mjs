@@ -760,7 +760,7 @@ section(flange, 0.0)
     fakeBlender,
     "#!/usr/bin/env node\nconst fs = require(\"fs\");\nconst args = process.argv.slice(2);\nconst [glb, out] = args.slice(args.indexOf(\"--\") + 1);\n" +
       "fs.writeFileSync(__filename + \".json\", JSON.stringify({ args, dirMode: fs.statSync(require(\"path\").dirname(glb)).mode & 0o777, fileMode: fs.statSync(glb).mode & 0o777 }));\n" +
-      "fs.copyFileSync(glb, out);\n",
+      "if (out.endsWith(\"fail.blend\")) process.exit(1);\nfs.copyFileSync(glb, out);\n",
     { mode: 0o755 }
   );
   const blendReqs = [
@@ -787,6 +787,18 @@ section(flange, 0.0)
     assert.equal(bridge.dirMode, 0o700, "temp folder mode");
     assert.equal(bridge.fileMode, 0o600, "temp .glb mode");
   }
+  // A failing Blender still leaves no temp folder behind.
+  const failReqs = [blendReqs[0], { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "export", arguments: { path: rootDir + "/fail.blend" } } }];
+  const failRun = spawnSync(process.execPath, [join(ROOT, "bin", "sculta-mcp.mjs"), "--root", rootDir], {
+    input: failReqs.map((r) => JSON.stringify(r)).join("\n") + "\n",
+    env: { ...process.env, BLENDER_BIN: fakeBlender },
+    encoding: "utf-8",
+  });
+  const failText = JSON.parse(failRun.stdout.trim().split("\n")[1]).result.content[0].text;
+  assert.ok(failText.includes("export failed"), failText);
+  const failGlb = JSON.parse(readFileSync(fakeBlender + ".json", "utf-8")).args.at(-2);
+  assert.notEqual(dirname(failGlb), dirname(glbArg), "each run gets a new temp folder");
+  assert.equal(existsSync(dirname(failGlb)), false, "temp folder left behind after a failed run");
   console.log("PASS 7/7: MCP --root refuses blank and missing roots (exit 2), '..' after a missing folder, and a .blend written outside the root");
 } finally {
   rmSync(tmp, { recursive: true, force: true });

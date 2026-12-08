@@ -26,10 +26,6 @@ export async function writeBlendFromGlbBytes(glbBytes, outPath) {
   await mkdir(dirname(outPath), { recursive: true });
   const absOut = join(await realpath(dirname(outPath)), basename(outPath));
 
-  // mkdtemp makes a new folder only this user can open; "wx" refuses a file already there.
-  const tmpDir = await mkdtemp(join(tmpdir(), "sculta_blend_bridge_"));
-  const tmpGlb = join(tmpDir, "input.glb");
-
   const envBin = process.env.BLENDER_BIN?.trim();
   const candidates = envBin
     ? [envBin]
@@ -41,7 +37,11 @@ export async function writeBlendFromGlbBytes(glbBytes, outPath) {
     600_000,
     Math.max(5_000, Number(process.env.BLENDER_TIMEOUT_SECS || 60) * 1000 || 60_000)
   );
+  // mkdtemp makes a new folder only this user can open; "wx" refuses a file already there.
+  let tmpDir = null;
   try {
+    tmpDir = await mkdtemp(join(tmpdir(), "sculta_blend_bridge_"));
+    const tmpGlb = join(tmpDir, "input.glb");
     await writeFile(tmpGlb, glbBytes, { flag: "wx", mode: 0o600 });
     let lastErr = null;
     for (const bin of candidates) {
@@ -67,6 +67,6 @@ export async function writeBlendFromGlbBytes(glbBytes, outPath) {
         `install Blender or set BLENDER_BIN=/path/to/blender)`
     );
   } finally {
-    await rm(tmpDir, { recursive: true, force: true });
+    if (tmpDir) await rm(tmpDir, { recursive: true, force: true });
   }
 }
