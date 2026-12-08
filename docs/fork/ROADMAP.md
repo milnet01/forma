@@ -1,6 +1,6 @@
 <!-- ants-roadmap-format: 1 -->
 <!-- Generated from the Ants Terminal roadmap store. Edit it with roadmap_log; hand edits are discarded by the next write. -->
-<!-- ants-roadmap-id-high-water: FORMA=17 -->
+<!-- ants-roadmap-id-high-water: FORMA=28 -->
 # Forma (fork) — Roadmap
 
 Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.md`.
@@ -171,31 +171,35 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: fix.
   Source: fork-survey-2026-12-08.
 
-- 💭 [FORMA-0012] **Show metal, roughness and normal maps in the sculta-texture preview.**
+- 📋 [FORMA-0012] **Show metal, roughness and normal maps in the sculta-texture preview.**
   Port the shading of upstream PR #41 (GGX, studio light, ACES tone
   mapping, smooth normals) into crates/sculta-texture/src/render.rs, not
   core. Upstream is unlikely to take #41 into core (CONTRIBUTING rule 4).
+  Moved up: texture work may be needed sooner (user, 2026-12-08).
   **Layman:** Makes texture previews look like the finished game asset.
   Kind: feature.
   Source: fork-survey-2026-12-08.
 
-- 💭 [FORMA-0013] **Add texture baking to sculta-texture: ambient occlusion, normal maps and lightmap UVs.**
+- 📋 [FORMA-0013] **Add texture baking to sculta-texture: ambient occlusion, normal maps and lightmap UVs.**
   The swaindrops fork (formaPro) has a tested baker: AO, high-to-low
   normal maps, chart-edge padding, a second UV set for lightmaps, one
   atlas across parts. It rewrites core, so port the methods into our
   add-on under a new FORMA spec. Check upstream PR #265 (forma-gamedev,
   by the author) first: it bakes AO and lightmap UVs too.
+  Moved up: texture work may be needed sooner (user, 2026-12-08).
   **Layman:** Lets Sculta paint shadows and surface detail into textures, as games expect.
   Kind: feature.
   Source: fork-survey-2026-12-08.
 
-- 💭 [FORMA-0014] **Watch upstream PRs worth having when they merge.**
+- 🚫 [FORMA-0014] **Watch upstream PRs worth having when they merge.**
   #265 forma-gamedev (author; add --root to its MCP server, which
   writes anywhere, and fit it with sculta-texture); #268 MCP schema under
   800 tokens; #335 procedural textures; #345 faster vertex weld;
   #200 and #240 boolean exactness; #216 merge() and parent hierarchy;
   #160 and #162 bigger, faster previews; #136 repeated --out refused;
   #270 scene part and face caps; #250 sculta-rig if a game needs rigs.
+  Split into one item per PR: FORMA-0018 to FORMA-0028 (user,
+  2026-12-08).
   **Layman:** Lists improvements other people have offered Sculta that we will pick up once its author accepts them.
   Kind: investigate.
   Source: fork-survey-2026-12-08.
@@ -225,4 +229,83 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   (more tokens), so write our own.
   **Layman:** Helps keep game models within the size a game can draw quickly.
   Kind: feature.
+  Source: fork-survey-2026-12-08.
+
+- 💭 [FORMA-0018] **Take upstream PR #265, forma-gamedev, once it merges.**
+  The author's game-asset compiler: UVs, lightmap UVs, colliders, LODs,
+  baked AO and PBR maps, Godot output. Its MCP server writes to any path:
+  add --root, and make it work with sculta-texture.
+  **Layman:** Brings in the original author's game-asset tool, limited to the project folder.
+  Kind: feature.
+  Source: fork-survey-2026-12-08.
+
+- 💭 [FORMA-0019] **Take upstream PR #268, MCP tool descriptions under 800 tokens, once it merges.**
+  Shorter tool descriptions and leaner default output (tags move to
+  inspect). The author asked for a rebase.
+  **Layman:** Makes every AI call to Sculta cheaper.
+  Kind: optimize.
+  Source: fork-survey-2026-12-08.
+
+- 💭 [FORMA-0020] **Take upstream PR #335, procedural textures, once it merges.**
+  Opt-in sculta-tex: short material recipes baked to colour, ORM, normal
+  and emissive maps, with labels and numbers. Then make our image sets
+  work beside it.
+  **Layman:** Lets Sculta make textures such as wood or metal from a short recipe instead of a picture.
+  Kind: feature.
+  Source: fork-survey-2026-12-08.
+
+- 💭 [FORMA-0021] **Take upstream PR #345, faster vertex welding, once it merges.**
+  Indexes dense vertex welds without changing results; has tests and a
+  benchmark; merges cleanly.
+  **Layman:** Makes big models load and export faster.
+  Kind: perf.
+  Source: fork-survey-2026-12-08.
+
+- 💭 [FORMA-0022] **Take upstream PRs #200 and #240, exact booleans, once they merge.**
+  #200: exact results for touching solids instead of nudged retries.
+  #240: weld tiny seam cracks instead of returning an open surface.
+  **Layman:** Stops small cracks and errors where shapes are joined or cut.
+  Kind: fix.
+  Source: fork-survey-2026-12-08.
+
+- 💭 [FORMA-0023] **Take upstream PR #216, merge() and parent hierarchy, or #265's answer to issue #68.**
+  Joins parts with several materials without a boolean, and lets one mesh
+  parent others (LOD and collision nodes). See which the author picks.
+  **Layman:** Lets a model keep several materials and its detail levels in one tidy file.
+  Kind: feature.
+  Source: fork-survey-2026-12-08.
+
+- 💭 [FORMA-0024] **Take upstream PRs #160 and #162, bigger and faster previews, once they merge.**
+  A configurable preview size limit with a warning, and multi-core
+  rendering (8K renders about 3x faster).
+  **Layman:** Makes large preview pictures possible and quicker.
+  Kind: perf.
+  Source: fork-survey-2026-12-08.
+
+- 💭 [FORMA-0025] **Take upstream PR #136, refuse a repeated --out, once it merges.**
+  A repeated --out, --render or --draw exits 2 instead of silently
+  dropping the first path. Port sooner if an agent trips on it.
+  **Layman:** Stops a mistyped command from quietly losing a file.
+  Kind: fix.
+  Source: fork-survey-2026-12-08.
+
+- 💭 [FORMA-0026] **Take the scene part and face caps from upstream PR #270 when upstream decides.**
+  Caps on parts and faces per scene stop a script from using all the
+  memory. The rest of #270 clashes with our --root work.
+  **Layman:** Stops one runaway model script from freezing the computer.
+  Kind: security.
+  Source: fork-survey-2026-12-08.
+
+- 💭 [FORMA-0027] **Take upstream PR #250, sculta-rig, if a game needs animated characters.**
+  Opt-in crate for rigged, skinned glTF characters, poses and clips.
+  The author has not answered the proposal (issue #249).
+  **Layman:** Would let Sculta make characters that can move in a game.
+  Kind: feature.
+  Source: fork-survey-2026-12-08.
+
+- 💭 [FORMA-0028] **Take upstream PR #52, an error reply for malformed MCP requests, once it merges.**
+  The npm server ignores a malformed request silently; this answers
+  with error -32600. Low value.
+  **Layman:** Makes the server say what went wrong instead of staying silent.
+  Kind: fix.
   Source: fork-survey-2026-12-08.
