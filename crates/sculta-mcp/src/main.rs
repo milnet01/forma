@@ -20,7 +20,7 @@ use std::time::Instant;
 /// Empty = unrestricted (previous behaviour).
 static ROOTS: OnceLock<Roots> = OnceLock::new();
 
-fn parse_roots_from<I, S>(args: I, env_root: Option<String>) -> Result<Roots, String>
+fn parse_roots_from<I, S>(args: I, env_root: Option<std::ffi::OsString>) -> Result<Roots, String>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
@@ -39,7 +39,13 @@ where
     // An unset or empty SCULTA_MCP_ROOT adds nothing; any other value is checked
     // part by part, so ":" or a typo cannot pass for a limit.
     if let Some(env) = env_root.filter(|e| !e.is_empty()) {
-        raw.extend(std::env::split_paths(&env).map(|p| p.to_string_lossy().into_owned()));
+        for part in std::env::split_paths(&env) {
+            let part = part
+                .into_os_string()
+                .into_string()
+                .map_err(|p| format!("SCULTA_MCP_ROOT part {p:?} is not UTF-8"))?;
+            raw.push(part);
+        }
     }
     let dirs = raw
         .iter()
@@ -724,7 +730,7 @@ fn frame_from_bytes(raw: Vec<u8>, too_long: bool) -> io::Result<Frame> {
 
 fn main() {
     let log_path = parse_log_path_from(std::env::args().skip(1), std::env::var("SCULTA_MCP_LOG").ok());
-    let roots = parse_roots_from(std::env::args().skip(1), std::env::var("SCULTA_MCP_ROOT").ok())
+    let roots = parse_roots_from(std::env::args().skip(1), std::env::var_os("SCULTA_MCP_ROOT"))
         .unwrap_or_else(|e| {
             eprintln!("ERR: {e}");
             std::process::exit(2);
@@ -931,7 +937,7 @@ mod tests {
 
         assert!(check_inside_roots(&Roots::default(), abs_out.to_str().unwrap(), "output path").is_ok());
         assert!(parse_roots_from(Vec::<String>::new(), None).unwrap().is_empty());
-        assert!(parse_roots_from(Vec::<String>::new(), Some(String::new())).unwrap().is_empty());
+        assert!(parse_roots_from(Vec::<String>::new(), Some("".into())).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -945,6 +951,26 @@ mod tests {
         assert!(parse_roots_from(["--root", missing], None).is_err());
         assert!(parse_roots_from(Vec::<String>::new(), Some(":".into())).is_err());
         assert!(parse_roots_from(Vec::<String>::new(), Some(missing.into())).is_err());
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            let not_utf8 = std::ffi::OsString::from_vec(b"/nonexistent\xff".to_vec());
+            assert!(parse_roots_from(Vec::<String>::new(), Some(not_utf8)).is_err());
+        }
+    }
+
+    #[test]
+    fn tx_reset_keeps_file_imports_off() {
+        // Roots given but none resolved: Roots::apply_to_scene turns imports off,
+        // and a reset must not turn them back on.
+        let gone = std::env::temp_dir().join("sculta_mcp_no_such_root").join("..").join("x");
+        let roots = Roots::new(&[gone]);
+        let mut scene = Scene::new();
+        roots.apply_to_scene(&mut scene);
+        assert!(!scene.allow_fs_import);
+        let reset = handle_tool_call(&mut scene, "tx", &json!({ "action": "reset" }));
+        assert!(!reset.is_error, "{}", reset.text);
+        assert!(!scene.allow_fs_import, "tx reset turned file imports back on");
     }
 
     #[test]

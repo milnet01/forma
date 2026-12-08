@@ -1,6 +1,6 @@
 <!-- ants-roadmap-format: 1 -->
 <!-- Generated from the Ants Terminal roadmap store. Edit it with roadmap_log; hand edits are discarded by the next write. -->
-<!-- ants-roadmap-id-high-water: FORMA=7 -->
+<!-- ants-roadmap-id-high-water: FORMA=8 -->
 # Forma (fork) — Roadmap
 
 Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.md`.
@@ -109,4 +109,17 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   several roots its load() now reads inside them instead of being off.
   **Layman:** Makes the project-folder limit work the same way in every Sculta tool, so a fix in one place fixes them all.
   Kind: refactor.
+  Source: review-2026-12-08.
+
+- 📋 [FORMA-0008] **Give the npm sculta-mcp the same --root checks as the native one.**
+  bin/sculta-mcp.mjs (npm "sculta-mcp" and "sculta-3d-mcp") has its own
+  --root parser and resolver. It drops --root "", --root=, a bare --root
+  and SCULTA_MCP_ROOT=":" silently, so it runs with no limit; it accepts
+  a missing folder; and its canonicalPath collapses missing/../a/b to
+  a/b. Match the native rules: exit 2 on a bad root, refuse ".." after a
+  missing folder, and a root that cannot be resolved allows nothing.
+  Upstream code; our installs use the native binary (retrodb review of
+  FORMA-0007, 2026-12-08).
+  **Layman:** Makes the npm version of the Sculta server refuse a blank or missing project folder instead of silently running with no limit.
+  Kind: security.
   Source: review-2026-12-08.
