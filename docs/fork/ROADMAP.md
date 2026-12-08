@@ -1,6 +1,6 @@
 <!-- ants-roadmap-format: 1 -->
 <!-- Generated from the Ants Terminal roadmap store. Edit it with roadmap_log; hand edits are discarded by the next write. -->
-<!-- ants-roadmap-id-high-water: FORMA=29 -->
+<!-- ants-roadmap-id-high-water: FORMA=30 -->
 # Forma (fork) — Roadmap
 
 Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.md`.
@@ -138,11 +138,13 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: security.
   Source: review-2026-12-08.
 
-- 📋 [FORMA-0029] **Rebuild the checked-in wasm/sculta.wasm on ants-integration.**
+- ✅ [FORMA-0029] **Rebuild the checked-in wasm/sculta.wasm on ants-integration.**
   The committed wasm is older than the Rust source, so tests/npm_smoke.mjs
   fails at step 3 (the rand() error message differs). With a fresh
   `npm run build:wasm` all 7 steps pass. Rebuild and commit it, and
   check whether upstream main has the same gap.
+  Done on the fork 2026-12-08. Upstream main's wasm (4b503f9) predates
+  later source merges, so it likely has the gap too; not built to check.
   **Layman:** The web version of Sculta is out of date on our branch, so one of its tests fails until it is rebuilt.
   Kind: fix.
   Source: forma-0009-gate-2026-12-08.
@@ -327,3 +329,12 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   **Layman:** Makes the server say what went wrong instead of staying silent.
   Kind: fix.
   Source: fork-survey-2026-12-08.
+
+- 📋 [FORMA-0030] **Fix two text3d font gaps found on real system fonts.**
+  Script fonts whose letters touch (Z003-MediumItalic.otf) fail the
+  overlap check; union the glyphs or space them. Variable CJK fonts
+  (NotoSansCJKjp-VF.otf, CFF2) give "no visible glyphs". Both come
+  from PR #209 itself; check upstream before fixing.
+  **Layman:** Makes joined-up handwriting fonts and Chinese or Japanese fonts work for 3D text.
+  Kind: fix.
+  Source: forma-0010-font-check-2026-12-08.
