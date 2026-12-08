@@ -1,6 +1,6 @@
 <!-- ants-roadmap-format: 1 -->
 <!-- Generated from the Ants Terminal roadmap store. Edit it with roadmap_log; hand edits are discarded by the next write. -->
-<!-- ants-roadmap-id-high-water: FORMA=6 -->
+<!-- ants-roadmap-id-high-water: FORMA=7 -->
 # Forma (fork) — Roadmap
 
 Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.md`.
@@ -43,7 +43,7 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: implement.
   Source: planned.
 
-- 📋 [FORMA-0004] **Limit sculta-cad's file reads to a project folder.**
+- ✅ [FORMA-0004] **Limit sculta-cad's file reads to a project folder.**
   sculta-cad has no --root option. In MCP mode its tools touch any
   file on the machine in three ways, all in crates/sculta-cad:
   - reads the "input" path: load_step_bytes_arg and load_script_text_arg
@@ -59,6 +59,9 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   (src/main.rs, tests/cad_pipeline.rs). Test each of the three.
   Not installed or used by any project here (2026-12-08); the fix is
   for upstream and for a later install.
+  Shipped 2026-12-08: sculta-cad --mcp takes --root (tests/mcp_roots.rs).
+  The review also made both roots.rs copies refuse ".." after a
+  missing folder. Reviewed by the games-88 and retrodb sessions.
   **Layman:** Stops the CAD tool from pulling model files from anywhere on the computer into a scene.
   Kind: security.
   Source: user-2026-12-07.
@@ -88,4 +91,15 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   small PR with that test, once the user says yes.
   **Layman:** Sends the fix that keeps the project-folder limit after a scene reset to the original Sculta project.
   Kind: security.
+  Source: review-2026-12-08.
+
+- 📋 [FORMA-0007] **Use one path checker for every --root limit.**
+  Three checkers test paths against --root, each with its own rules:
+  sculta-mcp's canonical_path, the roots.rs module copied into
+  sculta-texture and sculta-cad, and core's Scene::resolve_import_path.
+  All three crates depend on sculta-core, so move one checker there,
+  starting from sculta-mcp's, and use it everywhere. Worth offering
+  upstream with FORMA-0006.
+  **Layman:** Makes the project-folder limit work the same way in every Sculta tool, so a fix in one place fixes them all.
+  Kind: refactor.
   Source: review-2026-12-08.

@@ -126,20 +126,24 @@ fn parse_mcp_roots(args: &[String]) -> std::result::Result<Roots, CliErr> {
     let mut raw = Vec::new();
     let mut i = 0;
     while i < args.len() {
-        if let Some(dir) = args[i].strip_prefix("--root=") {
-            raw.push(PathBuf::from(dir));
+        let dir = if let Some(dir) = args[i].strip_prefix("--root=") {
+            dir
         } else if args[i] == "--root" {
             i += 1;
-            let dir = args
-                .get(i)
-                .ok_or_else(|| CliErr::usage("--root needs a folder"))?;
-            raw.push(PathBuf::from(dir));
+            args.get(i)
+                .ok_or_else(|| CliErr::usage("--root needs a folder"))?
         } else {
             return Err(CliErr::usage(format!(
                 "unknown --mcp option '{}' (only --root <dir>)",
                 args[i]
             )));
+        };
+        // An empty value would allow the whole working folder; a typo would allow
+        // nothing while looking set.
+        if dir.is_empty() || !Path::new(dir).is_dir() {
+            return Err(CliErr::usage(format!("--root '{dir}' is not a folder")));
         }
+        raw.push(PathBuf::from(dir));
         i += 1;
     }
     Ok(Roots::new(&raw))

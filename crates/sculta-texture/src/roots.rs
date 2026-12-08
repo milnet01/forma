@@ -1,4 +1,6 @@
 //! `--root` confinement for every file the add-on reads or writes (spec INV-6).
+//!
+//! `sculta-cad`'s `roots` module is a copy of this one; change both together.
 
 use sculta_core::Scene;
 use std::path::{Component, Path, PathBuf};
@@ -93,7 +95,9 @@ fn resolve(p: &Path, hops: usize) -> Option<PathBuf> {
                 tail.push(name.to_os_string());
                 cur = parent;
             }
-            _ => return Some(normalize_lexically(&abs)),
+            // Only a ".." whose folder does not exist lands here. Collapsing it on paper
+            // would skip any symlink before it, so refuse rather than guess.
+            _ => return None,
         }
     }
 }

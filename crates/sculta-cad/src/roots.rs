@@ -1,7 +1,12 @@
 //! `--root` confinement for every file `sculta-cad --mcp` reads or writes (FORMA-0004).
 //!
-//! The path resolution matches `sculta-texture`'s `roots` module; the two crates do not
-//! depend on each other, so each carries its own copy.
+//! The path resolution is a copy of `sculta-texture`'s `roots` module (the two crates do
+//! not depend on each other); change both together. Core's `Scene::resolve_import_path`
+//! checks a script's `load()` with its own, simpler rule.
+//!
+//! A path is checked, then opened again by name, so a symlink swapped inside a root
+//! between the two can escape. Exploiting that needs a second writer inside the root;
+//! core `sculta-mcp` has the same gap.
 
 use sculta_core::Scene;
 use std::path::{Component, Path, PathBuf};
@@ -91,7 +96,9 @@ fn resolve(p: &Path, hops: usize) -> Option<PathBuf> {
                 tail.push(name.to_os_string());
                 cur = parent;
             }
-            _ => return Some(normalize_lexically(&abs)),
+            // Only a ".." whose folder does not exist lands here. Collapsing it on paper
+            // would skip any symlink before it, so refuse rather than guess.
+            _ => return None,
         }
     }
 }

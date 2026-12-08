@@ -99,6 +99,18 @@ fn output_paths_outside_are_refused() {
 }
 
 #[test]
+fn dot_dot_after_a_missing_folder_is_refused() {
+    let l = layout("roots-missing-dotdot");
+    // "missing" does not exist, so ".." cannot be resolved on disk; the path really
+    // lies under outdir, which points outside the root.
+    let out = l.root.join("outdir/missing/../a.glb");
+    assert_refused(
+        &confined(&l, "in.png", out),
+        "dot-dot after a missing folder",
+    );
+}
+
+#[test]
 fn a_dangling_symlink_out_of_the_root_is_refused() {
     let l = layout("roots-dangling");
     let target = l.outside.join("not-yet.glb");
