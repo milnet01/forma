@@ -122,8 +122,9 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   FORMA-0007, 2026-12-08).
   Shipped 2026-12-08: bin/sculta-mcp.mjs exits 2 on a blank, bare or
   missing --root and on a SCULTA_MCP_ROOT naming no folder, refuses ".."
-  after a missing folder (tests/npm_smoke.mjs step 7), and a root that
-  cannot be resolved allows nothing.
+  after a missing folder (tests/npm_smoke.mjs step 7), and exits 2 on a
+  root it cannot resolve (on Windows, "C:foo"; untested, CI is Linux
+  only), where the native server starts and refuses every path.
   Review fixes 2026-12-08: bin/blend-bridge.mjs saved a .blend at
   path.resolve(out), which collapses ".." after a symlinked folder on
   paper, so it could save outside the root (upstream bug, retrodb); it

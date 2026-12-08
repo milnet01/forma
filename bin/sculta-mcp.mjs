@@ -116,10 +116,12 @@ function parseRoots(argv, envRoot) {
       // Missing or unreadable: refused below.
     }
     if (!isDir) throw new Error(`--root '${dir}' is not a folder`);
-    return dir;
+    // A folder that cannot be resolved (a drive-relative "C:foo" on Windows) would allow nothing.
+    const real = realPath(dir);
+    if (real === null) throw new Error(`--root '${dir}' cannot be resolved; give a full path`);
+    return real;
   });
-  // A root that cannot be resolved is dropped; the limit stays, so it allows nothing.
-  return { limited: dirs.length > 0, dirs: dirs.map((d) => realPath(d)).filter((d) => d !== null) };
+  return { limited: dirs.length > 0, dirs };
 }
 
 /** Most symlinks followed while resolving one path, as Linux's own limit. */
@@ -200,8 +202,7 @@ function assertInsideRoots(p, what) {
   ) {
     return;
   }
-  const list = ROOTS.dirs.length ? ROOTS.dirs.join(", ") : "(none could be resolved)";
-  throw new Error(`${what} '${p}' is outside the allowed --root folder(s): ${list}`);
+  throw new Error(`${what} '${p}' is outside the allowed --root folder(s): ${ROOTS.dirs.join(", ")}`);
 }
 
 function parseLogPath(argv, envLog) {
