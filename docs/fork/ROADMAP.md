@@ -89,7 +89,8 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   fs_import_roots, so after a reset load() reads any file again. Fixed in
   the fork by the FORMA-0005 merge, with a test. Offer upstream as one
   small PR with that test, once the user says yes.
-  Shipped 2026-12-08: offered as wrong-nebula/sculta#346.
+  Shipped 2026-12-08: offered as wrong-nebula/sculta#346, which upstream
+  merged the same day.
   **Layman:** Sends the fix that keeps the project-folder limit after a scene reset to the original Sculta project.
   Kind: security.
   Source: review-2026-12-08.
@@ -133,7 +134,8 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   are refused. Reviewed by the retrodb and demoreel sessions.
   The ".." fix (realPath and the bridge) is offered upstream as
   wrong-nebula/sculta#347: on upstream main, root/link/../x.stl, with
-  link pointing outside the root, was written outside it.
+  link pointing outside the root, was written outside it. Upstream
+  merged #347 on 2026-12-08.
   **Layman:** Makes the npm version of the Sculta server refuse a blank or missing project folder instead of silently running with no limit.
   Kind: security.
   Source: review-2026-12-08.
@@ -177,8 +179,8 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Source: fork-survey-2026-12-08.
 
 - 📋 [FORMA-0011] **Take the open upstream import fixes that matter for game assets.**
-  Open upstream PRs, still needed on upstream main: #342 quantized glTF
-  positions (clean merge), #315 glTF triangle strips (draft), #316 fine
+  Upstream merged #342 (quantized glTF positions) on 2026-12-08; the fork
+  has it. Still open upstream: #315 glTF triangle strips (draft), #316 fine
   OBJ/STL geometry (draft), #291 GLB weld per node, #283 GLB weld
   grid, #49 ASCII STL facets, #51 small OBJ/3MF coordinates. Most use pre-rename paths, so
   port by hand or wait for each to merge.
@@ -272,9 +274,10 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: feature.
   Source: fork-survey-2026-12-08.
 
-- 💭 [FORMA-0021] **Take upstream PR #345, faster vertex welding, once it merges.**
+- ✅ [FORMA-0021] **Take upstream PR #345, faster vertex welding, once it merges.**
   Indexes dense vertex welds without changing results; has tests and a
   benchmark; merges cleanly.
+  Done 2026-12-08: upstream merged it; the fork took it with upstream main.
   **Layman:** Makes big models load and export faster.
   Kind: perf.
   Source: fork-survey-2026-12-08.
