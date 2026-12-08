@@ -752,13 +752,15 @@ section(flange, 0.0)
   assert.ok(dotdotText.includes("outside the allowed --root"), dotdotText);
   // A .blend goes where the root check said it would: root/deep links to root/x/y/z, so
   // root/deep/../../newdir is root/x/newdir on disk, not tmp/newdir as read on paper.
-  // A stand-in Blender writes the file named in save_as_mainfile.
+  // A stand-in Blender logs its arguments and copies the .glb after "--" to the .blend after it.
   mkdirSync(join(rootDir, "x", "y", "z"), { recursive: true });
   symlinkSync(join(rootDir, "x", "y", "z"), join(rootDir, "deep"));
   const fakeBlender = join(tmp, "fake-blender.cjs");
   writeFileSync(
     fakeBlender,
-    "#!/usr/bin/env node\nconst m = process.argv.at(-1).match(/save_as_mainfile\\(filepath=(\".*\")\\)/);\nrequire(\"fs\").writeFileSync(JSON.parse(m[1]), \"BLEND\");\n",
+    "#!/usr/bin/env node\nconst fs = require(\"fs\");\nconst args = process.argv.slice(2);\nconst [glb, out] = args.slice(args.indexOf(\"--\") + 1);\n" +
+      "fs.writeFileSync(__filename + \".json\", JSON.stringify({ args, dirMode: fs.statSync(require(\"path\").dirname(glb)).mode & 0o777, fileMode: fs.statSync(glb).mode & 0o777 }));\n" +
+      "fs.copyFileSync(glb, out);\n",
     { mode: 0o755 }
   );
   const blendReqs = [
@@ -773,6 +775,18 @@ section(flange, 0.0)
   const blendText = JSON.parse(blendRun.stdout.trim().split("\n")[1]).result.content[0].text;
   assert.equal(existsSync(join(tmp, "newdir")), false, `.blend export left the root: ${blendText}`);
   assert.ok(existsSync(join(rootDir, "x", "newdir", "b.blend")), blendText);
+  // The bridge passes paths as arguments, never inside the Python code, and its temp .glb sits
+  // in a private folder that is gone afterwards.
+  const bridge = JSON.parse(readFileSync(fakeBlender + ".json", "utf-8"));
+  const [glbArg, outArg] = bridge.args.slice(bridge.args.indexOf("--") + 1);
+  assert.ok(outArg.endsWith(join("x", "newdir", "b.blend")), JSON.stringify(bridge.args));
+  assert.ok(!bridge.args[3].includes(glbArg) && !bridge.args[3].includes("b.blend"), bridge.args[3]);
+  assert.notEqual(dirname(glbArg), tmpdir(), "temp .glb not in its own folder");
+  assert.equal(existsSync(dirname(glbArg)), false, "temp folder left behind");
+  if (process.platform !== "win32") {
+    assert.equal(bridge.dirMode, 0o700, "temp folder mode");
+    assert.equal(bridge.fileMode, 0o600, "temp .glb mode");
+  }
   console.log("PASS 7/7: MCP --root refuses blank and missing roots (exit 2), '..' after a missing folder, and a .blend written outside the root");
 } finally {
   rmSync(tmp, { recursive: true, force: true });

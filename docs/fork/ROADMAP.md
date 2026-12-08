@@ -1,6 +1,6 @@
 <!-- ants-roadmap-format: 1 -->
 <!-- Generated from the Ants Terminal roadmap store. Edit it with roadmap_log; hand edits are discarded by the next write. -->
-<!-- ants-roadmap-id-high-water: FORMA=28 -->
+<!-- ants-roadmap-id-high-water: FORMA=29 -->
 # Forma (fork) — Roadmap
 
 Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.md`.
@@ -137,6 +137,15 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   **Layman:** Makes the npm version of the Sculta server refuse a blank or missing project folder instead of silently running with no limit.
   Kind: security.
   Source: review-2026-12-08.
+
+- 📋 [FORMA-0029] **Rebuild the checked-in wasm/sculta.wasm on ants-integration.**
+  The committed wasm is older than the Rust source, so tests/npm_smoke.mjs
+  fails at step 3 (the rand() error message differs). With a fresh
+  `npm run build:wasm` all 7 steps pass. Rebuild and commit it, and
+  check whether upstream main has the same gap.
+  **Layman:** The web version of Sculta is out of date on our branch, so one of its tests fails until it is rebuilt.
+  Kind: fix.
+  Source: forma-0009-gate-2026-12-08.
 
 ## FP02 — Ideas from other forks
 

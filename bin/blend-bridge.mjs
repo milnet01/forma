@@ -4,13 +4,20 @@
  */
 
 import { execFile } from "node:child_process";
-import { mkdir, realpath, unlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
-let seq = 0;
+
+// Fixed Python run by Blender: it reads the .glb and .blend paths from the arguments after "--",
+// so no path is ever pasted into code.
+const BRIDGE_PY =
+  "import bpy, sys; a = sys.argv[sys.argv.index('--') + 1:]; " +
+  "bpy.ops.wm.read_factory_settings(use_empty=True); " +
+  "bpy.ops.import_scene.gltf(filepath=a[0]); " +
+  "bpy.ops.wm.save_as_mainfile(filepath=a[1])";
 
 /** Convert `.glb` bytes into a `.blend` file using a local Blender executable. */
 export async function writeBlendFromGlbBytes(glbBytes, outPath) {
@@ -19,13 +26,9 @@ export async function writeBlendFromGlbBytes(glbBytes, outPath) {
   await mkdir(dirname(outPath), { recursive: true });
   const absOut = join(await realpath(dirname(outPath)), basename(outPath));
 
-  const tmpGlb = join(tmpdir(), `sculta_blend_bridge_${process.pid}_${++seq}.glb`);
-  await writeFile(tmpGlb, glbBytes);
-
-  const py =
-    `import bpy; bpy.ops.wm.read_factory_settings(use_empty=True); ` +
-    `bpy.ops.import_scene.gltf(filepath=${JSON.stringify(tmpGlb)}); ` +
-    `bpy.ops.wm.save_as_mainfile(filepath=${JSON.stringify(absOut)})`;
+  // mkdtemp makes a new folder only this user can open; "wx" refuses a file already there.
+  const tmpDir = await mkdtemp(join(tmpdir(), "sculta_blend_bridge_"));
+  const tmpGlb = join(tmpDir, "input.glb");
 
   const envBin = process.env.BLENDER_BIN?.trim();
   const candidates = envBin
@@ -39,10 +42,11 @@ export async function writeBlendFromGlbBytes(glbBytes, outPath) {
     Math.max(5_000, Number(process.env.BLENDER_TIMEOUT_SECS || 60) * 1000 || 60_000)
   );
   try {
+    await writeFile(tmpGlb, glbBytes, { flag: "wx", mode: 0o600 });
     let lastErr = null;
     for (const bin of candidates) {
       try {
-        await execFileAsync(bin, ["--background", "--factory-startup", "--python-expr", py], {
+        await execFileAsync(bin, ["--background", "--factory-startup", "--python-expr", BRIDGE_PY, "--", tmpGlb, absOut], {
           timeout: timeoutMs,
         });
         return;
@@ -63,6 +67,6 @@ export async function writeBlendFromGlbBytes(glbBytes, outPath) {
         `install Blender or set BLENDER_BIN=/path/to/blender)`
     );
   } finally {
-    await unlink(tmpGlb).catch(() => {});
+    await rm(tmpDir, { recursive: true, force: true });
   }
 }
