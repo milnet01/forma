@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync, mkdtempSync, readFileSync, statSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, dirname } from "node:path";
+import { delimiter, join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadSculta, evalPipe, exportMesh, renderPng, drawSvg, getSpec, getSpecTopic } from "../lib/index.mjs";
 import {
@@ -731,7 +731,7 @@ section(flange, 0.0)
     [["--root="], {}, "--root '' is not a folder"],
     [["--root"], {}, "--root needs a folder"],
     [["--root", join(tmp, "no-such-folder")], {}, "no-such-folder' is not a folder"],
-    [[], { SCULTA_MCP_ROOT: ":" }, "--root '' is not a folder"],
+    [[], { SCULTA_MCP_ROOT: delimiter }, "--root '' is not a folder"],
   ];
   for (const [args, env, message] of badRoots) {
     const run = spawnSync(process.execPath, [join(ROOT, "bin", "sculta-mcp.mjs"), ...args], {
