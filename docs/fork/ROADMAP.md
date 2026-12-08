@@ -145,8 +145,8 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   and builds Python code with the paths inside (--python-expr), in
   bin/blend-bridge.mjs and crates/sculta-core/src/export.rs. Use a private
   temp folder, create files exclusively, and pass paths after "--" to a
-  fixed script. Idea from upstream PR #270 (kinaut). Test, then offer
-  upstream.
+  fixed script. Idea from upstream PR #270 (kinaut); its caps are
+  FORMA-0026. Test, then offer upstream.
   **Layman:** Stops another program on the computer from swapping the temporary file Sculta hands to Blender.
   Kind: security.
   Source: fork-survey-2026-12-08.
@@ -163,9 +163,9 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
 
 - 📋 [FORMA-0011] **Take the open upstream import fixes that matter for game assets.**
   Open upstream PRs, still needed on upstream main: #342 quantized glTF
-  positions (clean merge), #315 glTF triangle strips, #316 fine OBJ/STL
-  geometry, #291 GLB weld per node, #283 GLB weld grid, #49 ASCII STL
-  facets, #51 small OBJ/3MF coordinates. Most use pre-rename paths, so
+  positions (clean merge), #315 glTF triangle strips (draft), #316 fine
+  OBJ/STL geometry (draft), #291 GLB weld per node, #283 GLB weld
+  grid, #49 ASCII STL facets, #51 small OBJ/3MF coordinates. Most use pre-rename paths, so
   port by hand or wait for each to merge.
   **Layman:** Lets Sculta read more downloaded 3D models correctly.
   Kind: fix.
@@ -185,7 +185,7 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   normal maps, chart-edge padding, a second UV set for lightmaps, one
   atlas across parts. It rewrites core, so port the methods into our
   add-on under a new FORMA spec. Check upstream PR #265 (forma-gamedev,
-  by the author) first: it bakes AO and lightmap UVs too.
+  by the author, FORMA-0018) first: it bakes AO and lightmap UVs too.
   Moved up: texture work may be needed sooner (user, 2026-12-08).
   **Layman:** Lets Sculta paint shadows and surface detail into textures, as games expect.
   Kind: feature.
@@ -197,7 +197,8 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   800 tokens; #335 procedural textures; #345 faster vertex weld;
   #200 and #240 boolean exactness; #216 merge() and parent hierarchy;
   #160 and #162 bigger, faster previews; #136 repeated --out refused;
-  #270 scene part and face caps; #250 sculta-rig if a game needs rigs.
+  #270 scene part and face caps; #250 sculta-rig if a game needs rigs;
+  #52 error reply for malformed MCP requests.
   Split into one item per PR: FORMA-0018 to FORMA-0028 (user,
   2026-12-08).
   **Layman:** Lists improvements other people have offered Sculta that we will pick up once its author accepts them.
@@ -226,7 +227,8 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Ideas from the goodsoftrecs fork: --max-tris fails an export over a
   triangle budget; card() and poly2d() make one-sided flat shapes for
   foliage and decals. Its code adds a T= field to every summary line
-  (more tokens), so write our own.
+  (more tokens), so write our own. Vestige wants this for trees and
+  plants (2026-12-08).
   **Layman:** Helps keep game models within the size a game can draw quickly.
   Kind: feature.
   Source: fork-survey-2026-12-08.
@@ -234,7 +236,8 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
 - 💭 [FORMA-0018] **Take upstream PR #265, forma-gamedev, once it merges.**
   The author's game-asset compiler: UVs, lightmap UVs, colliders, LODs,
   baked AO and PBR maps, Godot output. Its MCP server writes to any path:
-  add --root, and make it work with sculta-texture.
+  add --root, and make it work with sculta-texture. Its baking overlaps
+  FORMA-0013. Vestige wants its LODs for trees and plants (2026-12-08).
   **Layman:** Brings in the original author's game-asset tool, limited to the project folder.
   Kind: feature.
   Source: fork-survey-2026-12-08.
@@ -277,7 +280,7 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
 
 - 💭 [FORMA-0024] **Take upstream PRs #160 and #162, bigger and faster previews, once they merge.**
   A configurable preview size limit with a warning, and multi-core
-  rendering (8K renders about 3x faster).
+  rendering (8K renders about 3x faster). #162 is a draft.
   **Layman:** Makes large preview pictures possible and quicker.
   Kind: perf.
   Source: fork-survey-2026-12-08.
@@ -291,7 +294,8 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
 
 - 💭 [FORMA-0026] **Take the scene part and face caps from upstream PR #270 when upstream decides.**
   Caps on parts and faces per scene stop a script from using all the
-  memory. The rest of #270 clashes with our --root work.
+  memory. The Blender bridge part of #270 is FORMA-0009; the rest
+  clashes with our --root work.
   **Layman:** Stops one runaway model script from freezing the computer.
   Kind: security.
   Source: fork-survey-2026-12-08.
@@ -304,8 +308,9 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Source: fork-survey-2026-12-08.
 
 - 💭 [FORMA-0028] **Take upstream PR #52, an error reply for malformed MCP requests, once it merges.**
-  The npm server ignores a malformed request silently; this answers
-  with error -32600. Low value.
+  The npm server drops null, [] and {} requests with no reply and
+  answers a wrong-version request as valid; this answers each with
+  error -32600 and keeps the session. Low value.
   **Layman:** Makes the server say what went wrong instead of staying silent.
   Kind: fix.
   Source: fork-survey-2026-12-08.
