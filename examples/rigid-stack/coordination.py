@@ -76,7 +76,7 @@ class Operations(Stack):
         if method == "achieve" and "catalog" in options:
             engine = options.pop("catalog")
             if options or engine not in ("planner", *PRODUCT_ENGINES):
-                raise ValueError('Use {"catalog":"planner"} for planner examples or {"catalog":"forma"} for native tools.')
+                raise ValueError('Use {"catalog":"planner"} for planner examples or {"catalog":"sculta"} for native tools.')
             if engine == "planner":
                 return {"example": EXAMPLE, "handoff": {"engine": "hullyeah",
                         "code": 'asset = load("${solid}") | weld(preserve_parts=true) | fix_normals()', "output": "clean.glb"},
@@ -192,7 +192,7 @@ class Request:
 
     def make_cad(self):
         geometry = self.source("geometry")
-        engine = self.stack.client("forma")
+        engine = self.stack.client("sculta")
         path = self.path("cad.glb")
         engine.call("tx", action="reset")
         engine.call("eval", code=geometry, scene=True, strict=True, out=[path])

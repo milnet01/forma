@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://forma-print.local/schemas/rag_chunks.schema.json",
-  "title": "Forma-Print RAG Knowledge Base Chunk",
+  "$id": "https://sculta-print.local/schemas/rag_chunks.schema.json",
+  "title": "Sculta-Print RAG Knowledge Base Chunk",
   "description": "Schema for normalized, deterministic RAG chunks generated from research/corpus/*.jsonl and research/reports/nurb_inspection.md.",
   "type": "object",
   "additionalProperties": false,

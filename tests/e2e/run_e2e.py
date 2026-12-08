@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Opaque-box 4-tier E2E test runner for forma-print."""
+"""Opaque-box 4-tier E2E test runner for sculta-print."""
 
 from __future__ import annotations
 
@@ -65,19 +65,19 @@ def run_dry_run_checks(all_tests: list[h.TestCase]) -> dict[str, Any]:
         if t2_cnt < 5:
             errors.append(f"Feature {fid} has {t2_cnt} < 5 Tier 2 tests")
 
-    # 2. Validate .forma fixtures via core forma eval --strict --json
-    forma_results: dict[str, str] = {}
-    forma_files = sorted(h.FIXTURES_DIR.glob("*.forma"))
-    if not forma_files:
-        errors.append("No .forma fixtures found in tests/e2e/fixtures/")
-    for fpath in forma_files:
-        expect_ok = fpath.name != "invalid_syntax.forma"
+    # 2. Validate .sculta fixtures via core sculta eval --strict --json
+    sculta_results: dict[str, str] = {}
+    sculta_files = sorted(h.FIXTURES_DIR.glob("*.sculta"))
+    if not sculta_files:
+        errors.append("No .sculta fixtures found in tests/e2e/fixtures/")
+    for fpath in sculta_files:
+        expect_ok = fpath.name != "invalid_syntax.sculta"
         try:
-            h.verify_forma_fixture(fpath, expect_ok=expect_ok)
-            forma_results[fpath.name] = "ok" if expect_ok else "expected_error_ok"
+            h.verify_sculta_fixture(fpath, expect_ok=expect_ok)
+            sculta_results[fpath.name] = "ok" if expect_ok else "expected_error_ok"
         except Exception as exc:
-            errors.append(f"Forma fixture {fpath.name}: {exc}")
-            forma_results[fpath.name] = f"ERROR: {exc}"
+            errors.append(f"Sculta fixture {fpath.name}: {exc}")
+            sculta_results[fpath.name] = f"ERROR: {exc}"
 
     # 3. Validate .stl fixtures
     stl_results: dict[str, str] = {}
@@ -92,14 +92,14 @@ def run_dry_run_checks(all_tests: list[h.TestCase]) -> dict[str, Any]:
         if stl_name in expected_stl_valid:
             try:
                 info = h.inspect_stl(spath)
-                proc = h.run_forma(["eval", "--strict", "--json"], stdin_text=f'p = load("{spath}")\n')
+                proc = h.run_sculta(["eval", "--strict", "--json"], stdin_text=f'p = load("{spath}")\n')
                 if stl_name == "non_manifold.stl":
                     if proc.returncode == 0:
-                        errors.append("non_manifold.stl unexpectedly passed forma eval --strict")
+                        errors.append("non_manifold.stl unexpectedly passed sculta eval --strict")
                     stl_results[stl_name] = f"expected_non_manifold_ok (tris={info['triangles']})"
                 else:
                     if proc.returncode != 0:
-                        errors.append(f"{stl_name} failed forma eval --strict: {proc.stdout} {proc.stderr}")
+                        errors.append(f"{stl_name} failed sculta eval --strict: {proc.stdout} {proc.stderr}")
                     stl_results[stl_name] = f"ok (tris={info['triangles']}, fmt={info['format']})"
             except Exception as exc:
                 errors.append(f"STL fixture {stl_name}: {exc}")
@@ -117,10 +117,10 @@ def run_dry_run_checks(all_tests: list[h.TestCase]) -> dict[str, Any]:
     try:
         toml_text = (h.REPO_ROOT / "Cargo.toml").read_text(encoding="utf-8")
         m = re.search(r"default-members\s*=\s*\[(.*?)\]", toml_text, flags=re.S)
-        assert m and "forma-print" not in m.group(1), "forma-print in Cargo.toml default-members"
+        assert m and "sculta-print" not in m.group(1), "sculta-print in Cargo.toml default-members"
         pkg = json.loads((h.REPO_ROOT / "package.json").read_text(encoding="utf-8"))
         files = pkg.get("files", [])
-        assert not any("research" in f or "forma-print" in f for f in files), f"package.json leak: {files}"
+        assert not any("research" in f or "sculta-print" in f for f in files), f"package.json leak: {files}"
         isolation["ok"] = True
     except Exception as exc:
         isolation["ok"] = False
@@ -137,7 +137,7 @@ def run_dry_run_checks(all_tests: list[h.TestCase]) -> dict[str, Any]:
             "tier_3": by_tier[3],
             "tier_4": by_tier[4],
         },
-        "forma_fixtures": forma_results,
+        "sculta_fixtures": sculta_results,
         "stl_fixtures": stl_results,
         "isolation": isolation,
         "errors": errors,
@@ -247,7 +247,7 @@ def run_live_tests(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Run forma-print 4-tier opaque-box E2E test suite.")
+    parser = argparse.ArgumentParser(description="Run sculta-print 4-tier opaque-box E2E test suite.")
     parser.add_argument("--tier", choices=("1", "2", "3", "4", "all"), default="all", help="Select tier to run")
     parser.add_argument("--dry-run", action="store_true", help="Validate suite counts, fixtures, and zero-bloat isolation without running live tests")
     parser.add_argument("--allow-unbuilt", action="store_true", help="Exit 0 even if unbuilt artifacts cause SKIP_NOT_BUILT")
@@ -267,7 +267,7 @@ def main(argv: list[str] | None = None) -> int:
             print(
                 f"DRY-RUN {'OK' if report['ok'] else 'FAILED'}: "
                 f"total={c['total']} (T1={c['tier_1']}, T2={c['tier_2']}, T3={c['tier_3']}, T4={c['tier_4']}), "
-                f"forma_fixtures={len(report['forma_fixtures'])}, stl_fixtures={len(report['stl_fixtures'])}"
+                f"sculta_fixtures={len(report['sculta_fixtures'])}, stl_fixtures={len(report['stl_fixtures'])}"
             )
             if report["errors"]:
                 for err in report["errors"]:

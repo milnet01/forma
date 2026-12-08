@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
-Forma Plateau-Aware Multi-Target Rust Autoresearch Engine (Colab & Linux/macOS).
+Sculta Plateau-Aware Multi-Target Rust Autoresearch Engine (Colab & Linux/macOS).
 
 Runs a rigorous Karpathy-style compile -> benchmark -> 1:1 parity gate -> keep/revert
-autoresearch loop over Forma's pure-Rust geometry kernels:
+autoresearch loop over Sculta's pure-Rust geometry kernels:
 
-  Phase 1: `crates/forma-core/src/uv.rs`
+  Phase 1: `crates/sculta-core/src/uv.rs`
     - Structural algorithmic upgrades (CSR PCG matrix, exact 2D convex-hull rotating
       calipers, multi-heuristic MaxRects + BLSF/ContactPoint + 6 sort orders,
       principal-axis chart bisection, sliver chart re-merging, tight u128 hollow nesting)
@@ -13,7 +13,7 @@ autoresearch loop over Forma's pure-Rust geometry kernels:
       until `no_improve_streak >= uv_plateau` (default 12 consecutive non-improving rounds).
     - Strict 1:1 parity gate: 12 diverse meshes, ALL `WT=ok NM=0`, `inv == 0`, UVs in [0,1]^2.
 
-  Phase 2: `crates/forma-core/src/remesh.rs`
+  Phase 2: `crates/sculta-core/src/remesh.rs`
     - Structural algorithmic upgrades (X-scanline exact ray-triangle parity voxelizer,
       flat Vec<u32> cell-vert lookup, surface-interpolated dual vertices, fast neighbor CSR)
     - Followed by evolutionary Taubin smoothing & feature-fidelity tuning until plateau.
@@ -25,7 +25,7 @@ autoresearch loop over Forma's pure-Rust geometry kernels:
       stopping only when `no_improve_streak >= llm_plateau`.
 
   Final Verification Gate:
-    - `cargo test --release -p forma-core -- --test-threads=1` (kernel_tests + 10k-op fuzz_invariants)
+    - `cargo test --release -p sculta-core -- --test-threads=1` (kernel_tests + 10k-op fuzz_invariants)
     - `perf_bench` regression check
     - Saves all winning `.rs` files, unified `winners.patch`, JSON logs, and `.tar.gz` bundle.
 """
@@ -49,7 +49,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 
 ROOT = Path(__file__).resolve().parent.parent
-FORMA_BIN = ROOT / "target" / "release" / "forma"
+SCULTA_BIN = ROOT / "target" / "release" / "sculta"
 
 # 12 diverse UV benchmark meshes (6 Tier-1 core + 6 architectural/curved/organic)
 UV_SUITE: List[Tuple[str, str]] = [
@@ -90,9 +90,9 @@ def cargo_env() -> Dict[str, str]:
     return env
 
 
-def build_forma() -> Tuple[bool, str]:
+def build_sculta() -> Tuple[bool, str]:
     p = subprocess.run(
-        ["cargo", "build", "--release", "-p", "forma-cli"],
+        ["cargo", "build", "--release", "-p", "sculta-cli"],
         cwd=str(ROOT),
         env=cargo_env(),
         text=True,
@@ -106,7 +106,7 @@ def build_forma() -> Tuple[bool, str]:
 
 def run_rust_tests() -> Tuple[bool, str]:
     p = subprocess.run(
-        ["cargo", "test", "--release", "-p", "forma-core", "--", "--test-threads=1"],
+        ["cargo", "test", "--release", "-p", "sculta-core", "--", "--test-threads=1"],
         cwd=str(ROOT),
         env=cargo_env(),
         text=True,
@@ -118,7 +118,7 @@ def run_rust_tests() -> Tuple[bool, str]:
 
 def run_perf_bench() -> Tuple[bool, float, str]:
     p = subprocess.run(
-        ["cargo", "run", "--release", "-p", "forma-core", "--example", "perf_bench"],
+        ["cargo", "run", "--release", "-p", "sculta-core", "--example", "perf_bench"],
         cwd=str(ROOT),
         env=cargo_env(),
         text=True,
@@ -166,7 +166,7 @@ def eval_uv_suite(repeats: int = 2) -> Tuple[bool, Dict[str, Any]]:
             for _ in range(repeats):
                 t0 = time.perf_counter()
                 r = subprocess.run(
-                    [str(FORMA_BIN), "eval", "--strict", "--out", str(out_glb)],
+                    [str(SCULTA_BIN), "eval", "--strict", "--out", str(out_glb)],
                     input=code,
                     text=True,
                     capture_output=True,
@@ -238,7 +238,7 @@ def eval_remesh_suite(ref_vols: Dict[str, float], repeats: int = 2) -> Tuple[boo
             for _ in range(repeats):
                 t0 = time.perf_counter()
                 r = subprocess.run(
-                    [str(FORMA_BIN), "eval", "--strict", "--out", str(out_glb)],
+                    [str(SCULTA_BIN), "eval", "--strict", "--out", str(out_glb)],
                     input=rem_code,
                     text=True,
                     capture_output=True,
@@ -270,7 +270,7 @@ def eval_remesh_suite(ref_vols: Dict[str, float], repeats: int = 2) -> Tuple[boo
 
         # Also check bisect hemisphere parity
         r_bi = subprocess.run(
-            [str(FORMA_BIN), "eval", "--strict"],
+            [str(SCULTA_BIN), "eval", "--strict"],
             input="s = sphere(1.0) | bisect((0,0,1), 0.0)",
             text=True,
             capture_output=True,
@@ -302,7 +302,7 @@ def compute_remesh_ref_vols() -> Dict[str, float]:
     refs: Dict[str, float] = {}
     for name, ref_code, _ in REMESH_SUITE:
         r = subprocess.run(
-            [str(FORMA_BIN), "eval", "--strict"],
+            [str(SCULTA_BIN), "eval", "--strict"],
             input=ref_code,
             text=True,
             capture_output=True,
@@ -318,7 +318,7 @@ def compute_remesh_ref_vols() -> Dict[str, float]:
 
 
 # ---------------------------------------------------------------------------
-# Phase 1 Structural Algorithmic Candidates for `crates/forma-core/src/uv.rs`
+# Phase 1 Structural Algorithmic Candidates for `crates/sculta-core/src/uv.rs`
 # ---------------------------------------------------------------------------
 
 def patch_uv_csr_pcg(src: str) -> Optional[str]:
@@ -844,7 +844,7 @@ fn try_pack_bitmask_128(
 
 
 # ---------------------------------------------------------------------------
-# Phase 2 Structural Algorithmic Candidates for `crates/forma-core/src/remesh.rs`
+# Phase 2 Structural Algorithmic Candidates for `crates/sculta-core/src/remesh.rs`
 # ---------------------------------------------------------------------------
 
 def patch_remesh_scanline_and_flat_grid(src: str) -> Optional[str]:
@@ -1319,8 +1319,8 @@ def propose_llm_patch(
         headers={
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
-            "HTTP-Referer": "https://github.com/wrong-nebula/forma",
-            "X-Title": "forma-colab-autoresearch",
+            "HTTP-Referer": "https://github.com/wrong-nebula/sculta",
+            "X-Title": "sculta-colab-autoresearch",
         },
         method="POST",
     )
@@ -1346,7 +1346,7 @@ def propose_llm_patch(
 
 def save_checkpoint(out_dir: Path, drive_dir: Optional[Path], log_rows: List[Dict[str, Any]], summary: Dict[str, Any]) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
-    for rel in ["crates/forma-core/src/uv.rs", "crates/forma-core/src/remesh.rs", "crates/forma-core/src/boolean.rs"]:
+    for rel in ["crates/sculta-core/src/uv.rs", "crates/sculta-core/src/remesh.rs", "crates/sculta-core/src/boolean.rs"]:
         p = ROOT / rel
         if p.exists():
             shutil.copy2(p, out_dir / p.name)
@@ -1357,9 +1357,9 @@ def save_checkpoint(out_dir: Path, drive_dir: Optional[Path], log_rows: List[Dic
         for row in log_rows:
             f.write(json.dumps(row) + "\n")
     # Package downloadable tarball
-    tar_path = out_dir.parent / "forma_autoresearch_winners.tar.gz"
+    tar_path = out_dir.parent / "sculta_autoresearch_winners.tar.gz"
     with tarfile.open(tar_path, "w:gz") as tf:
-        tf.add(out_dir, arcname="forma_autoresearch_out")
+        tf.add(out_dir, arcname="sculta_autoresearch_out")
     if drive_dir is not None and drive_dir.parent.exists():
         try:
             drive_dir.mkdir(parents=True, exist_ok=True)
@@ -1381,8 +1381,8 @@ def main() -> None:
     ap.add_argument("--llm-max-rounds", type=int, default=25)
     ap.add_argument("--llm-model", default="anthropic/claude-sonnet-4.5")
     ap.add_argument("--max-minutes", type=float, default=90.0)
-    ap.add_argument("--out-dir", default="/content/forma_autoresearch_out")
-    ap.add_argument("--drive-dir", default="/content/drive/MyDrive/forma_autoresearch")
+    ap.add_argument("--out-dir", default="/content/sculta_autoresearch_out")
+    ap.add_argument("--drive-dir", default="/content/drive/MyDrive/sculta_autoresearch")
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
@@ -1395,11 +1395,11 @@ def main() -> None:
     summary: Dict[str, Any] = {"phases": {}, "started_at": time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())}
 
     print("==================================================================", flush=True)
-    print("  FORMA PLATEAU-AWARE MULTI-TARGET RUST AUTORESEARCH (COLAB)", flush=True)
+    print("  SCULTA PLATEAU-AWARE MULTI-TARGET RUST AUTORESEARCH (COLAB)", flush=True)
     print(f"  CPUs={os.cpu_count()} | uv_plateau={args.uv_plateau} | remesh_plateau={args.remesh_plateau} | max_min={args.max_minutes}", flush=True)
     print("==================================================================", flush=True)
 
-    ok_b, msg_b = build_forma()
+    ok_b, msg_b = build_sculta()
     if not ok_b:
         raise SystemExit(f"Initial build failed:\n{msg_b}")
 
@@ -1430,8 +1430,8 @@ def main() -> None:
     # =========================================================================
     # PHASE 1: UV.RS STRUCTURAL + PLATEAU-AWARE EVOLUTIONARY AUTORESEARCH
     # =========================================================================
-    print("\n--- PHASE 1: crates/forma-core/src/uv.rs (Structural + Evolutionary Hill-Climb) ---", flush=True)
-    uv_path = ROOT / "crates/forma-core/src/uv.rs"
+    print("\n--- PHASE 1: crates/sculta-core/src/uv.rs (Structural + Evolutionary Hill-Climb) ---", flush=True)
+    uv_path = ROOT / "crates/sculta-core/src/uv.rs"
     best_uv = uv_base
     best_uv_score = uv_base["score"]
     uv_kept = 0
@@ -1446,7 +1446,7 @@ def main() -> None:
         backup = uv_path.read_text()
         t0 = time.perf_counter()
         uv_path.write_text(new_src)
-        ok_c, err_c = build_forma()
+        ok_c, err_c = build_sculta()
         kept = False
         reason = ""
         res: Dict[str, Any] = {}
@@ -1553,8 +1553,8 @@ def main() -> None:
     # =========================================================================
     # PHASE 2: REMESH.RS STRUCTURAL + PLATEAU-AWARE EVOLUTIONARY AUTORESEARCH
     # =========================================================================
-    print("\n--- PHASE 2: crates/forma-core/src/remesh.rs (Structural + Evolutionary Hill-Climb) ---", flush=True)
-    rm_path = ROOT / "crates/forma-core/src/remesh.rs"
+    print("\n--- PHASE 2: crates/sculta-core/src/remesh.rs (Structural + Evolutionary Hill-Climb) ---", flush=True)
+    rm_path = ROOT / "crates/sculta-core/src/remesh.rs"
     best_rm = rm_base
     best_rm_score = rm_base["score"]
     rm_kept = 0
@@ -1569,7 +1569,7 @@ def main() -> None:
         backup = rm_path.read_text()
         t0 = time.perf_counter()
         rm_path.write_text(new_src)
-        ok_c, err_c = build_forma()
+        ok_c, err_c = build_sculta()
         kept = False
         reason = ""
         res: Dict[str, Any] = {}

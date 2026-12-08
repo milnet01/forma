@@ -7,7 +7,7 @@ against v0.1 recorded trials across:
   - openai/gpt-6.2-sol (low)
   - google/gemini-4-hydrogen (low)
 
-Resource-safe: max_workers=2 HTTP threads, zero Blender needed for Forma execution.
+Resource-safe: max_workers=2 HTTP threads, zero Blender needed for Sculta execution.
 """
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Dict, List
 
-from eval_ablation import FORMA_BIN, classify_forma_failure, extract_code, get_system_prompt, run_forma
+from eval_ablation import SCULTA_BIN, classify_sculta_failure, extract_code, get_system_prompt, run_sculta
 from eval_baseline import count_toks, load_api_key
 from eval_matrix import SUITE_6, call_openrouter_level
 from tasks import REF_DIR, TASK_BY_ID
@@ -42,7 +42,7 @@ def run_one(api_key: str, model: str, task_id: str) -> Dict[str, Any]:
     sys_prompt = get_system_prompt("pipe")
     messages = [
         {"role": "system", "content": sys_prompt},
-        {"role": "user", "content": f"Build the following 3D asset in Forma-Pipe:\n\n{task.prompt}"},
+        {"role": "user", "content": f"Build the following 3D asset in Sculta-Pipe:\n\n{task.prompt}"},
     ]
     total_prompt = 0
     total_comp = 0
@@ -66,7 +66,7 @@ def run_one(api_key: str, model: str, task_id: str) -> Dict[str, Any]:
             last_code = code
 
             out_glb = Path(td) / f"{task_id}_t{turn}.glb"
-            ok_exec, out_text, exec_ms = run_forma("pipe", code, out_glb)
+            ok_exec, out_text, exec_ms = run_sculta("pipe", code, out_glb)
             total_exec_ms += exec_ms
 
             if ok_exec and out_glb.exists():
@@ -88,8 +88,8 @@ def run_one(api_key: str, model: str, task_id: str) -> Dict[str, Any]:
                 messages.append({
                     "role": "user",
                     "content": (
-                        f"Your previous Forma-Pipe script failed verification:\n{last_err}\n\n"
-                        "Return ONLY a corrected ```forma code block matching the exact dimensions."
+                        f"Your previous Sculta-Pipe script failed verification:\n{last_err}\n\n"
+                        "Return ONLY a corrected ```sculta code block matching the exact dimensions."
                     ),
                 })
 

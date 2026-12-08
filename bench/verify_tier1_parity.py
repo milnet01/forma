@@ -18,14 +18,14 @@ import tiktoken
 import trimesh
 
 ROOT = Path(__file__).resolve().parent.parent
-FORMA = str(ROOT / "target" / "release" / "forma")
-FORMA_MCP = str(ROOT / "target" / "release" / "forma-mcp")
+SCULTA = str(ROOT / "target" / "release" / "sculta")
+SCULTA_MCP = str(ROOT / "target" / "release" / "sculta-mcp")
 BLENDER = os.environ.get("BLENDER_BIN", "/Applications/Blender.app/Contents/MacOS/Blender")
 ENC = tiktoken.get_encoding("o200k_base")
 
 
-def run_forma(code: str, out_glb: Path | None = None, scene: bool = False):
-    cmd = [FORMA, "eval", "--strict"]
+def run_sculta(code: str, out_glb: Path | None = None, scene: bool = False):
+    cmd = [SCULTA, "eval", "--strict"]
     if scene:
         cmd.append("--scene")
     if out_glb:
@@ -33,7 +33,7 @@ def run_forma(code: str, out_glb: Path | None = None, scene: bool = False):
     t0 = time.perf_counter()
     r = subprocess.run(cmd, input=code, text=True, capture_output=True, timeout=30)
     ms = (time.perf_counter() - t0) * 1000.0
-    assert r.returncode == 0, f"forma failed:\n{r.stderr}\n{r.stdout}"
+    assert r.returncode == 0, f"sculta failed:\n{r.stderr}\n{r.stdout}"
     return r.stdout, ms
 
 
@@ -55,7 +55,7 @@ def check_1_mcp_budget():
         {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "inspect", "arguments": {"topic": "curves"}}},
         {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "inspect", "arguments": {"topic": "remesh"}}},
     ]
-    r = subprocess.run([FORMA_MCP], input="\n".join(json.dumps(x) for x in reqs) + "\n", text=True, capture_output=True)
+    r = subprocess.run([SCULTA_MCP], input="\n".join(json.dumps(x) for x in reqs) + "\n", text=True, capture_output=True)
     assert r.returncode == 0, r.stderr
     resps = [json.loads(l) for l in r.stdout.strip().splitlines()]
     tools_json = json.dumps(resps[1]["result"]["tools"], separators=(",", ":"))
@@ -70,8 +70,8 @@ def check_1_mcp_budget():
 def check_2_smooth_normals(td: Path):
     p_flat = td / "cyl_flat.glb"
     p_smooth = td / "cyl_smooth.glb"
-    run_forma("c = cyl(1.0, 2.0, segs=32) | flat()", p_flat)
-    run_forma("c = cyl(1.0, 2.0, segs=32) | smooth(35, weighted=true)", p_smooth)
+    run_sculta("c = cyl(1.0, 2.0, segs=32) | flat()", p_flat)
+    run_sculta("c = cyl(1.0, 2.0, segs=32) | smooth(35, weighted=true)", p_smooth)
     mf = load_mesh(p_flat, merge=False)
     ms = load_mesh(p_smooth, merge=False)
     # Welded smooth cylinder should have fewer vertices than fully unindexed flat cylinder
@@ -98,7 +98,7 @@ desk = box(2.0, 1.0, 0.8, z0=0) | mat("wood", color=(0.55, 0.36, 0.22), metallic
 monitor = box(0.7, 0.08, 0.45) | on(desk) | move(0, 0.2, 0.05) | mat("matte_black", color=(0.1, 0.1, 0.12), metallic=0.2, roughness=0.5)
 lamp = cyl(0.12, 0.4, segs=24) | on(desk) | move(0.65, 0.15, 0) | mat("brass", color=(0.85, 0.7, 0.3), metallic=0.9, roughness=0.25)
 """
-    run_forma(code, p_scene, scene=True)
+    run_sculta(code, p_scene, scene=True)
     py = f"""
 import bpy
 bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -117,14 +117,14 @@ def check_4_solidify(td: Path):
 lshape = extrude2d([(0,0), (3,0), (3,1), (1,1), (1,3), (0,3)], 0.0, 1.2)
   | solidify(0.16, offset=-1.0, open_top=true)
 """
-    out, ms = run_forma(code, p)
+    out, ms = run_sculta(code, p)
     m = load_mesh(p)
     assert m.is_watertight and "WT=ok" in out and "NM=0" in out, out
     print(f"PASS 4/8 [True Normal-Offset Solidify]: concave L-shape hollow shell WT=ok NM=0 vol={abs(m.volume):.3f} ({ms:.1f}ms)")
 
 
 def check_5_deformers_vs_blender(td: Path):
-    # Test all 5 deformers in Forma
+    # Test all 5 deformers in Sculta
     cases = [
         ("bend",    "b = box(4.0, 0.6, 0.4) | deform(\"bend\", axis=x, angle=90)"),
         ("twist",   "b = box(0.6, 0.6, 3.0) | deform(\"twist\", axis=z, angle=90)"),
@@ -132,13 +132,13 @@ def check_5_deformers_vs_blender(td: Path):
         ("curve",   "p = bezier([(0,0,0), (1,0,1.2), (2.5,0.8,1.2), (3.5,0,0)], segs=24)\nb = box(3.5, 0.3, 0.3) | deform(\"curve\", path=p, axis=x)"),
         ("lattice", "b = box(2,2,2) | deform(\"lattice\", corners=[(-1,-1,-1),(1,-1,-1),(-1,1,-1),(1,1,-1),(-0.5,-0.5,1),(0.5,-0.5,1),(-0.5,0.5,1),(0.5,0.5,1)])"),
     ]
-    forma_vols = {}
+    sculta_vols = {}
     for name, code in cases:
         p = td / f"def_{name}.glb"
-        out, ms = run_forma(code, p)
+        out, ms = run_sculta(code, p)
         m = load_mesh(p)
         assert m.is_watertight and "WT=ok" in out and "NM=0" in out, f"{name} failed: {out}"
-        forma_vols[name] = (abs(m.volume), ms, tuple(round(x, 3) for x in m.extents))
+        sculta_vols[name] = (abs(m.volume), ms, tuple(round(x, 3) for x in m.extents))
 
     # 1:1 Blender parity check on TWIST (box 0.6x0.6x3.0 twisted 90 deg around Z -> volume MUST match 1.080!)
     bl_twist = td / "bl_twist.glb"
@@ -161,8 +161,8 @@ bpy.ops.export_scene.gltf(filepath={str(bl_twist)!r}, export_format='GLB', expor
 """
     subprocess.run([BLENDER, "--background", "--factory-startup", "--python-expr", py], check=True, capture_output=True)
     mb = load_mesh(bl_twist)
-    vol_diff_pct = abs(forma_vols["twist"][0] - abs(mb.volume)) / abs(mb.volume) * 100.0
-    assert vol_diff_pct < 2.0, f"Twist parity mismatch: forma={forma_vols['twist'][0]} vs blender={abs(mb.volume)}"
+    vol_diff_pct = abs(sculta_vols["twist"][0] - abs(mb.volume)) / abs(mb.volume) * 100.0
+    assert vol_diff_pct < 2.0, f"Twist parity mismatch: sculta={sculta_vols['twist'][0]} vs blender={abs(mb.volume)}"
     print(f"PASS 5/8 [Deformers 5/5]: bend/twist/taper/curve/lattice all WT=ok NM=0 | Twist 1:1 Blender vol delta = {vol_diff_pct:.2f}%")
 
 
@@ -175,7 +175,7 @@ plan = extrude2d(
   holes=[[(1,1), (2.5,1), (2.5,3), (1,3)], [(3.5,1), (5,1), (5,3), (3.5,3)]]
 )
 """
-    out_h, ms_h = run_forma(code_h, p_holes)
+    out_h, ms_h = run_sculta(code_h, p_holes)
     mh = load_mesh(p_holes)
     # Exact analytical volume = (6*4 - 1.5*2 - 1.5*2) * 0.5 = (24 - 6) * 0.5 = 9.0
     assert mh.is_watertight and abs(abs(mh.volume) - 9.0) < 1e-3, f"holes vol={mh.volume}"
@@ -186,7 +186,7 @@ plan = extrude2d(
 rail = nurbs([(0,0,0), (0,0,1.2), (1.0,0.6,2.2), (2.2,0.0,2.8)], degree=3, segs=28)
 arch = sweep([(-0.2,-0.15), (0.2,-0.15), (0.2,0.15), (-0.2,0.15)], rail, scale_end=0.45, twist=120)
 """
-    out_s, ms_s = run_forma(code_s, p_sweep)
+    out_s, ms_s = run_sculta(code_s, p_sweep)
     msw = load_mesh(p_sweep)
     assert msw.is_watertight and "WT=ok" in out_s and "NM=0" in out_s
     print(f"PASS 6/8 [2D Holes + NURBS Taper/Twist Sweep]: holes vol={abs(mh.volume):.3f} (exact 9.000, {ms_h:.1f}ms) | NURBS sweep WT=ok ({ms_s:.1f}ms)")
@@ -205,7 +205,7 @@ def check_7_uv_benchmark(td: Path):
     print("\n--- CHECK 7/8 [LSCM UV UNWRAP + MAXRECTS PACKING BENCHMARK] ---")
     for name, code in uv_cases:
         p = td / f"uv_{name}.glb"
-        out, ms = run_forma(code, p)
+        out, ms = run_sculta(code, p)
         m_stat = re.search(r"uv: charts=(\d+) util=([\d.]+)% stretch=([\d.]+) inv=(\d+)", out)
         assert m_stat, f"Missing UV note in output: {out}"
         charts, util, stretch, inv = int(m_stat.group(1)), float(m_stat.group(2)), float(m_stat.group(3)), int(m_stat.group(4))
@@ -233,13 +233,13 @@ def check_7_uv_benchmark(td: Path):
 def check_8_remesh_and_bisect(td: Path):
     # Remesh an overlapping union without boolean -> watertight quad-dominant solid!
     p_rem = td / "remesh.glb"
-    out_r, ms_r = run_forma("a = box(1.6, 1.6, 1.6) | add(sphere(1.05)) | remesh(0.12)", p_rem)
+    out_r, ms_r = run_sculta("a = box(1.6, 1.6, 1.6) | add(sphere(1.05)) | remesh(0.12)", p_rem)
     mr = load_mesh(p_rem)
     assert mr.is_watertight and "WT=ok" in out_r and "NM=0" in out_r, out_r
 
     # Bisect sphere at Z=0 -> exact hemisphere!
     p_bi = td / "bisect.glb"
-    out_b, ms_b = run_forma("s = sphere(1.0) | bisect((0,0,1), 0.0)", p_bi)
+    out_b, ms_b = run_sculta("s = sphere(1.0) | bisect((0,0,1), 0.0)", p_bi)
     mb = load_mesh(p_bi)
     expected_hemi = 0.5 * (4.0 / 3.0 * math.pi)
     err_pct = abs(abs(mb.volume) - expected_hemi) / expected_hemi * 100.0

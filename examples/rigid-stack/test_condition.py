@@ -17,7 +17,7 @@ class ConditionTest(unittest.TestCase):
         self.root = Path(directory)
         self.client = Client([sys.executable, str(HERE/"stack.py"), "receipt", "--output", directory], self.root)
         self.addCleanup(self.client.close)
-        self.source = {"geometry": (HERE/"hinge.forma").read_text(), "motion": (HERE/"hinge.bd").read_text()}
+        self.source = {"geometry": (HERE/"hinge.sculta").read_text(), "motion": (HERE/"hinge.bd").read_text()}
 
     def run_scene(self, **args):
         return json.loads(self.client.call("run", **args))

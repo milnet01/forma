@@ -1,6 +1,6 @@
 # Build your first watertight 3D part
 
-In this tutorial you will create a strictly watertight mounting bracket from scratch using the `forma-3d` WASM CLI, verify its manifold geometry, render a 4-view preview PNG and a 3-view SVG engineering blueprint, and export both a web-ready `.glb` and a millimeter-accurate `.3mf` file for 3D printing.
+In this tutorial you will create a strictly watertight mounting bracket from scratch using the `sculta` WASM CLI, verify its manifold geometry, render a 4-view preview PNG and a 3-view SVG engineering blueprint, and export both a web-ready `.glb` and a millimeter-accurate `.3mf` file for 3D printing.
 
 ## Prerequisites
 
@@ -10,34 +10,34 @@ In this tutorial you will create a strictly watertight mounting bracket from scr
 Create a clean folder for this walkthrough:
 
 ```bash
-mkdir forma-first-part && cd forma-first-part
+mkdir sculta-first-part && cd sculta-first-part
 ```
 
-Check that `npx forma-3d` runs cleanly:
+Check that `npx sculta-3d` runs cleanly:
 
 ```bash
-npx -y forma-3d --version
+npx -y sculta-3d --version
 ```
 
-You should see `forma 0.4.6`.
+You should see `sculta 0.4.6`.
 
 ## Step 1: Create and verify a base plate
 
-Start with a minimal `Forma-Pipe` script that defines a single rectangular plate measuring `4 x 2 x 0.4` units centered at the origin:
+Start with a minimal `Sculta-Pipe` script that defines a single rectangular plate measuring `4 x 2 x 0.4` units centered at the origin:
 
 ```bash
-cat > bracket.forma <<'EOF'
+cat > bracket.sculta <<'EOF'
 bracket = box(4, 2, 0.4)
 EOF
 ```
 
-Evaluate the script with `forma-3d eval`:
+Evaluate the script with `sculta eval`:
 
 ```bash
-npx forma-3d eval bracket.forma
+npx sculta-3d eval bracket.sculta
 ```
 
-Forma runs with strict manifold checking enabled by default and prints a compact observation:
+Sculta runs with strict manifold checking enabled by default and prints a compact observation:
 
 ```text
 OK [7.81ms] parts=1
@@ -51,14 +51,14 @@ Notice four fields in that line:
 - `WT=ok`: the mesh is watertight (closed solid with zero holes).
 - `NM=0`: zero non-manifold edges.
 - `B=0`: zero open boundary edges.
-- `tags`: Forma automatically tagged each semantic face (`top`, `bottom`, `front`, `back`, `left`, `right`).
+- `tags`: Sculta automatically tagged each semantic face (`top`, `bottom`, `front`, `back`, `left`, `right`).
 
 ## Step 2: Cut holes, bevel vertical edges, and inspect a cross-section
 
-Now extend `bracket.forma` using pipeline stages (`|`) to drill a central bore (`r = 0.5`), drill four corner mounting holes (`r = 0.2`) using an `at=[...]` coordinate list, bevel the vertical edges, assign a brushed slate PBR material, and measure the `z = 0` cross-section:
+Now extend `bracket.sculta` using pipeline stages (`|`) to drill a central bore (`r = 0.5`), drill four corner mounting holes (`r = 0.2`) using an `at=[...]` coordinate list, bevel the vertical edges, assign a brushed slate PBR material, and measure the `z = 0` cross-section:
 
 ```bash
-cat > bracket.forma <<'EOF'
+cat > bracket.sculta <<'EOF'
 bracket = box(4, 2, 0.4)
   | cut(cyl(0.5, 1.0))
   | cut(cyl(0.2, 1.0), at=[(-1.4, -0.5, 0), (-1.4, 0.5, 0), (1.4, -0.5, 0), (1.4, 0.5, 0)])
@@ -71,13 +71,13 @@ EOF
 Run `eval` and emit a `.glb` mesh, a 4-view shaded PNG preview, and a 3-view orthographic SVG drawing in a single command:
 
 ```bash
-npx forma-3d eval bracket.forma \
+npx sculta-3d eval bracket.sculta \
   --out bracket.glb \
   --render bracket.png \
   --draw bracket.svg
 ```
 
-Forma validates the resulting solid and prints the updated invariants plus the cross-section query:
+Sculta validates the resulting solid and prints the updated invariants plus the cross-section query:
 
 ```text
 OK [189.23ms] parts=1
@@ -103,10 +103,10 @@ Open `bracket.png` to inspect the 4-view preview (isometric, front, right, top) 
 
 ## Step 3: Export a millimeter-accurate 3MF file for 3D printing
 
-By default, Forma coordinates are in meters. When you author a physical part for a slicer, declare `units("mm")` at the top of the script and write dimensions directly in millimeters:
+By default, Sculta coordinates are in meters. When you author a physical part for a slicer, declare `units("mm")` at the top of the script and write dimensions directly in millimeters:
 
 ```bash
-cat > bracket-mm.forma <<'EOF'
+cat > bracket-mm.sculta <<'EOF'
 units("mm")
 bracket = box(80, 40, 8)
   | cut(cyl(10, 20))
@@ -118,10 +118,10 @@ EOF
 Evaluate and export directly to `.3mf`:
 
 ```bash
-npx forma-3d eval bracket-mm.forma --out bracket-mm.3mf
+npx sculta-3d eval bracket-mm.sculta --out bracket-mm.3mf
 ```
 
-Forma confirms `unit=mm` in the header and embeds `unit="millimeter"` inside the `.3mf` package:
+Sculta confirms `unit=mm` in the header and embeds `unit="millimeter"` inside the `.3mf` package:
 
 ```text
 OK [65.88ms] parts=1 unit=mm
@@ -132,10 +132,10 @@ diff: +bracket (vol=21980.009)
 
 ## What you achieved
 
-You created a verified, strictly watertight 3D part with five through-holes and beveled edges, checked its cross-section mathematically, rendered both a 4-view PNG and an SVG blueprint, and exported `.glb` and millimeter `.3mf` deliverables using only `npx forma-3d`.
+You created a verified, strictly watertight 3D part with five through-holes and beveled edges, checked its cross-section mathematically, rendered both a 4-view PNG and an SVG blueprint, and exported `.glb` and millimeter `.3mf` deliverables using only `npx sculta-3d`.
 
 ## Next steps
 
-- Connect your coding agent to Forma over MCP: [How to connect AI agents](../how-to/connect-ai-agents.md).
-- Embed Forma inside Node.js, Cloudflare Workers, Edge, or browsers: [How to embed forma-3d](../how-to/embed-wasm-js.md).
-- Read how Forma's transactional rollback and invariants work: [Explanation: Architecture](../explanation/architecture.md).
+- Connect your coding agent to Sculta over MCP: [How to connect AI agents](../how-to/connect-ai-agents.md).
+- Embed Sculta inside Node.js, Cloudflare Workers, Edge, or browsers: [How to embed sculta](../how-to/embed-wasm-js.md).
+- Read how Sculta's transactional rollback and invariants work: [Explanation: Architecture](../explanation/architecture.md).

@@ -3,7 +3,7 @@
 
 # Phase 3.6 — Independent Automated Verification Report
 
-All gates below are executed independently of `forma-core`'s internal assertions via [`bench/gate_verify.py`](../bench/gate_verify.py), [`bench/verify.py`](../bench/verify.py), and [`crates/forma-core/tests/fuzz_invariants.rs`](../crates/forma-core/tests/fuzz_invariants.rs).
+All gates below are executed independently of `sculta-core`'s internal assertions via [`bench/gate_verify.py`](../bench/gate_verify.py), [`bench/verify.py`](../bench/verify.py), and [`crates/sculta-core/tests/fuzz_invariants.rs`](../crates/sculta-core/tests/fuzz_invariants.rs).
 
 ---
 
@@ -28,14 +28,14 @@ Independent verifier: `trimesh 5.2.2` + `scipy 1.18.1` (`cKDTree` symmetric Cham
 
 - **Canonical 12/12 Gate:** **12/12 PASS**
 - **Median cold-start + eval + strict invariant check + `.glb` export latency:** **18.83 ms** (gate target `< 50 ms`: **PASS**; **50× faster** than stock Blender 5.3's 947.5 ms).
-- **`.blend` Bridge Verification:** `forma eval --out bridge_test.blend` followed by stock Blender 5.3 `--background` reload + `bmesh` manifold check (`NM == 0`): **PASS**.
+- **`.blend` Bridge Verification:** `sculta eval --out bridge_test.blend` followed by stock Blender 5.3 `--background` reload + `bmesh` manifold check (`NM == 0`): **PASS**.
 - *Note on slicer CLI:* Neither `prusa-slicer` nor `orca-slicer` is installed on this host, so binary `.stl` printability is verified by `trimesh.is_volume` + 16-layer Z-axis cross-section slicing confirming closed manifold 2D contours at every slice layer.
 
 ---
 
 ## 2. Footprint, Latency & MCP Protocol Proof
 
-| Metric | Stock Blender 5.3.0 | `forma` / `forma-mcp` | Ratio |
+| Metric | Stock Blender 5.3.0 | `sculta` / `sculta-mcp` | Ratio |
 |---|---:|---:|---:|
 | Bundle / Binary Size | 953 MB (200 MB bin) | **1.1 MB** static binary | **866× smaller** |
 | Peak Memory RSS | 223 MB | **2.16 MB** | **103× less RAM** |

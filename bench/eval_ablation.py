@@ -1,8 +1,8 @@
-"""Phase 2.4 Language Ablation: Forma-Pipe (Candidate A) vs Forma-DSL (Candidate B) vs bpy baseline.
+"""Phase 2.4 Language Ablation: Sculta-Pipe (Candidate A) vs Sculta-DSL (Candidate B) vs bpy baseline.
 
 Runs all 4 OpenRouter model families on the identical 12 modeling tasks using the compiled native
-`forma` CLI binary, records exact API token usage (including the <500-tok system spec, outputs,
-compact Forma feedback, and any repair turns), independent trimesh/scipy verification metrics,
+`sculta` CLI binary, records exact API token usage (including the <500-tok system spec, outputs,
+compact Sculta feedback, and any repair turns), independent trimesh/scipy verification metrics,
 and computes the Pareto frontier comparison against `baseline_bpy.json`.
 """
 from __future__ import annotations
@@ -24,13 +24,13 @@ from eval_baseline import MODELS, call_openrouter, count_toks, load_api_key
 from tasks import REF_DIR, TASKS, TaskSpec
 from verify import VerifyResult, verify_mesh
 
-FORMA_BIN = str(Path(__file__).resolve().parent.parent / "target/release/forma")
+SCULTA_BIN = str(Path(__file__).resolve().parent.parent / "target/release/sculta")
 WRITE_LOCK = threading.Lock()
 
 
 def get_system_prompt(dialect: str) -> str:
     spec = subprocess.run(
-        [FORMA_BIN, "spec", "--dialect", dialect],
+        [SCULTA_BIN, "spec", "--dialect", dialect],
         capture_output=True,
         text=True,
         check=True,
@@ -49,11 +49,11 @@ def extract_code(text: str) -> str:
     return text.strip()
 
 
-def run_forma(dialect: str, code: str, out_path: Path) -> Tuple[bool, str, float]:
+def run_sculta(dialect: str, code: str, out_path: Path) -> Tuple[bool, str, float]:
     t0 = time.perf_counter()
     try:
         r = subprocess.run(
-            [FORMA_BIN, "eval", "--dialect", dialect, "--out", str(out_path)],
+            [SCULTA_BIN, "eval", "--dialect", dialect, "--out", str(out_path)],
             input=code,
             capture_output=True,
             text=True,
@@ -63,13 +63,13 @@ def run_forma(dialect: str, code: str, out_path: Path) -> Tuple[bool, str, float
         ok = r.returncode == 0 and out_path.exists() and out_path.stat().st_size > 0
         out = (r.stdout or "").strip()
         err = (r.stderr or "").strip()
-        diag = out if ok else (err or out or "unknown forma error")
+        diag = out if ok else (err or out or "unknown sculta error")
         return ok, diag, dt
     except subprocess.TimeoutExpired:
-        return False, "ERR: forma execution timed out after 15s", 15000.0
+        return False, "ERR: sculta execution timed out after 15s", 15000.0
 
 
-def classify_forma_failure(exec_ok: bool, diag: str, vr: Optional[VerifyResult]) -> str:
+def classify_sculta_failure(exec_ok: bool, diag: str, vr: Optional[VerifyResult]) -> str:
     if not exec_ok:
         d = diag.lower()
         if "unknown " in d or "expected " in d or "unexpected " in d or "missing " in d:
@@ -121,9 +121,9 @@ def run_one_trial(
             tot_tiktoken += count_toks(reply)
 
             code = extract_code(reply)
-            exec_ok, diag, exec_ms = run_forma(dialect, code, out_glb)
+            exec_ok, diag, exec_ms = run_sculta(dialect, code, out_glb)
             vr = verify_mesh(out_glb, REF_DIR / f"{task.id}.glb", expected_bbox=task.expected_bbox) if exec_ok else None
-            fail_cat = classify_forma_failure(exec_ok, diag, vr)
+            fail_cat = classify_sculta_failure(exec_ok, diag, vr)
             last_failure = fail_cat
             last_vr = vr
 
@@ -136,7 +136,7 @@ def run_one_trial(
                 "failure_category": fail_cat,
                 "verify": asdict(vr) if vr else None,
                 "code": code,
-                "forma_obs": diag,
+                "sculta_obs": diag,
             })
 
             if vr and vr.passed:
@@ -145,12 +145,12 @@ def run_one_trial(
 
             messages.append({"role": "assistant", "content": reply})
             if not exec_ok:
-                fb = f"Forma error (rolled back):\n{diag}\nFix and output ONLY the corrected ```{dialect}``` block."
+                fb = f"Sculta error (rolled back):\n{diag}\nFix and output ONLY the corrected ```{dialect}``` block."
             else:
                 assert vr is not None
-                # Give the model Forma's own compact ~100-tok observation + failed invariant check
+                # Give the model Sculta's own compact ~100-tok observation + failed invariant check
                 fb = (
-                    f"Forma state:\n{diag}\n"
+                    f"Sculta state:\n{diag}\n"
                     f"Failed target check: {', '.join(vr.fail_reasons)}. "
                     f"Fix and output ONLY the corrected ```{dialect}``` block."
                 )
@@ -254,7 +254,7 @@ def main() -> None:
     if base_path.exists():
         summarize("Baseline: Stock Blender 5.3 (bpy)", json.loads(base_path.read_text())["trials"])
     for d, tr in all_runs.items():
-        summarize(f"Forma Candidate: {d}", tr)
+        summarize(f"Sculta Candidate: {d}", tr)
 
 
 if __name__ == "__main__":

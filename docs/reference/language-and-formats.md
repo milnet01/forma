@@ -1,6 +1,6 @@
 # Language, units, and formats reference
 
-Authoritative specification for Forma's two modeling dialects, semantic selectors, progressive topic extensions, unit system, and import/export formats (`v0.4.6`). For the exact live compiled prompt text, run `forma spec` or `npx forma-3d spec`.
+Authoritative specification for Sculta's two modeling dialects, semantic selectors, progressive topic extensions, unit system, and import/export formats (`v0.4.6`). For the exact live compiled prompt text, run `sculta spec` or `npx sculta-3d spec`.
 
 ## Coordinate system and evaluation rules
 
@@ -14,17 +14,42 @@ Authoritative specification for Forma's two modeling dialects, semantic selector
 
 | Dialect | CLI `--dialect` values | Structure | Formal grammar |
 | --- | --- | --- | --- |
-| `Forma-Pipe` (default) | `pipe`, `forma-pipe`, `a`, `default` | Expression pipeline: `name = prim \| op \| op` with multi-line `\|`, macros (`def name(p1, p2=default) = expr`), list comprehensions (`[expr for i in range(n)]`, 1/2/3-arg `range`), arithmetic (`+ - * / sqrt sin cos tan asin acos atan atan2 abs deg rad pi`), keyword arguments, and coordinate lists `at=[(x,y,z), ...]`. | `grammar/forma_pipe.gbnf` (`spec --gbnf`) |
-| `Forma-DSL` (compact) | `compact`, `dsl`, `forma-dsl`, `b` | Line-oriented imperative statements (`new`, `add`, `sub`, `int`, `bev`, `shl`, `ext`, `ins`, `subdiv`, `mov`, `rot`, `scl`, `z0`, `mir`, `del`, `ckpt`, `rb`, `undo`, `units`). | Built-in EBNF (`spec --dialect compact`) |
+| `Sculta-Pipe` (default) | `pipe`, `sculta-pipe`, `a`, `default` | Expression pipeline: `name = prim \| op \| op` with multi-line `\|`, macros (`def name(p1, p2=default) = expr`), list comprehensions (`[expr for i in range(n)]`, 1/2/3-arg `range`), arithmetic (`+ - * / % sqrt sin cos tan asin acos atan atan2 abs deg rad floor ceil round min max clamp pow rand pi`, see [Expression maths](#expression-maths)), keyword arguments, and coordinate lists `at=[(x,y,z), ...]`. | `grammar/sculta_pipe.gbnf` (`spec --gbnf`) |
+| `Sculta-DSL` (compact) | `compact`, `dsl`, `sculta-dsl`, `b` | Line-oriented imperative statements (`new`, `add`, `sub`, `int`, `bev`, `shl`, `ext`, `ins`, `subdiv`, `mov`, `rot`, `scl`, `z0`, `mir`, `del`, `ckpt`, `rb`, `undo`, `units`). | Built-in EBNF (`spec --dialect compact`) |
 
-## Core `Forma-Pipe` primitives
+## Expression maths
+
+Every expression in `Sculta-Pipe` can use these, inside `at=[...]` comprehensions as well as in scalar assignments.
+
+| Name | Meaning | Error |
+| --- | --- | --- |
+| `a % b` | Floored remainder, as in Python: the result has the sign of `b`, so `-1 % 3` is `2`. Binds like `*` and `/`. | `b` is `0` |
+| `floor(x)`, `ceil(x)` | Largest whole number not above `x`, smallest not below it. | - |
+| `round(x)` | Nearest whole number; halves go away from zero (`round(2.5)` is `3`, `round(-2.5)` is `-3`). | - |
+| `min(a, b, ...)`, `max(a, b, ...)` | Smallest or largest of two or more numbers. Bare `min` and `max` are still selector keywords, as in `align(z, min)`. | Fewer than two numbers |
+| `clamp(x, lo, hi)` | `x` held inside `[lo, hi]`. | `lo > hi` |
+| `pow(base, exp)` | `base` raised to `exp`. | A result that is not finite, such as `pow(-8, 1/3)` |
+| `rand(i, seed=0)` | A number in `[0, 1)` fixed by `i` and `seed`. It has no state, so the same whole-number arguments give the same number on every run, platform and call order; use the loop index and a literal seed, as in `rand(i, 7)`. | `i` or `seed` is not a whole number from `-2^32` to `2^32` |
+
+A zero result is always `0`, never `-0`, and a result that is not finite is an error.
+`sin`, `cos`, `atan2` and `pow` come from the platform maths library and can differ in the last bit between native and WASM.
+`floor`, `ceil`, `round` and `%` of such a value can therefore differ between the two when it sits exactly on a boundary, as in any language that uses the platform library.
+`rand` takes whole numbers so that passing such a value straight in fails with an error on at least one of the two instead of moving a part; a whole number computed from it, for example with `round` or a subtraction, can still differ.
+`rand` is SplitMix64 over the IEEE-754 bits of both arguments, with `-0` taken as `0`: `(mix(bits(i) ^ mix(bits(seed))) >> 11) / 2^53`.
+
+```text
+tiles  = box(0.9, 0.9, 0.1, at=[(i % 3, floor(i / 3), 0) for i in range(12)])
+apples = sphere(0.04, at=[(0.3 * rand(i, 1), 0.2 * rand(i, 2), 0.04) for i in range(21)])
+```
+
+## Core `Sculta-Pipe` primitives
 
 | Primitive | Signature | Notes |
 | --- | --- | --- |
 | `box` | `box(sx, sy, sz, at=, z0=)` | Centered at origin unless `at` or `z0` is given. |
 | `cyl` | `cyl(r, h, segs=32, axis=z, at=, z0=)` | `segs=6` places vertices at `k * 60` degrees. |
-| `cone` | `cone(r0, r1, h)` | Tapered frustum or cone when `r1=0`. |
-| `sphere` | `sphere(r)` | Closed watertight UV/polyhedral sphere. |
+| `cone` | `cone(r0, r1, h, segs=32)` | Tapered frustum or cone when `r1=0`. |
+| `sphere` | `sphere(r, segs=32, rings=)` | Closed watertight UV/polyhedral sphere. `segs` sets the longitude sectors and `rings` the latitude bands (default `max(segs/2, 12)`, range 3-48), so `sphere(r, segs=6, rings=4)` gives a low-poly ball. |
 | `torus` | `torus(R, r)` | Major radius `R`, minor tube radius `r`. |
 | `revolve` | `revolve([(r, z), ...], segs=32)` | Lathe profile around Z; auto-closes to `r = 0`. |
 | `arc_tube` | `arc_tube(center=(x, y, z), rx=, rz=, start=-90, end=90, r=0.08)` | Swept tube along an XZ elliptical arc (degrees). |
@@ -37,7 +62,7 @@ Authoritative specification for Forma's two modeling dialects, semantic selector
 | `sweep` | `sweep(profile2d, path3d, scale_end=1.0, twist=0.0, closed=false)` | Parallel-transport 3D rail sweep with optional taper and twist. |
 | `text3d` | `text3d("TEXT", height=0.5, depth=0.1)` | Watertight 3D extruded vector text (`size=` alias supported). |
 
-## Core `Forma-Pipe` operators and queries
+## Core `Sculta-Pipe` operators and queries
 
 | Category | Operators |
 | --- | --- |
@@ -46,7 +71,10 @@ Authoritative specification for Forma's two modeling dialects, semantic selector
 | Topology modifiers | `shell(t, open_top=true)`, `subsurf(levels=1, crease=false)`, `bevel(edges, w, segs=1)`, `extrude(faces, d)`, `inset(faces, amt, depth=0)` |
 | Transforms and placement | `move(x, y, z)`, `rot(rx, ry, rz)`, `scale(sx, sy, sz)`, `align(x\|y\|z, min\|center\|max, val)`, `on(base, gap=0)`, `align_z0(z)` |
 | Materials | `mat(name, color=(r, g, b[, a]), metallic=0.0, roughness=0.5, alpha=1.0, emissive=(r, g, b), emissive_strength=1.0, transmission=0.0, ior=1.5, double_sided=false, faces=)`, `color(r, g, b[, a], alpha=)` (display sRGB converted to linear RGB in glTF `.glb` export) |
+| Export pivots & smoothing | `pivot("origin"\|"center"\|"base")` and `smooth(50)` / `flat()` as bare statements set scene export defaults (parts are auto-smoothed at 35 degrees otherwise); `part \| pivot("base")` or `part \| pivot((x, y, z))` sets one part's glTF node origin |
 | Queries, state, and units | `clearance(a, b)`, `section(part, z)`, `units("m\|cm\|mm\|um\|in\|ft")`, `checkpoint(tag)`, `rollback(tag)`, `undo()`, `del(name)` |
+
+> **`on(base, gap=0)` is a Z-only, absolute placement.** It sets the part's lowest point to `base`'s highest point plus `gap`, and leaves the part's own X/Y untouched — it does **not** centre the part on `base`. Chain `| move(x, y, 0)` afterwards to offset or centre it. Because the placement is absolute, a part authored at `z=100` and one authored at `z=-100` land in the same place.
 
 ## Semantic selectors
 
@@ -57,7 +85,7 @@ Authoritative specification for Forma's two modeling dialects, semantic selector
 
 ## Progressive `spec_topic` domains
 
-Query via `forma spec --topic <name>`, `npx forma-3d spec --topic <name>`, `GET /spec?topic=<name>`, `getSpecTopic(name)`, or MCP `inspect({ topic })`.
+Query via `sculta spec --topic <name>`, `npx sculta-3d spec --topic <name>`, `GET /spec?topic=<name>`, `getSpecTopic(name)`, or MCP `inspect({ topic })`.
 
 | Topic | Aliases | Exposed operators / behavior |
 | --- | --- | --- |
@@ -80,7 +108,7 @@ Query via `forma spec --topic <name>`, `npx forma-3d spec --topic <name>`, `GET 
 | `volume`, `surface_area` | `vol=...` | Positive volume; compactness `volume / surface_area^1.5 >= 1e-9` (`MIN_COMPACTNESS`). |
 | `verts`, `faces`, `genus` | `V=`, `F=`, `g=` | Reported for every named part along with `bbox`, `size`, and `tags`. |
 
-## Unit conversion table (`crates/forma-core/src/units.rs`)
+## Unit conversion table (`crates/sculta-core/src/units.rs`)
 
 | Symbol | Accepted aliases (case-insensitive) | Meters per unit | 3MF `model/@unit` |
 | --- | --- | --- | --- |
@@ -93,13 +121,40 @@ Query via `forma spec --topic <name>`, `npx forma-3d spec --topic <name>`, `GET 
 
 ## Export and import formats
 
-| Format | Extension | Direction | Unit handling | Axis / notes |
-| --- | --- | --- | --- | --- |
-| Binary glTF 2.0 | `.glb` | Import + Export | Scaled to meters (`meters_per_unit()`) | Y-up conversion, sRGB→linear PBR materials (`alphaMode: "BLEND"`, `doubleSided`, `emissiveFactor`, `KHR_materials_transmission`, `KHR_materials_ior`, `KHR_materials_emissive_strength`), optional `TEXCOORD_0` UVs (via `unwrap()`); supports multi-node `--scene` / `scene: true`. |
-| STEP AP214 | `.step`, `.stp` | Export | Declares model unit in header | Analytic B-Rep solid (`PLANE`, `CYLINDRICAL_SURFACE`, `CONICAL_SURFACE`, `SPHERICAL_SURFACE`, `TOROIDAL_SURFACE` with exact `LINE`/`CIRCLE`/`ELLIPSE`/C¹ `B_SPLINE_CURVE` edges, falling back to watertight planar facets on untagged/deformed meshes) for downstream CAD interoperability; supports multi-solid `--scene` / `scene: true`. |
-| 3D Manufacturing Format | `.3mf` | Export | Declares `model/@unit` | Ready for modern 3D-printing slicers; supports multi-object `--scene` / `scene: true`. |
-| Binary STL | `.stl` | Import + Export | Raw model units (format has no unit field) | Triangulated mesh; supports combined `--scene` / `scene: true`. |
-| Wavefront OBJ | `.obj` | Import + Export | Raw model units (format has no unit field) | Polygons/triangles; supports multi-object `o <name>` `--scene` / `scene: true`. |
-| PNG preview | `.png` | Export | Scale-invariant framed view | Pure-Rust software rasterizer (4-view `quad` default; single views on native CLI); supports `--scene` / `scene: true` to render all named parts together with materials. |
-| SVG blueprint | `.svg` | Export | Dimensioned in model units | 3-view orthographic engineering drawing; supports `--scene` / `scene: true` for multi-part scenes. |
-| Blender file | `.blend` | Export (CLI & MCP) | Scaled to meters via glTF bridge | Invokes local Blender (`BLENDER_BIN` or `blender` on `PATH`); supports `--scene` / `scene: true`. |
+Import and export support are tracked separately below for core Sculta (`sculta`, `sculta-mcp`, `sculta-3d`, `sculta-server`):
+
+| Format | Extension | Import (core) | Export (core) | Unit handling | Axis / notes |
+| --- | --- | --- | --- | --- | --- |
+| Binary glTF 2.0 | `.glb` | Yes (`load()`, `inspect`) | Yes (`--out`, `--scene`) | Scaled to meters (`meters_per_unit()`) on export; converted back to scene unit on import | Y-up ↔ Z-up conversion, PBR material factors, optional `TEXCOORD_0` UVs generated via `unwrap()`; supports multi-node `--scene` / `scene: true`. See the round-trip matrix below. |
+| Wavefront OBJ | `.obj` | Yes (`load()`, `inspect`) | Yes (`--out`, `--scene`) | Raw model units (format has no unit field) | Polygons/triangles (`v`, `f` geometry only on import); supports multi-object `o <name>` `--scene` / `scene: true`. |
+| Binary / ASCII STL | `.stl` | Yes (`load()`, `inspect`) | Yes (binary `.stl`) | Raw model units (format has no unit field) | Triangulated mesh; supports combined `--scene` / `scene: true`. |
+| STEP AP214 | `.step`, `.stp` | No in core (opt-in `sculta-cad` crate) | Yes (`--out`, `--scene`) | Declares model unit in header | Lifts analytic B-Rep surfaces (`PLANE`, `CYLINDRICAL_SURFACE`, `CONICAL_SURFACE`, `SPHERICAL_SURFACE`, `TOROIDAL_SURFACE`) with exact analytic edges on tagged primitives/booleans, and falls back to watertight planar facets (`PLANE` faces) on untagged, imported, or deformed meshes; supports multi-solid `--scene` / `scene: true`. |
+| 3D Manufacturing Format | `.3mf` | No | Yes (`--out`, `--scene`) | Declares `model/@unit` | Ready for modern 3D-printing slicers; supports multi-object `--scene` / `scene: true`. |
+| PNG preview | `.png` | No | Yes (`--render`, `sculta render`) | Scale-invariant framed view | Pure-Rust software rasterizer (4-view `quad` default; single views `front\|back\|right\|left\|top\|iso`); supports `--scene` / `scene: true`. |
+| SVG blueprint | `.svg` | No | Yes (`--draw`, `sculta draw`) | Dimensioned in model units | 3-view orthographic engineering drawing; supports `--scene` / `scene: true`. |
+| Blender scene | `.blend` | No | Yes (CLI & MCP via local Blender bridge) | Scaled to meters via `.glb` bridge | Export-only: invokes a local Blender executable (`BLENDER_BIN` or `blender` on `PATH`) to import Sculta's `.glb` and save `.blend`; Sculta does not read existing `.blend` files. |
+| Autodesk FBX | `.fbx` | No | No | — | Not supported directly; convert to or from `.glb` in Blender or your DCC tool. |
+
+### What survives a `.glb` import → export round trip
+
+`load("asset.glb")` is a geometry and PBR-factor importer, not a full glTF scene passthrough. Distinguish between attributes preserved from an input `.glb` and attributes generated fresh by Sculta operators before export:
+
+| glTF 2.0 data | Imported on `load()` | Exported on `.glb` write | Notes |
+| --- | --- | --- | --- |
+| Positions & triangles (`POSITION`, `indices`, mode `4`) | Yes | Yes | Y-up converted to Z-up on import (legacy Z-up GLBs auto-detected; override with `yup=true\|false`), scaled between meters and `Scene.unit`, and vertices welded. |
+| Node hierarchy, world transforms & `EXT_mesh_gpu_instancing` | Baked to world coordinates | Re-emitted per named part/instance | `load()` merges visual primitives into one part in world space; `read_glb_parts()` splits per visual node while skipping `UCX_*` collision and `*_LOD1+` helper nodes. Export writes clean single-part or `--scene` node hierarchies. |
+| PBR scalar/color factors (`name`, `baseColorFactor`, `metallicFactor`, `roughnessFactor`, `emissiveFactor`, `doubleSided`, `KHR_materials_emissive_strength`, `KHR_materials_transmission`, `KHR_materials_ior`) | Yes | Yes | Linear ↔ display sRGB conversion; `alpha < 1` exports `alphaMode: "BLEND"`. |
+| Image textures (`baseColorTexture`, normal/roughness/metallic/AO maps, `images`, `samplers`) | Dropped | Not exported | Core Sculta exports solid PBR factors only. |
+| UV coordinates (`TEXCOORD_0`) | Dropped | Generated fresh only after `unwrap()` | Imported UVs are not kept; run `\| unwrap(...)` to generate new LSCM UVs on export. |
+| Normals (`NORMAL`) & tangents (`TANGENT`) | Dropped | Recomputed on export | Export writes flat face normals by default, or angle-weighted smooth normals after `\| smooth(...)`; tangents are not written. |
+| Vertex colors (`COLOR_0`) | Dropped | Not exported | Per-vertex color attributes are not stored in core `PolyMesh`. |
+| Skeletons, skin weights (`JOINTS_0`/`WEIGHTS_0`), morph targets, animations, cameras & lights | Dropped | Not exported | Handled downstream in Blender or dedicated companion tools. |
+
+Import safety budgets (`crates/sculta-core/src/import.rs`): 32 MB max file size, 200,000 faces per import, 4,096 mesh instances, and 16,384 node visits.
+
+### Blender interoperability and companion boundaries
+
+Sculta focuses on fast headless procedural solid/mesh modeling, strict-by-default manifold booleans, CAD/slicer exports, engineering blueprints, and lightweight studio previews:
+
+- **Use Sculta** to construct parametric geometry, run CSG booleans/bevels/shells, verify watertightness and clearances, and export `.glb`, `.step`, `.3mf`, `.stl`, `.obj`, `.svg`, `.png`, or hand-off `.blend` files.
+- **Hand off to Blender or companion tools** for opening/editing existing `.blend` scenes, rigging and skinning, keyframe animation, organic sculpting, image texture painting / map baking, and final path-traced rendering. See [`ROADMAP.md`](../../ROADMAP.md) for the companion-app boundary and the [Goal Planner guide](../../examples/goal-planner/README.md) for multi-engine pipelines (`Hullyeah` for mesh conditioning/colliders, `BoneDry` for rigging/animation, `Jolteon` for lighting/rendering).

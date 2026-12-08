@@ -60,7 +60,7 @@ class VerifyResult:
     blender_import_ok: Optional[bool] = None
 
 
-def _glb_is_forma_yup(path: Path) -> bool:
+def _glb_is_sculta_yup(path: Path) -> bool:
     if path.suffix.lower() != ".glb":
         return False
     try:
@@ -69,7 +69,7 @@ def _glb_is_forma_yup(path: Path) -> bool:
             return False
         jlen = int.from_bytes(data[12:16], "little")
         meta = json.loads(data[20 : 20 + jlen].decode("utf-8"))
-        return bool(meta.get("asset", {}).get("extras", {}).get("forma_yup"))
+        return bool(meta.get("asset", {}).get("extras", {}).get("sculta_yup"))
     except Exception:
         return False
 
@@ -86,7 +86,7 @@ def load_unified_mesh(path: Path) -> trimesh.Trimesh:
     else:
         raise ValueError(f"Unsupported loaded type: {type(loaded)}")
     # Convert spec-compliant Y-up glTF exports (x, z, -y) back to Z-up for comparison against Z-up references
-    if _glb_is_forma_yup(path):
+    if _glb_is_sculta_yup(path):
         yup_to_zup = np.array(
             [[1.0, 0.0, 0.0, 0.0], [0.0, 0.0, -1.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]],
             dtype=np.float64,
@@ -146,7 +146,7 @@ def points_inside_winding(mesh: trimesh.Trimesh, points: np.ndarray, max_cells: 
         )
         omega = 2.0 * np.arctan2(det, denom)
         out_w[start : start + chunk] = np.sum(omega, axis=1) / (4.0 * math.pi)
-    inside[idx] = np.abs(out_w) > 0.5
+    inside[idx] = out_w > 0.5
     return inside
 
 
@@ -200,6 +200,30 @@ print("BLENDER_IMPORT_OK", len(meshes), total_f)
     return r.returncode == 0 and "BLENDER_IMPORT_OK" in r.stdout
 
 
+def _validate_expected_bbox(
+    expected_bbox: Tuple[Tuple[float, float, float], Tuple[float, float, float]],
+) -> Tuple[np.ndarray, np.ndarray]:
+    if not isinstance(expected_bbox, (tuple, list)) or len(expected_bbox) != 2:
+        raise ValueError(
+            f"expected_bbox must be ((xmin,ymin,zmin), (xmax,ymax,zmax)), got {expected_bbox!r}"
+        )
+    lo, hi = expected_bbox
+    if (
+        not isinstance(lo, (tuple, list, np.ndarray))
+        or not isinstance(hi, (tuple, list, np.ndarray))
+        or len(lo) != 3
+        or len(hi) != 3
+    ):
+        raise ValueError(
+            f"expected_bbox bounds must each have 3 coordinates, got {expected_bbox!r}"
+        )
+    ref_bmin = np.asarray(lo, dtype=np.float64)
+    ref_bmax = np.asarray(hi, dtype=np.float64)
+    if np.any(ref_bmin > ref_bmax):
+        raise ValueError(f"expected_bbox min exceeds max: {expected_bbox!r}")
+    return ref_bmin, ref_bmax
+
+
 def verify_mesh(
     cand_path: Path,
     ref_path: Path,
@@ -207,6 +231,7 @@ def verify_mesh(
     check_blender: bool = False,
     n_samples: int = 4096,
     seed: int = 42,
+    strict_topology: bool = False,
 ) -> VerifyResult:
     try:
         cand = load_unified_mesh(cand_path)
@@ -226,13 +251,16 @@ def verify_mesh(
     nm_edges = count_non_manifold_edges(cand)
     watertight = bool(cand.is_watertight)
     is_vol = bool(cand.is_volume)
-    vol = float(abs(cand.volume)) if len(cand.faces) > 0 else 0.0
+    vol = float(cand.volume) if len(cand.faces) > 0 else 0.0
     comps = int(cand.body_count) if len(cand.faces) > 0 else 0
+    ref_comps = int(ref.body_count) if len(ref.faces) > 0 else 0
     bmin = tuple(float(x) for x in cand.bounds[0])
     bmax = tuple(float(x) for x in cand.bounds[1])
 
-    ref_bmin = ref.bounds[0] if expected_bbox is None else np.array(expected_bbox[0])
-    ref_bmax = ref.bounds[1] if expected_bbox is None else np.array(expected_bbox[1])
+    if expected_bbox is None:
+        ref_bmin, ref_bmax = ref.bounds[0], ref.bounds[1]
+    else:
+        ref_bmin, ref_bmax = _validate_expected_bbox(expected_bbox)
     bbox_err = float(max(np.max(np.abs(cand.bounds[0] - ref_bmin)), np.max(np.abs(cand.bounds[1] - ref_bmax))))
 
     # Deterministic surface sampling
@@ -251,11 +279,11 @@ def verify_mesh(
     h99 = float(max(np.percentile(d_cr, 99), np.percentile(d_rc, 99)))
     hmax = float(max(np.max(d_cr), np.max(d_rc)))
 
-    nc1 = np.abs(np.sum(norm_c * norm_r[idx_cr], axis=1))
-    nc2 = np.abs(np.sum(norm_r * norm_c[idx_rc], axis=1))
+    nc1 = np.sum(norm_c * norm_r[idx_cr], axis=1)
+    nc2 = np.sum(norm_r * norm_c[idx_rc], axis=1)
     normal_cons = float(0.5 * (np.mean(nc1) + np.mean(nc2)))
 
-    iou = compute_volumetric_iou(cand, ref, res=24) if watertight else 0.0
+    iou = compute_volumetric_iou(cand, ref, res=24) if (watertight and is_vol) else 0.0
 
     # Normalize thresholds by reference diagonal
     diag = float(np.linalg.norm(ref.bounds[1] - ref.bounds[0]))
@@ -264,6 +292,17 @@ def verify_mesh(
         fail_reasons.append(f"nan_verts={nan_verts}")
     if not watertight or nm_edges > 0:
         fail_reasons.append(f"non_manifold(watertight={watertight},nm_edges={nm_edges})")
+    if not is_vol or vol <= 0.0:
+        fail_reasons.append(f"not_outward_volume(is_volume={is_vol},vol={vol:.4f})")
+    if ref_comps > 0 and comps != ref_comps:
+        fail_reasons.append(f"components={comps}!=expected_{ref_comps}")
+    if strict_topology:
+        if int(cand.euler_number) != int(ref.euler_number):
+            fail_reasons.append(f"euler={int(cand.euler_number)}!=expected_{int(ref.euler_number)}")
+        if deg_faces > 0:
+            fail_reasons.append(f"degenerate_faces={deg_faces}")
+        if h99 > 0.06 * diag:
+            fail_reasons.append(f"hausdorff_99={h99:.4f}>{0.06*diag:.4f}")
     if bbox_err > max(0.08, 0.03 * diag):
         fail_reasons.append(f"bbox_err={bbox_err:.3f}")
     if chamfer > 0.025 * diag:

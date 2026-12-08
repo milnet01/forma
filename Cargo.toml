@@ -1,21 +1,21 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/forma-core",
-    "crates/forma-lang",
-    "crates/forma-cli",
-    "crates/forma-mcp",
-    "crates/forma-server",
-    "crates/forma-wasm",
-    "crates/forma-print",
-    "crates/forma-cad",
-    "crates/forma-texture",
+    "crates/sculta-core",
+    "crates/sculta-lang",
+    "crates/sculta-cli",
+    "crates/sculta-mcp",
+    "crates/sculta-server",
+    "crates/sculta-wasm",
+    "crates/sculta-print",
+    "crates/sculta-cad",
+    "crates/sculta-texture",
 ]
 default-members = [
-    "crates/forma-core",
-    "crates/forma-lang",
-    "crates/forma-cli",
-    "crates/forma-mcp",
+    "crates/sculta-core",
+    "crates/sculta-lang",
+    "crates/sculta-cli",
+    "crates/sculta-mcp",
 ]
 
 [workspace.package]

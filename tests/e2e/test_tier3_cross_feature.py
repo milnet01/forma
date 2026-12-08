@@ -279,7 +279,7 @@ def _parse_mcp_json_result(resp: dict[str, Any], label: str) -> Any:
         raise AssertionError(f"{label} content[0].text is not valid JSON: {text[:300]!r}") from exc
 
 
-@h.test_case(id="T3-01", tier=3, feature_id="#2", title="RAG query for slicer 3MF metadata cross-checked against exported .3mf", requires=("research", "forma_print"))
+@h.test_case(id="T3-01", tier=3, feature_id="#2", title="RAG query for slicer 3MF metadata cross-checked against exported .3mf", requires=("research", "sculta_print"))
 def t3_01() -> None:
     _assert_rag_results(
         "OrcaSlicer PrusaSlicer 3mf model_settings.config Slic3r_PE_model.config",
@@ -291,8 +291,8 @@ def t3_01() -> None:
     )
     with h.temp_dir() as td:
         out_3mf = pathlib.Path(td) / "cross.3mf"
-        _, exp_json = h.run_forma_print_json(
-            ["export", str(h.FIXTURES_DIR / "multi_color_ams.forma"), "--out", str(out_3mf)]
+        _, exp_json = h.run_sculta_print_json(
+            ["export", str(h.FIXTURES_DIR / "multi_color_ams.sculta"), "--out", str(out_3mf)]
         )
         assert exp_json.get("ok") is True
         info = h.inspect_3mf(out_3mf)
@@ -301,7 +301,7 @@ def t3_01() -> None:
         assert "Metadata/Slic3r_PE_model.config" in info["entries"]
 
 
-@h.test_case(id="T3-02", tier=3, feature_id="#3", title="RAG query for mesh analysis libraries cross-checked against forma-print check", requires=("research", "forma_print"))
+@h.test_case(id="T3-02", tier=3, feature_id="#3", title="RAG query for mesh analysis libraries cross-checked against sculta-print check", requires=("research", "sculta_print"))
 def t3_02() -> None:
     _assert_rag_results(
         "Manifold lib3mf trimesh watertight mesh repair",
@@ -311,7 +311,7 @@ def t3_02() -> None:
         any_entities={"manifold", "lib3mf", "trimesh"},
         all_keywords=("watertight",),
     )
-    _, rep = h.run_forma_print_json(["check", str(h.FIXTURES_DIR / "box_meters.forma"), "--printer", "bambu_x1c"])
+    _, rep = h.run_sculta_print_json(["check", str(h.FIXTURES_DIR / "box_meters.sculta"), "--printer", "bambu_x1c"])
     h.assert_check_clean(rep, "box_meters check")
     assert rep.get("printer_id") == "bambu_x1c"
     sz = h.extract_bbox_size_mm(rep)
@@ -331,25 +331,25 @@ def t3_03() -> None:
     )
 
 
-@h.test_case(id="T3-04", tier=3, feature_id="#5", title="RAG query linking Klipper firmware to Voron profile & check", requires=("research", "forma_print"))
+@h.test_case(id="T3-04", tier=3, feature_id="#5", title="RAG query linking Klipper firmware to Voron profile & check", requires=("research", "sculta_print"))
 def t3_04() -> None:
     _assert_rag_results(
         "Klipper CoreXY kinematics Voron",
         top_k=5,
         required_entities={"klipper", "voron_design"},
     )
-    _, prof = h.run_forma_print_json(["profiles", "--tech", "fdm"])
+    _, prof = h.run_sculta_print_json(["profiles", "--tech", "fdm"])
     ids = {h.printer_id_of(p) for p in h.extract_printers(prof)}
     assert "voron_24_300" in ids
-    _, rep = h.run_forma_print_json(
-        ["check", str(h.FIXTURES_DIR / "box_meters.forma"), "--printer", "voron_24_300", "--material", "ABS"]
+    _, rep = h.run_sculta_print_json(
+        ["check", str(h.FIXTURES_DIR / "box_meters.sculta"), "--printer", "voron_24_300", "--material", "ABS"]
     )
     h.assert_check_clean(rep, "voron_24_300 + ABS")
     assert rep.get("printer_id") == "voron_24_300"
     assert rep.get("material_id") == "ABS"
 
 
-@h.test_case(id="T3-05", tier=3, feature_id="#6", title="RAG query comparing programmatic CAD (BOSL2/CadQuery) to Forma-Pipe + forma-print", requires=("research", "forma_print"))
+@h.test_case(id="T3-05", tier=3, feature_id="#6", title="RAG query comparing programmatic CAD (BOSL2/CadQuery) to Sculta-Pipe + sculta-print", requires=("research", "sculta_print"))
 def t3_05() -> None:
     _assert_rag_results(
         "CadQuery BOSL2 OpenSCAD programmatic CAD 3D printing",
@@ -360,8 +360,8 @@ def t3_05() -> None:
     )
     with h.temp_dir() as td:
         step = pathlib.Path(td) / "cad.step"
-        _, exp_json = h.run_forma_print_json(
-            ["export", str(h.FIXTURES_DIR / "functional_bracket.forma"), "--out", str(step)]
+        _, exp_json = h.run_sculta_print_json(
+            ["export", str(h.FIXTURES_DIR / "functional_bracket.sculta"), "--out", str(step)]
         )
         assert exp_json.get("ok") is True
         step_info = h.inspect_step(step)
@@ -411,7 +411,7 @@ def t3_07() -> None:
     )
 
 
-@h.test_case(id="T3-08", tier=3, feature_id="#9", title="RAG academic papers for overhang + floating island + wall thickness align with DFM audit", requires=("research", "forma_print"))
+@h.test_case(id="T3-08", tier=3, feature_id="#9", title="RAG academic papers for overhang + floating island + wall thickness align with DFM audit", requires=("research", "sculta_print"))
 def t3_08() -> None:
     results = _assert_rag_results(
         "overhang angle support minimization thin wall thickness",
@@ -437,8 +437,8 @@ def t3_08() -> None:
         )
         for r in results
     ), f"Expected valid DOI/arXiv metadata in paper RAG results: {results!r}"
-    proc, rep = h.run_forma_print_json(
-        ["check", str(h.FIXTURES_DIR / "thin_wall.forma"), "--printer", "bambu_x1c"],
+    proc, rep = h.run_sculta_print_json(
+        ["check", str(h.FIXTURES_DIR / "thin_wall.sculta"), "--printer", "bambu_x1c"],
         allow_nonzero=True,
     )
     assert proc.returncode == 3
@@ -462,7 +462,7 @@ def t3_09() -> None:
             copy_r = td_p / "research"
             shutil.copytree(build_script.parents[1], copy_r)
             proc = h.run_cmd(["python3", str(copy_r / "rag" / "build_rag.py")])
-            tmp_db = copy_r / "rag" / "forma_print_kb.sqlite"
+            tmp_db = copy_r / "rag" / "sculta_print_kb.sqlite"
         assert proc.returncode == 0
         assert tmp_db.is_file() and tmp_db.stat().st_size > 0
 
@@ -559,7 +559,7 @@ def t3_10() -> None:
         shutil.copytree(val_script.parents[1], copy_r)
         for root_file in ("Cargo.toml", "package.json", ".gitignore"):
             shutil.copy2(h.REPO_ROOT / root_file, td_p / root_file)
-        db_file = copy_r / "rag" / "forma_print_kb.sqlite"
+        db_file = copy_r / "rag" / "sculta_print_kb.sqlite"
         if db_file.exists():
             db_file.unlink()
         assert not db_file.exists()
@@ -596,17 +596,17 @@ def t3_11() -> None:
 
     data = json.loads(proc.stdout)
     bytes_map = data["artifacts"]["bytes"]
-    assert bytes_map["forma"] == 1818160 and "1,818,160" in doc
-    assert bytes_map["forma_mcp"] == 1775040 and "1,775,040" in doc
-    assert bytes_map["forma_wasm"] == 786102 and "786,102" in doc
+    assert bytes_map["sculta"] == 1818160 and "1,818,160" in doc
+    assert bytes_map["sculta_mcp"] == 1775040 and "1,775,040" in doc
+    assert bytes_map["sculta_wasm"] == 786102 and "786,102" in doc
     assert bytes_map["rag_sqlite"] == 1802240 and "1,802,240" in doc
 
     iso = data["artifacts"]["workspace_isolation"]
     assert isinstance(iso, dict) and iso and all(v is True for v in iso.values()), f"Workspace isolation failed: {iso}"
 
     mcp_data = data["mcp"]
-    assert mcp_data["core_forma_mcp"]["tools_compact_o200k_tokens"] == 788 and "788" in doc
-    assert mcp_data["opt_in_forma_print_mcp"]["tools_compact_o200k_tokens"] == 391 and "391" in doc
+    assert mcp_data["core_sculta_mcp"]["tools_compact_o200k_tokens"] == 788 and "788" in doc
+    assert mcp_data["opt_in_sculta_print_mcp"]["tools_compact_o200k_tokens"] == 391 and "391" in doc
     assert mcp_data["combined_tools_compact_o200k_tokens"] == 1179 and "1,179" in doc
 
     totals = data["rag_benchmarks"]["corpus_totals"]
@@ -629,23 +629,23 @@ def t3_12() -> None:
     cargo_toml = (h.REPO_ROOT / "Cargo.toml").read_text(encoding="utf-8")
     dm_match = re.search(r"default-members\s*=\s*\[([^\]]*)\]", cargo_toml, re.DOTALL)
     assert dm_match is not None, "Cargo.toml missing default-members"
-    assert "forma-print" not in dm_match.group(1), f"forma-print must not be in default-members: {dm_match.group(1)!r}"
+    assert "sculta-print" not in dm_match.group(1), f"sculta-print must not be in default-members: {dm_match.group(1)!r}"
 
     t_proc = h.run_cmd(["cargo", "test", "--manifest-path", str(h.REPO_ROOT / "Cargo.toml"), "--release"], timeout=180.0)
     assert t_proc.returncode == 0
     b_proc = h.run_cmd(["cargo", "build", "--manifest-path", str(h.REPO_ROOT / "Cargo.toml"), "--release"], timeout=180.0)
     assert b_proc.returncode == 0
-    assert h.find_forma_bin().stat().st_size == h.BASELINE_SIZES["forma"]
-    assert h.find_forma_mcp_bin().stat().st_size == h.BASELINE_SIZES["forma-mcp"]
-    assert (h.REPO_ROOT / "wasm" / "forma.wasm").stat().st_size == h.BASELINE_SIZES["wasm"]
-    with h.McpClient([str(h.find_forma_mcp_bin())]) as mcp:
+    assert h.find_sculta_bin().stat().st_size == h.BASELINE_SIZES["sculta"]
+    assert h.find_sculta_mcp_bin().stat().st_size == h.BASELINE_SIZES["sculta-mcp"]
+    assert (h.REPO_ROOT / "wasm" / "sculta.wasm").stat().st_size == h.BASELINE_SIZES["wasm"]
+    with h.McpClient([str(h.find_sculta_mcp_bin())]) as mcp:
         mcp.initialize()
         tools = mcp.tools_list()
     assert [t.get("name") for t in tools] == ["eval", "inspect", "tx", "export"]
     assert h.count_o200k_tokens(tools) < 800
 
 
-@h.test_case(id="T3-13", tier=3, feature_id="#14", title="profiles -> check -> export across FDM, SLA, and SLS technologies", requires=("forma_print",))
+@h.test_case(id="T3-13", tier=3, feature_id="#14", title="profiles -> check -> export across FDM, SLA, and SLS technologies", requires=("sculta_print",))
 def t3_13() -> None:
     masses: list[float] = []
     with h.temp_dir() as td:
@@ -655,7 +655,7 @@ def t3_13() -> None:
             ("sla", "msla", "RESIN_STD", "elegoo_saturn_4_ultra"),
             ("sls", "sls", "SLS_PA12", "formlabs_fuse_1p"),
         ]:
-            _, prof = h.run_forma_print_json(["profiles", "--tech", tech])
+            _, prof = h.run_sculta_print_json(["profiles", "--tech", tech])
             printers = h.extract_printers(prof)
             assert printers and all(h.printer_tech_of(p) == expect_tech for p in printers)
             pids = {h.printer_id_of(p) for p in printers}
@@ -663,8 +663,8 @@ def t3_13() -> None:
             mat_ids = {m["id"] if isinstance(m, dict) else m for m in h.extract_materials(prof)}
             assert mat in mat_ids
 
-            _, chk = h.run_forma_print_json(
-                ["check", str(h.FIXTURES_DIR / "box_meters.forma"), "--printer", expect_pid, "--material", mat]
+            _, chk = h.run_sculta_print_json(
+                ["check", str(h.FIXTURES_DIR / "box_meters.sculta"), "--printer", expect_pid, "--material", mat]
             )
             h.assert_check_clean(chk, f"{expect_pid} + {mat}")
             assert chk.get("printer_id") == expect_pid
@@ -674,8 +674,8 @@ def t3_13() -> None:
             masses.append(round(float(mass_g), 3))
 
             out = td_p / f"{tech}.3mf"
-            h.run_forma_print_json(
-                ["export", str(h.FIXTURES_DIR / "box_meters.forma"), "--printer", expect_pid, "--material", mat, "--out", str(out)]
+            h.run_sculta_print_json(
+                ["export", str(h.FIXTURES_DIR / "box_meters.sculta"), "--printer", expect_pid, "--material", mat, "--out", str(out)]
             )
             info = h.inspect_3mf(out)
             assert info["unit"] == "millimeter"
@@ -683,35 +683,35 @@ def t3_13() -> None:
     assert len(set(masses)) == 3, f"Expected distinct masses across PLA/RESIN_STD/SLS_PA12, got {masses}"
 
 
-@h.test_case(id="T3-14", tier=3, feature_id="#15", title="box_meters.forma -> check --unit m -> export --unit m -> verify mm coords in .3mf and .step", requires=("forma_print",))
+@h.test_case(id="T3-14", tier=3, feature_id="#15", title="box_meters.sculta -> check --unit m -> export --unit m -> verify mm coords in .3mf and .step", requires=("sculta_print",))
 def t3_14() -> None:
     with h.temp_dir() as td:
         td_p = pathlib.Path(td)
-        _, chk = h.run_forma_print_json(["check", str(h.FIXTURES_DIR / "box_meters.forma"), "--unit", "m", "--printer", "bambu_x1c"])
+        _, chk = h.run_sculta_print_json(["check", str(h.FIXTURES_DIR / "box_meters.sculta"), "--unit", "m", "--printer", "bambu_x1c"])
         h.assert_check_clean(chk, "box_meters unit m")
         assert chk.get("unit", {}).get("scale_to_mm") == 1000.0
         chk_sz = h.extract_bbox_size_mm(chk)
         assert chk_sz is not None and all(abs(a - b) < 0.5 for a, b in zip(sorted(chk_sz), [20.0, 30.0, 40.0]))
         out_3mf = td_p / "u.3mf"
         out_step = td_p / "u.step"
-        h.run_forma_print_json(["export", str(h.FIXTURES_DIR / "box_meters.forma"), "--unit", "m", "--out", str(out_3mf)])
-        h.run_forma_print_json(["export", str(h.FIXTURES_DIR / "box_meters.forma"), "--unit", "m", "--out", str(out_step)])
+        h.run_sculta_print_json(["export", str(h.FIXTURES_DIR / "box_meters.sculta"), "--unit", "m", "--out", str(out_3mf)])
+        h.run_sculta_print_json(["export", str(h.FIXTURES_DIR / "box_meters.sculta"), "--unit", "m", "--out", str(out_step)])
         m3 = h.inspect_3mf(out_3mf)
         st = h.inspect_step(out_step)
         assert all(abs(a - b) < 0.5 for a, b in zip(sorted(m3["size"]), [20.0, 30.0, 40.0]))
         assert all(abs(a - b) < 0.5 for a, b in zip(sorted(st["size"]), [20.0, 30.0, 40.0]))
 
 
-@h.test_case(id="T3-15", tier=3, feature_id="#16", title="Combined multi-defect bracket triggers multiple DFM flags cleanly", requires=("forma_print",))
+@h.test_case(id="T3-15", tier=3, feature_id="#16", title="Combined multi-defect bracket triggers multiple DFM flags cleanly", requires=("sculta_print",))
 def t3_15() -> None:
     with h.temp_dir() as td:
         bad_script = (
             'a = box(0.03, 0.03, 0.02, z0=0) | shell(0.0003, open_top=true)\n'
             'b = cone(0.010, 0.040, 0.020, at=(0.025, 0, 0), z0=0)\n'
         )
-        p = pathlib.Path(td) / "multi_defect.forma"
+        p = pathlib.Path(td) / "multi_defect.sculta"
         p.write_text(bad_script, encoding="utf-8")
-        proc, rep = h.run_forma_print_json(["check", str(p), "--printer", "bambu_a1_mini"], allow_nonzero=True)
+        proc, rep = h.run_sculta_print_json(["check", str(p), "--printer", "bambu_a1_mini"], allow_nonzero=True)
         assert proc.returncode == 3
         assert rep.get("printable") is False
         checks = rep.get("checks", {})
@@ -723,13 +723,13 @@ def t3_15() -> None:
         h.assert_check_flags(rep, ("clear", "collid", "intersect", "overlap"), "T3-15 clearance/collision")
 
 
-@h.test_case(id="T3-16", tier=3, feature_id="#17", title="check with both --heatmap and --json on failing overhang bracket", requires=("forma_print",))
+@h.test_case(id="T3-16", tier=3, feature_id="#17", title="check with both --heatmap and --json on failing overhang bracket", requires=("sculta_print",))
 def t3_16() -> None:
     with h.temp_dir() as td:
         td_p = pathlib.Path(td)
         hm = td_p / "bridge_hm.png"
-        proc, rep = h.run_forma_print_json(
-            ["check", str(h.FIXTURES_DIR / "unsupported_ceiling.forma"), "--printer", "bambu_a1_mini", "--heatmap", str(hm)],
+        proc, rep = h.run_sculta_print_json(
+            ["check", str(h.FIXTURES_DIR / "unsupported_ceiling.sculta"), "--printer", "bambu_a1_mini", "--heatmap", str(hm)],
             allow_nonzero=True,
         )
         assert proc.returncode == 3 and rep.get("printable") is False
@@ -738,8 +738,8 @@ def t3_16() -> None:
         info = h.inspect_png(hm)
         assert info["width"] == info["height"] >= 128 and info["distinct_colors_sampled"] >= 3
 
-        bvc_proc, bvc_rep = h.run_forma_print_json(
-            ["check", str(h.FIXTURES_DIR / "bridge_vs_cantilever.forma"), "--printer", "bambu_a1_mini", "--material", "PLA"],
+        bvc_proc, bvc_rep = h.run_sculta_print_json(
+            ["check", str(h.FIXTURES_DIR / "bridge_vs_cantilever.sculta"), "--printer", "bambu_a1_mini", "--material", "PLA"],
             allow_nonzero=True,
         )
         assert bvc_proc.returncode == 3 and bvc_rep.get("printable") is False
@@ -753,8 +753,8 @@ def t3_16() -> None:
 
         # Clean part renders 0 red pixels; failing part with visible Critical faces renders >0 red pixels
         clean_hm = td_p / "clean_hm.png"
-        clean_proc, clean_rep = h.run_forma_print_json(
-            ["check", str(h.FIXTURES_DIR / "box_meters.forma"), "--printer", "bambu_x1c", "--heatmap", str(clean_hm)]
+        clean_proc, clean_rep = h.run_sculta_print_json(
+            ["check", str(h.FIXTURES_DIR / "box_meters.sculta"), "--printer", "bambu_x1c", "--heatmap", str(clean_hm)]
         )
         assert clean_proc.returncode == 0 and clean_rep.get("printable") is True
         clean_info = h.inspect_png(clean_hm)
@@ -762,8 +762,8 @@ def t3_16() -> None:
         assert _count_png_red_pixels(clean_hm) == 0
 
         fail_hm = td_p / "fail_visible_hm.png"
-        fail_proc, fail_rep = h.run_forma_print_json(
-            ["check", str(h.FIXTURES_DIR / "functional_bracket.forma"), "--printer", "bambu_x1c", "--heatmap", str(fail_hm)],
+        fail_proc, fail_rep = h.run_sculta_print_json(
+            ["check", str(h.FIXTURES_DIR / "functional_bracket.sculta"), "--printer", "bambu_x1c", "--heatmap", str(fail_hm)],
             allow_nonzero=True,
         )
         assert fail_proc.returncode == 3 and fail_rep.get("printable") is False
@@ -773,32 +773,32 @@ def t3_16() -> None:
         assert _count_png_red_pixels(fail_hm) > 0
 
 
-@h.test_case(id="T3-17", tier=3, feature_id="#18", title="orient upside_down_t -> check oriented mesh -> verify overhang/support issue cleared", requires=("forma_print",))
+@h.test_case(id="T3-17", tier=3, feature_id="#18", title="orient upside_down_t -> check oriented mesh -> verify overhang/support issue cleared", requires=("sculta_print",))
 def t3_17() -> None:
     with h.temp_dir() as td:
-        before_proc, before = h.run_forma_print_json(
-            ["check", str(h.FIXTURES_DIR / "upside_down_t.forma"), "--printer", "bambu_x1c"],
+        before_proc, before = h.run_sculta_print_json(
+            ["check", str(h.FIXTURES_DIR / "upside_down_t.sculta"), "--printer", "bambu_x1c"],
             allow_nonzero=True,
         )
         assert before_proc.returncode == 3 and before.get("printable") is False
         h.assert_check_flags(before, ("overhang", "bridge", "ceiling", "support"), "raw upside_down_t")
         oriented = pathlib.Path(td) / "t_fixed.stl"
-        _, ori_json = h.run_forma_print_json(["orient", str(h.FIXTURES_DIR / "upside_down_t.forma"), "--out", str(oriented)])
+        _, ori_json = h.run_sculta_print_json(["orient", str(h.FIXTURES_DIR / "upside_down_t.sculta"), "--out", str(oriented)])
         assert ori_json.get("rotated_from_input") is True
         assert ori_json.get("report", {}).get("printable") is True
         assert abs(h.inspect_stl(oriented)["bbox_min"][2]) < 1e-2
 
-        _, after = h.run_forma_print_json(["check", str(oriented), "--unit", "mm", "--printer", "bambu_x1c"])
+        _, after = h.run_sculta_print_json(["check", str(oriented), "--unit", "mm", "--printer", "bambu_x1c"])
         h.assert_check_clean(after, "oriented upside_down_t")
         assert abs(before["stats"]["volume_cm3"] - after["stats"]["volume_cm3"]) < 0.1
 
 
-@h.test_case(id="T3-18", tier=3, feature_id="#19", title="Multi-color .forma -> export --orient --out multi.3mf -> full XML/config/thumbnail verification", requires=("forma_print",))
+@h.test_case(id="T3-18", tier=3, feature_id="#19", title="Multi-color .sculta -> export --orient --out multi.3mf -> full XML/config/thumbnail verification", requires=("sculta_print",))
 def t3_18() -> None:
     with h.temp_dir() as td:
         out = pathlib.Path(td) / "multi_oriented.3mf"
-        _, exp_json = h.run_forma_print_json(
-            ["export", str(h.FIXTURES_DIR / "multi_color_ams.forma"), "--printer", "bambu_x1c", "--material", "PLA", "--orient", "--out", str(out)]
+        _, exp_json = h.run_sculta_print_json(
+            ["export", str(h.FIXTURES_DIR / "multi_color_ams.sculta"), "--printer", "bambu_x1c", "--material", "PLA", "--orient", "--out", str(out)]
         )
         assert exp_json.get("ok") is True and exp_json.get("oriented") is True
         info = h.inspect_3mf(out)
@@ -813,9 +813,9 @@ def t3_18() -> None:
         assert all(abs(a - b) < 0.5 for a, b in zip(sorted(info["size"]), [28.0, 30.0, 30.0]))
 
 
-@h.test_case(id="T3-19", tier=3, feature_id="#20", title="Full MCP stateful session: initialize -> print_profiles -> print_check -> print_prep -> print_export", requires=("forma_print",))
+@h.test_case(id="T3-19", tier=3, feature_id="#20", title="Full MCP stateful session: initialize -> print_profiles -> print_check -> print_prep -> print_export", requires=("sculta_print",))
 def t3_19() -> None:
-    bin_path = h.require_forma_print()
+    bin_path = h.require_sculta_print()
     with h.temp_dir() as td:
         out = pathlib.Path(td) / "session.3mf"
         with h.McpClient([str(bin_path), "--mcp"]) as mcp:
@@ -836,7 +836,7 @@ def t3_19() -> None:
                 h.build_mcp_tool_args(
                     tools,
                     "print_check",
-                    input_path=str(h.FIXTURES_DIR / "upside_down_t.forma"),
+                    input_path=str(h.FIXTURES_DIR / "upside_down_t.sculta"),
                     printer="bambu_x1c",
                 ),
             )
@@ -849,7 +849,7 @@ def t3_19() -> None:
                 h.build_mcp_tool_args(
                     tools,
                     "print_prep",
-                    input_path=str(h.FIXTURES_DIR / "upside_down_t.forma"),
+                    input_path=str(h.FIXTURES_DIR / "upside_down_t.sculta"),
                     printer="bambu_x1c",
                 ),
             )
@@ -863,7 +863,7 @@ def t3_19() -> None:
                 h.build_mcp_tool_args(
                     tools,
                     "print_export",
-                    input_path=str(h.FIXTURES_DIR / "upside_down_t.forma"),
+                    input_path=str(h.FIXTURES_DIR / "upside_down_t.sculta"),
                     out_path=str(out),
                     printer="bambu_x1c",
                     orient=True,
@@ -885,7 +885,7 @@ def t3_19() -> None:
         assert abs(span_x - 60.0) < 0.5 and abs(span_y - 60.0) < 0.5
 
 
-@h.test_case(id="T3-20", tier=3, feature_id="#20", title="Full CLI closed-loop: check -> orient -> check -> export .3mf + .step + heatmap", requires=("forma_print",))
+@h.test_case(id="T3-20", tier=3, feature_id="#20", title="Full CLI closed-loop: check -> orient -> check -> export .3mf + .step + heatmap", requires=("sculta_print",))
 def t3_20() -> None:
     with h.temp_dir() as td:
         td_p = pathlib.Path(td)
@@ -894,21 +894,21 @@ def t3_20() -> None:
         oriented = td_p / "oriented.stl"
         out_3mf = td_p / "final.3mf"
         out_step = td_p / "final.step"
-        before_proc, before = h.run_forma_print_json(
-            ["check", str(h.FIXTURES_DIR / "upside_down_t.forma"), "--heatmap", str(hm1)],
+        before_proc, before = h.run_sculta_print_json(
+            ["check", str(h.FIXTURES_DIR / "upside_down_t.sculta"), "--heatmap", str(hm1)],
             allow_nonzero=True,
         )
         assert before_proc.returncode == 3
         h.assert_check_flags(before, ("overhang", "bridge", "ceiling", "support"), "closed-loop raw check")
 
-        _, ori_json = h.run_forma_print_json(["orient", str(h.FIXTURES_DIR / "upside_down_t.forma"), "--out", str(oriented)])
+        _, ori_json = h.run_sculta_print_json(["orient", str(h.FIXTURES_DIR / "upside_down_t.sculta"), "--out", str(oriented)])
         assert ori_json.get("rotated_from_input") is True
 
-        after_proc, after = h.run_forma_print_json(["check", str(oriented), "--unit", "mm", "--heatmap", str(hm2)])
+        after_proc, after = h.run_sculta_print_json(["check", str(oriented), "--unit", "mm", "--heatmap", str(hm2)])
         assert after_proc.returncode == 0
         h.assert_check_clean(after, "closed-loop oriented check")
-        h.run_forma_print_json(["export", str(oriented), "--unit", "mm", "--out", str(out_3mf)])
-        h.run_forma_print_json(["export", str(oriented), "--unit", "mm", "--out", str(out_step)])
+        h.run_sculta_print_json(["export", str(oriented), "--unit", "mm", "--out", str(out_3mf)])
+        h.run_sculta_print_json(["export", str(oriented), "--unit", "mm", "--out", str(out_step)])
         assert h.inspect_png(hm1)["width"] >= 128 and h.inspect_png(hm2)["width"] >= 128
         assert hm1.read_bytes() != hm2.read_bytes()
         m3 = h.inspect_3mf(out_3mf)

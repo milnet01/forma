@@ -1,22 +1,22 @@
-# How to deploy Forma (HTTP, Docker, Cloud, and Sandboxes)
+# How to deploy Sculta (HTTP, Docker, Cloud, and Sandboxes)
 
-Use this guide to run Forma as a headless HTTP microservice (`forma-server`), deploy the `FROM scratch` container to cloud providers (AWS, Cloudflare Containers, Google Cloud Run, Fly.io), or package static Linux `musl` binaries for AWS Lambda and air-gapped sandboxes.
+Use this guide to run Sculta as a headless HTTP microservice (`sculta-server`), deploy the `FROM scratch` container to cloud providers (AWS, Cloudflare Containers, Google Cloud Run, Fly.io), or package static Linux `musl` binaries for AWS Lambda and air-gapped sandboxes.
 
-`forma-server` is excluded from Cargo's `default-members` so core CLI/MCP builds stay minimal. It disables host filesystem access (`allow_fs_import = false`), caps script size (`max_statements = 1024`), enforces a `16 MiB` body limit, and processes jobs across a bounded worker pool.
+`sculta-server` is excluded from Cargo's `default-members` so core CLI/MCP builds stay minimal. It disables host filesystem access (`allow_fs_import = false`), caps script size (`max_statements = 1024`), enforces a `16 MiB` body limit, and processes jobs across a bounded worker pool.
 
-## Option A: Build and run `forma-server` natively with Cargo
+## Option A: Build and run `sculta-server` natively with Cargo
 
 Build with `--profile static-release` (full LTO, single codegen unit, stripped symbols) or `--release`:
 
 ```bash
-cargo build --profile static-release -p forma-server
-./target/static-release/forma-server --bind 127.0.0.1:8080 --workers 4
+cargo build --profile static-release -p sculta-server
+./target/static-release/sculta-server --bind 127.0.0.1:8080 --workers 4
 ```
 
 You can also configure bind address and worker count through environment variables:
 
 ```bash
-FORMA_BIND=0.0.0.0:8080 FORMA_WORKERS=4 ./target/static-release/forma-server
+SCULTA_BIND=0.0.0.0:8080 SCULTA_WORKERS=4 ./target/static-release/sculta-server
 ```
 
 Verify the server is live:
@@ -33,11 +33,11 @@ Expected response:
 
 ## Option B: Deploy the `FROM scratch` Docker image (AWS, Cloudflare, Cloud Run, Fly.io)
 
-The repository [`Dockerfile`](../../Dockerfile) builds static `musl` binaries (`forma-server` and `forma` using `--profile static-release`) and copies them into `FROM scratch` (`< 5 MB` final image) with `FORMA_BIND=0.0.0.0:8080` and port `8080` exposed:
+The repository [`Dockerfile`](../../Dockerfile) builds static `musl` binaries (`sculta-server` and `sculta` using `--profile static-release`) and copies them into `FROM scratch` (`< 5 MB` final image) with `SCULTA_BIND=0.0.0.0:8080` and port `8080` exposed:
 
 ```bash
-docker build -t forma-server:0.4.6 .
-docker run --rm -p 8080:8080 -e FORMA_WORKERS=4 forma-server:0.4.6
+docker build -t sculta-server:0.4.6 .
+docker run --rm -p 8080:8080 -e SCULTA_WORKERS=4 sculta-server:0.4.6
 ```
 
 Because the container requires zero GPU and ~15 MB RAM, it deploys directly to **AWS ECS/Fargate/App Runner**, **Cloudflare Containers**, **Google Cloud Run**, **Azure Container Apps**, **Fly.io**, **Railway**, and **Render**.
@@ -46,20 +46,20 @@ Because the container requires zero GPU and ~15 MB RAM, it deploys directly to *
 
 GitHub Releases (`.github/workflows/server-release.yml`) publish static `+crt-static` Linux `musl` binaries for both **`x86_64`** and **`aarch64`** (AWS Lambda Graviton):
 
-- `forma-linux-{x86_64,aarch64}-musl.tar.gz` — standalone `forma` CLI
-- `forma-server-linux-{x86_64,aarch64}-musl.tar.gz` — standalone `forma-server` HTTP worker
-- `forma-sandbox-linux-{x86_64,aarch64}.zip` — single-file offline kit (`forma` + [`sandbox/forma.py`](../../sandbox/forma.py) + `SKILL.md`)
+- `sculta-linux-{x86_64,aarch64}-musl.tar.gz` — standalone `sculta` CLI
+- `sculta-server-linux-{x86_64,aarch64}-musl.tar.gz` — standalone `sculta-server` HTTP worker
+- `sculta-sandbox-linux-{x86_64,aarch64}.zip` — single-file offline kit (`sculta` + [`sandbox/sculta.py`](../../sandbox/sculta.py) + `SKILL.md`)
 
 For **AWS Lambda**:
-- *Node.js runtime:* `npm install forma-3d` (architecture-independent WASM, fits a 128 MB Lambda).
-- *Python runtime:* bundle `forma-sandbox-linux-{x86_64,aarch64}.zip` (or place `forma` in a Lambda Layer at `/opt/bin/forma`) and `import forma`.
+- *Node.js runtime:* `npm install sculta-3d` (architecture-independent WASM, fits a 128 MB Lambda).
+- *Python runtime:* bundle `sculta-sandbox-linux-{x86_64,aarch64}.zip` (or place `sculta` in a Lambda Layer at `/opt/bin/sculta`) and `import sculta`.
 - *Container / Custom runtime:* deploy `Dockerfile` with AWS Lambda Web Adapter (`AWS_LWA_PORT=8080`).
 
-For **agent VMs (`boat.dev`, Modal, E2B, Daytona, Colab)**: run `npx -y forma-3d`, `cargo build --release`, or the static `musl` tarball directly.
+For **agent VMs (`boat.dev`, Modal, E2B, Daytona, Colab)**: run `npx -y sculta-3d`, `cargo build --release`, or the static `musl` tarball directly.
 
 ## Evaluate a script and receive a binary mesh or render
 
-Send `POST /v1/eval` with `format` set to `"glb"`, `"obj"`, `"stl"`, `"3mf"`, `"step"`, `"png"`, or `"svg"` to receive binary output plus `X-Forma-*` invariant headers:
+Send `POST /v1/eval` with `format` set to `"glb"`, `"obj"`, `"stl"`, `"3mf"`, `"step"`, `"png"`, or `"svg"` to receive binary output plus `X-Sculta-*` invariant headers:
 
 ```bash
 curl -sS -D - http://127.0.0.1:8080/v1/eval \
@@ -75,16 +75,16 @@ curl -sS -D - http://127.0.0.1:8080/v1/eval \
 
 Inspect the response headers for geometry telemetry:
 
-- `X-Forma-Exec-Ms`: server-side execution time in milliseconds.
-- `X-Forma-Watertight`: `true` or `false`.
-- `X-Forma-NonManifold`: count of non-manifold edges.
-- `X-Forma-Verts` / `X-Forma-Faces`: output vertex and face counts.
+- `X-Sculta-Exec-Ms`: server-side execution time in milliseconds.
+- `X-Sculta-Watertight`: `true` or `false`.
+- `X-Sculta-NonManifold`: count of non-manifold edges.
+- `X-Sculta-Verts` / `X-Sculta-Faces`: output vertex and face counts.
 
 Set `"format": "json"` (the default) when you want `ok`, `elapsed_ms`, `text`, `parts`, `diff`, and `warnings`, or `"format": "text"` for plain-text observations.
 
 ## Pass external meshes safely without host disk access
 
-Because `forma-server` sets `allow_fs_import = false`, `load("...")` only reads keys supplied in the request's `assets` base64 map:
+Because `sculta-server` sets `allow_fs_import = false`, `load("...")` only reads keys supplied in the request's `assets` base64 map:
 
 ```bash
 MESH_B64=$(base64 < input.glb | tr -d '\n')
@@ -116,10 +116,10 @@ curl -sS http://127.0.0.1:8080/v1/process \
 
 ## Handle concurrency and backpressure in production
 
-- Worker count defaults to `available_parallelism().clamp(1, 8)` and can be tuned up to `64` via `--workers` or `FORMA_WORKERS`.
-- The request queue is bounded to `workers * 8` pending jobs. When saturated, `forma-server` immediately returns `503 Service Unavailable` with JSON error `"worker queue saturated"` so an upstream load balancer can shed load or retry.
-- Do not send `Transfer-Encoding: chunked` requests; `forma-server` requires `Content-Length` and returns `501 Not Implemented` for chunked bodies.
-- Place `forma-server` behind a TLS-terminating reverse proxy (such as Caddy, nginx, or Envoy) when exposing it beyond loopback.
+- Worker count defaults to `available_parallelism().clamp(1, 8)` and can be tuned up to `64` via `--workers` or `SCULTA_WORKERS`.
+- The request queue is bounded to `workers * 8` pending jobs. When saturated, `sculta-server` immediately returns `503 Service Unavailable` with JSON error `"worker queue saturated"` so an upstream load balancer can shed load or retry.
+- Do not send `Transfer-Encoding: chunked` requests; `sculta-server` requires `Content-Length` and returns `501 Not Implemented` for chunked bodies.
+- Place `sculta-server` behind a TLS-terminating reverse proxy (such as Caddy, nginx, or Envoy) when exposing it beyond loopback.
 
 ## Related references
 

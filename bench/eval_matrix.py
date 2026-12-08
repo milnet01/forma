@@ -1,8 +1,8 @@
 """Extended Benchmark Matrix: 12 recent (late-2026) models across 10 labs + Reasoning-Effort Sweep.
 
 Subcommands:
-  python3 eval_matrix.py cross_lab        # 8 new late-2026 models x 6 tasks x (bpy vs Forma-Pipe) at low reasoning
-  python3 eval_matrix.py reasoning_sweep  # 4 diverse models x {none, low, medium, high} x 6 tasks x (bpy vs Forma-Pipe)
+  python3 eval_matrix.py cross_lab        # 8 new late-2026 models x 6 tasks x (bpy vs Sculta-Pipe) at low reasoning
+  python3 eval_matrix.py reasoning_sweep  # 4 diverse models x {none, low, medium, high} x 6 tasks x (bpy vs Sculta-Pipe)
   python3 eval_matrix.py report           # Print full cross-lab (12 models, 10 labs) & reasoning-Pareto tables
 
 Resource-safe design:
@@ -27,7 +27,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from eval_ablation import FORMA_BIN, classify_forma_failure, extract_code, get_system_prompt, run_forma
+from eval_ablation import SCULTA_BIN, classify_sculta_failure, extract_code, get_system_prompt, run_sculta
 from eval_baseline import (
     BLENDER_LOCK,
     SYSTEM_PROMPT_BPY,
@@ -118,8 +118,8 @@ def call_openrouter_level(
         headers={
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
-            "HTTP-Referer": "https://github.com/wrong-nebula/forma",
-            "X-Title": "forma-3d-matrix",
+            "HTTP-Referer": "https://github.com/wrong-nebula/sculta",
+            "X-Title": "sculta-matrix",
         },
         method="POST",
     )
@@ -188,9 +188,9 @@ def run_trial(
                 fail_cat = classify_bpy_failure(exec_ok, diag, vr)
             else:
                 code = extract_code(reply)
-                exec_ok, diag, exec_ms = run_forma("pipe", code, out_glb)
+                exec_ok, diag, exec_ms = run_sculta("pipe", code, out_glb)
                 vr = verify_mesh(out_glb, REF_DIR / f"{task.id}.glb", expected_bbox=task.expected_bbox) if exec_ok else None
-                fail_cat = classify_forma_failure(exec_ok, diag, vr)
+                fail_cat = classify_sculta_failure(exec_ok, diag, vr)
 
             last_fail = fail_cat
             last_vr = vr
@@ -222,11 +222,11 @@ def run_trial(
                     )
             else:
                 if not exec_ok:
-                    fb = f"Forma error (rolled back):\n{diag}\nFix and output ONLY the corrected ```pipe``` block."
+                    fb = f"Sculta error (rolled back):\n{diag}\nFix and output ONLY the corrected ```pipe``` block."
                 else:
                     assert vr is not None
                     fb = (
-                        f"Forma state:\n{diag}\nFailed target check: {', '.join(vr.fail_reasons)}. "
+                        f"Sculta state:\n{diag}\nFailed target check: {', '.join(vr.fail_reasons)}. "
                         f"Fix and output ONLY the corrected ```pipe``` block."
                     )
             messages.append({"role": "user", "content": fb})

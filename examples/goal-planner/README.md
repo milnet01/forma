@@ -1,6 +1,6 @@
 # Goal planner
 
-Use one stdio MCP tool, `achieve`, to plan work across Forma, Hullyeah, BoneDry and Jolteon. Ask for the outputs you need and supply the native operations that can produce them. The planner works backward from those goals, finds a viable dependency order, runs each shared prerequisite once and skips unrelated work. A goal can produce a file, several named files or a native text result such as an inspection.
+Use one stdio MCP tool, `achieve`, to plan work across Sculta, Hullyeah, BoneDry and Jolteon. Ask for the outputs you need and supply the native operations that can produce them. The planner works backward from those goals, finds a viable dependency order, runs each shared prerequisite once and skips unrelated work. A goal can produce a file, several named files or a native text result such as an inspection.
 
 ## Start the gateway
 
@@ -14,7 +14,7 @@ Each connection owns one revision history. Outputs persist in the session direct
 
 ## Example: render a model with two engines
 
-The producer list below starts with the final image. The reference to `${shape}` tells the planner to run Forma first. Only Forma and Jolteon start.
+The producer list below starts with the final image. The reference to `${shape}` tells the planner to run Sculta first. Only Sculta and Jolteon start.
 
 ```json
 {
@@ -27,7 +27,7 @@ The producer list below starts with the final image. The reference to `${shape}`
       "png_size": [128,128]
     },
     "shape": {
-      "engine": "forma",
+      "engine": "sculta",
       "code": "part = box(1,2,0.5)",
       "output": "shape.glb"
     }
@@ -51,7 +51,7 @@ The calling agent translates a brief into named goals and native producers. New 
 
 Declare a producer's `kind` (for example `cad`, `conditioned`, or `skinned`). A consumer can declare `requires: {"source":"cad"}` for its reference to `${source}`. The planner checks declarations when selecting producers. Use `{"path":"/data/fixture.glb","kind":"cad"}` for typed external inputs. The native operations still verify geometry.
 
-Forma's `load_scene("assembly.glb")` imports named static visual meshes in world coordinates and skips `UCX_*` collision nodes and lower-detail LODs. Export with `scene: true` to keep the separate parts. Use `solid = load_solid("tree.glb")` when the goal requires an explicit static Boolean conversion of an overlapping mesh. Both operations retain the source asset on disk. Use the original for skinned animation or baked shading, then rebake or rebind after CAD edits when the goal needs those attributes.
+Sculta's `load_scene("assembly.glb")` imports named static visual meshes in world coordinates and skips `UCX_*` collision nodes and lower-detail LODs. Export with `scene: true` to keep the separate parts. Use `solid = load_solid("tree.glb")` when the goal requires an explicit static Boolean conversion of an overlapping mesh. Both operations retain the source asset on disk. Use the original for skinned animation or baked shading, then rebake or rebind after CAD edits when the goal needs those attributes.
 
 For updates, send `"receipt":"changed"` once the caller has the earlier receipts. The response includes requested products rebuilt in that call and any requested external inputs. An omitted cached product keeps its existing receipt. Default requests return receipts for all requested products.
 
@@ -65,4 +65,4 @@ RootCause can participate as an optional fifth engine when its local `rootcause 
 
 ## Run the native integration checks
 
-From the Forma checkout with the four native binaries available, run `python3 -m unittest discover -s examples/goal-planner -v` for general products and `python3 -m unittest discover -s examples/rigid-stack -v` for the assembly recipe.
+From the Sculta checkout with the four native binaries available, run `python3 -m unittest discover -s examples/goal-planner -v` for general products and `python3 -m unittest discover -s examples/rigid-stack -v` for the assembly recipe.

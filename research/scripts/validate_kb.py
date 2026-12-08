@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Automated 5-stage validation suite for the forma-print research KB & RAG DB.
+"""Automated 5-stage validation suite for the sculta-print research KB & RAG DB.
 
 Stages:
   1. JSON Schema Draft 2020-12 self-check across all 4 schemas
@@ -26,7 +26,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 RESEARCH_DIR = REPO_ROOT / "research"
 SCHEMAS_DIR = RESEARCH_DIR / "schemas"
 CORPUS_DIR = RESEARCH_DIR / "corpus"
-DB_PATH = RESEARCH_DIR / "rag" / "forma_print_kb.sqlite"
+DB_PATH = RESEARCH_DIR / "rag" / "sculta_print_kb.sqlite"
 
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
@@ -58,7 +58,7 @@ def is_valid_http_url(url: str) -> bool:
 
 
 class StdlibDraft202012Validator:
-    """Strict pure-stdlib subset validator covering all Draft 2020-12 keywords used by forma-print."""
+    """Strict pure-stdlib subset validator covering all Draft 2020-12 keywords used by sculta-print."""
 
     def __init__(self, schema: dict[str, Any]) -> None:
         self.schema = schema
@@ -400,7 +400,7 @@ def run_validation(
 
     if rebuild_rag:
         build_rag.build_database(db_path=DB_PATH, max_db_mb=max_db_mb, quiet=True)
-        det_tmp = DB_PATH.with_name("forma_print_kb.det_check.sqlite")
+        det_tmp = DB_PATH.with_name("sculta_print_kb.det_check.sqlite")
         try:
             s1 = build_rag.build_database(db_path=det_tmp, max_db_mb=max_db_mb, quiet=True)
             import hashlib
@@ -503,8 +503,8 @@ def run_validation(
     m_def = re.search(r"default-members\s*=\s*\[([^\]]*)\]", cargo_toml, re.DOTALL)
     if not m_def:
         stage4_errs.append("Cargo.toml missing default-members")
-    elif "forma-print" in m_def.group(1) or "research" in m_def.group(1):
-        stage4_errs.append("Cargo.toml default-members must exclude forma-print and research")
+    elif "sculta-print" in m_def.group(1) or "research" in m_def.group(1):
+        stage4_errs.append("Cargo.toml default-members must exclude sculta-print and research")
 
     pkg_json = json.loads((REPO_ROOT / "package.json").read_text(encoding="utf-8"))
     if any("research" in str(entry) for entry in pkg_json.get("files", [])):
@@ -955,7 +955,7 @@ def run_validation(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Validate forma-print research KB schemas, corpus, RAG DB & retrieval.")
+    parser = argparse.ArgumentParser(description="Validate sculta-print research KB schemas, corpus, RAG DB & retrieval.")
     parser.add_argument("--json", action="store_true", help="Emit structured JSON report.")
     parser.add_argument("--stdlib-only", action="store_true", help="Force built-in pure-stdlib Draft 2020-12 validator.")
     parser.add_argument("--rebuild-rag", action="store_true", help="Rebuild and verify bit-identical determinism before checks.")

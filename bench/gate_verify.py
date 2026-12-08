@@ -6,7 +6,7 @@ Independently verifies:
      20-layer planar sliceability check, warning-free stock Blender 5.3 import of .glb/.obj/.stl/.blend)
   3. Latency & footprint proof (<50 ms typical script eval + export, binary size, RSS)
   4. MCP stdio JSON-RPC 2.0 end-to-end test + strict <800-token schema budget check
-  5. Multi-model Pareto frontier summary (bpy vs Forma-Pipe vs Forma-DSL)
+  5. Multi-model Pareto frontier summary (bpy vs Sculta-Pipe vs Sculta-DSL)
 """
 from __future__ import annotations
 
@@ -27,8 +27,8 @@ from tasks import BLENDER_BIN, REF_DIR, TASKS
 from verify import verify_mesh
 
 ROOT = Path(__file__).resolve().parent.parent
-FORMA_BIN = ROOT / "target/release/forma"
-MCP_BIN = ROOT / "target/release/forma-mcp"
+SCULTA_BIN = ROOT / "target/release/sculta"
+MCP_BIN = ROOT / "target/release/sculta-mcp"
 RESULTS_DIR = ROOT / "bench/results"
 ENC = tiktoken.get_encoding("o200k_base")
 
@@ -157,7 +157,7 @@ def verify_blend_bridge() -> bool:
     with tempfile.TemporaryDirectory() as td:
         out_blend = Path(td) / "bridge_test.blend"
         r = subprocess.run(
-            [str(FORMA_BIN), "eval", "--out", str(out_blend)],
+            [str(SCULTA_BIN), "eval", "--out", str(out_blend)],
             input=CANONICAL_PIPE_SCRIPTS["hex_nut"],
             capture_output=True,
             text=True,
@@ -196,7 +196,7 @@ def main() -> None:
             out_obj = Path(td) / f"{t.id}.obj"
             t0 = time.perf_counter()
             r = subprocess.run(
-                [str(FORMA_BIN), "eval", "--strict", "--out", str(out_glb)],
+                [str(SCULTA_BIN), "eval", "--strict", "--out", str(out_glb)],
                 input=script,
                 capture_output=True,
                 text=True,
@@ -205,8 +205,8 @@ def main() -> None:
             latencies.append(ms)
             assert r.returncode == 0, f"{t.id} failed: {r.stderr}"
             # Also export STL and OBJ
-            subprocess.run([str(FORMA_BIN), "eval", "--out", str(out_stl)], input=script, capture_output=True, text=True, check=True)
-            subprocess.run([str(FORMA_BIN), "eval", "--out", str(out_obj)], input=script, capture_output=True, text=True, check=True)
+            subprocess.run([str(SCULTA_BIN), "eval", "--out", str(out_stl)], input=script, capture_output=True, text=True, check=True)
+            subprocess.run([str(SCULTA_BIN), "eval", "--out", str(out_obj)], input=script, capture_output=True, text=True, check=True)
 
             vr = verify_mesh(out_glb, REF_DIR / f"{t.id}.glb", expected_bbox=t.expected_bbox, check_blender=True)
             slice_ok = check_sliceability(out_stl)

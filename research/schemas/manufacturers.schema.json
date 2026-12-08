@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://forma-print.local/schemas/manufacturers.schema.json",
-  "title": "Forma-Print 3D Printer Manufacturer & Hardware Ecosystem Record",
+  "$id": "https://sculta-print.local/schemas/manufacturers.schema.json",
+  "title": "Sculta-Print 3D Printer Manufacturer & Hardware Ecosystem Record",
   "description": "Schema for manufacturer manuals, direct local/cloud communication protocols, monitoring/sensors, and troubleshooting/fault records in research/corpus/manufacturers.jsonl.",
   "type": "object",
   "additionalProperties": false,
@@ -17,7 +17,7 @@
     "source_urls",
     "source_verified",
     "availability_notes",
-    "relevance_to_forma_print"
+    "relevance_to_sculta_print"
   ],
   "properties": {
     "id": {
@@ -281,10 +281,10 @@
       "minLength": 10,
       "description": "Explicit notes on open specs, community reverse engineering, gated SDKs, and unavailable/undocumented items."
     },
-    "relevance_to_forma_print": {
+    "relevance_to_sculta_print": {
       "type": "string",
       "minLength": 10,
-      "description": "Engineering mapping to forma-print profiles, DFM checks, 3MF/STEP export, LAN dispatch, or RAG troubleshooting."
+      "description": "Engineering mapping to sculta-print profiles, DFM checks, 3MF/STEP export, LAN dispatch, or RAG troubleshooting."
     }
   }
 }

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
-Forma Sagent-Inspired A/B/C/D Autoresearch Suite (Google Colab & Local).
+Sculta Sagent-Inspired A/B/C/D Autoresearch Suite (Google Colab & Local).
 
-Runs 4 tightly gated autoresearch tracks against Forma (`feat/sagent-mcp-ergonomics`):
+Runs 4 tightly gated autoresearch tracks against Sculta (`feat/sagent-mcp-ergonomics`):
 
   Track A — `boolean.rs` & `spatial.rs` Kernel Latency Evolutionary Hill-Climb
     - Tunes BVH leaf size, native parallel CSG threshold, batch tool/face caps,
-      and extreme-ratio batching guards in `crates/forma-core/src/boolean.rs`.
+      and extreme-ratio batching guards in `crates/sculta-core/src/boolean.rs`.
     - Measures median `perf_bench` TOTAL SUITE SCORE + multi-hole CSG/clearance workload.
     - Hard gates: `kernel_tests`, `clearance_fit`, `adversarial_soundness`,
       `fuzz_invariants` (including byte-identical `.glb` determinism), and repeat-run confirmation.
@@ -19,13 +19,13 @@ Runs 4 tightly gated autoresearch tracks against Forma (`feat/sagent-mcp-ergonom
 
   Track C — Sagent-Style Watcher & Fused-Turn Policy A/B Benchmark
     - Runs all 12 canonical geometries + meshing gears + 12-part assembly through live
-      `forma-mcp --log` stdio JSON-RPC 2.0 sessions comparing:
+      `sculta-mcp --log` stdio JSON-RPC 2.0 sessions comparing:
         1. Legacy sequential (`eval` -> 3x `export` -> full `inspect`)
         2. Sagent-inspired (`fused eval(out=[])` + `view=iso` + delta-first + `inspect(part)`)
         3. Evidence-backed Watcher (`sync:` + `clearance`/`section` + `tx(checkpoint="best_valid")`
            atomic rollback under injected regression mutations) vs Blind Critic (no rollback).
 
-  Track D — Craftsmanship `forma lint` Threshold Calibration (0% FPR Gate)
+  Track D — Craftsmanship `sculta lint` Threshold Calibration (0% FPR Gate)
     - Generates a deterministic 28-model corpus (14 clean reference solids/assemblies +
       14 synthetic LLM CAD failure modes: floating shells, grazing `1e-4` contacts,
       thin slivers, high-aspect sharp boxes, tipping overhangs, self-intersecting cuts).
@@ -49,7 +49,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 ROOT = Path(__file__).resolve().parent.parent
-BOOLEAN_RS = ROOT / "crates/forma-core/src/boolean.rs"
+BOOLEAN_RS = ROOT / "crates/sculta-core/src/boolean.rs"
 RESULTS_DIR = ROOT / "bench/results"
 
 CANONICAL_SCRIPTS: Dict[str, str] = {
@@ -151,10 +151,10 @@ def run_cmd(cmd: List[str], cwd: Path = ROOT, timeout: int = 300, stdin: Optiona
 
 
 def ensure_release_binaries() -> Tuple[Path, Path]:
-    res = run_cmd(["cargo", "build", "--release", "--bin", "forma", "--bin", "forma-mcp"], timeout=600)
+    res = run_cmd(["cargo", "build", "--release", "--bin", "sculta", "--bin", "sculta-mcp"], timeout=600)
     if res.returncode != 0:
         raise RuntimeError(f"release build failed:\n{res.stderr[-2000:]}")
-    return ROOT / "target/release/forma", ROOT / "target/release/forma-mcp"
+    return ROOT / "target/release/sculta", ROOT / "target/release/sculta-mcp"
 
 
 def run_mcp_session(mcp_bin: Path, calls: List[Tuple[str, Dict[str, Any]]], log_path: Optional[Path] = None) -> Tuple[List[Dict[str, Any]], float]:
@@ -168,7 +168,7 @@ def run_mcp_session(mcp_bin: Path, calls: List[Tuple[str, Dict[str, Any]]], log_
     p = run_cmd(cmd, stdin="\n".join(json.dumps(r) for r in reqs) + "\n", timeout=120)
     dt_ms = (time.perf_counter() - t0) * 1000.0
     if p.returncode != 0:
-        raise RuntimeError(f"forma-mcp failed: {p.stderr}")
+        raise RuntimeError(f"sculta-mcp failed: {p.stderr}")
     resps = [json.loads(ln) for ln in p.stdout.splitlines() if ln.strip()][1:]
     return resps, dt_ms
 
@@ -210,12 +210,12 @@ def apply_knobs(src: str, knobs: Dict[str, str]) -> str:
 
 
 def measure_track_a_score(repeats: int = 3) -> Tuple[bool, Dict[str, Any]]:
-    # Build perf_bench + forma in release mode
-    b = run_cmd(["cargo", "build", "--release", "-p", "forma-core", "--example", "perf_bench", "-p", "forma-cli", "--bin", "forma"], timeout=300)
+    # Build perf_bench + sculta in release mode
+    b = run_cmd(["cargo", "build", "--release", "-p", "sculta-core", "--example", "perf_bench", "-p", "sculta-cli", "--bin", "sculta"], timeout=300)
     if b.returncode != 0:
         return False, {"error": b.stderr[-1200:]}
     perf_bin = ROOT / "target/release/examples/perf_bench"
-    forma_bin = ROOT / "target/release/forma"
+    sculta_bin = ROOT / "target/release/sculta"
 
     perf_scores = []
     csg_times = []
@@ -232,7 +232,7 @@ def measure_track_a_score(repeats: int = 3) -> Tuple[bool, Dict[str, Any]]:
         with tempfile.TemporaryDirectory() as td:
             out_glb = Path(td) / "csg.glb"
             t0 = time.perf_counter()
-            r = run_cmd([str(forma_bin), "eval", "--strict", "--scene", "--out", str(out_glb)], stdin=HEAVY_CSG_BENCH, timeout=60)
+            r = run_cmd([str(sculta_bin), "eval", "--strict", "--scene", "--out", str(out_glb)], stdin=HEAVY_CSG_BENCH, timeout=60)
             dt = (time.perf_counter() - t0) * 1000.0
             if r.returncode != 0 or "WT=ok" not in r.stdout:
                 return False, {"error": f"heavy CSG bench failed: {r.stderr or r.stdout}"}
@@ -257,7 +257,7 @@ def measure_track_a_score(repeats: int = 3) -> Tuple[bool, Dict[str, Any]]:
 def verify_track_a_gates() -> Tuple[bool, str]:
     r = run_cmd(
         [
-            "cargo", "test", "--release", "-p", "forma-core",
+            "cargo", "test", "--release", "-p", "sculta-core",
             "--test", "kernel_tests",
             "--test", "clearance_fit",
             "--test", "adversarial_soundness",
@@ -364,25 +364,29 @@ def run_track_b(mcp_bin: Path, enc) -> Dict[str, Any]:
 
     # 12-case Error-Scent & Actionable Recovery Battery
     scent_cases = [
-        ("typo_kwarg_box", "eval", {"code": "p = box(1, 1, 1, widht=2)"}, ["widht", "width"]),
-        ("typo_kwarg_bevel", "eval", {"code": "p = box(1,1,1) | bevel(vertical, 0.1, wdth=0.2)"}, ["wdth", "width"]),
-        ("unknown_kwarg", "eval", {"code": "p = box(1, 1, 1, bogus=9)"}, ["unknown", "bogus"]),
-        ("unknown_part_inspect", "inspect", {"part": "ghost_part"}, ["unknown part", "ghost_part"]),
-        ("unknown_topic", "inspect", {"topic": "fluid_sim"}, ["unknown", "deform"]),
-        ("unknown_tx", "tx", {"action": "rebase"}, ["unknown tx", "checkpoint"]),
-        ("missing_export_path", "export", {}, ["missing", "path"]),
-        ("bad_view_name", "export", {"path": "/tmp/x.png", "view": "diagonal_bottom"}, ["ERR"]),
-        ("bad_eval_out", "eval", {"code": "p = box(1,1,1)", "out": [""]}, ["out", "non-empty"]),
-        ("empty_cut_strict", "eval", {"code": "p = box(1,1,1) | cut(box(10,10,10))", "strict": True}, ["empty", "rolled back"]),
-        ("neg_dims_box", "eval", {"code": "p = box(-1, 2, 2)", "strict": True}, ["positive"]),
-        ("unknown_tool", "sculpt_clay", {}, ["unknown tool", "eval, inspect, tx, export"]),
+        ("typo_kwarg_box", [("eval", {"code": "p = box(1, 1, 1, widht=2)"})], ["widht", "width"]),
+        ("typo_kwarg_bevel", [("eval", {"code": "p = box(1,1,1) | bevel(vertical, 0.1, wdth=0.2)"})], ["wdth", "width"]),
+        ("unknown_kwarg", [("eval", {"code": "p = box(1, 1, 1, bogus=9)"})], ["unknown", "bogus"]),
+        ("unknown_part_inspect", [("inspect", {"part": "ghost_part"})], ["unknown part", "ghost_part"]),
+        ("unknown_topic", [("inspect", {"topic": "fluid_sim"})], ["unknown", "deform"]),
+        ("unknown_tx", [("tx", {"action": "rebase"})], ["unknown tx", "checkpoint"]),
+        ("missing_export_path", [("export", {})], ["missing", "path"]),
+        (
+            "bad_view_name",
+            [("eval", {"code": "p = box(1,1,1)"}), ("export", {"path": "/tmp/x.png", "view": "diagonal_bottom"})],
+            ["unknown render view", "diagonal_bottom"],
+        ),
+        ("bad_eval_out", [("eval", {"code": "p = box(1,1,1)", "out": [""]})], ["out", "non-empty"]),
+        ("empty_cut_strict", [("eval", {"code": "p = box(1,1,1) | cut(box(10,10,10))", "strict": True})], ["empty", "rolled back"]),
+        ("neg_dims_box", [("eval", {"code": "p = box(-1, 2, 2)", "strict": True})], ["positive"]),
+        ("unknown_tool", [("sculpt_clay", {})], ["unknown tool", "eval, inspect, tx, export"]),
     ]
 
     passed_scent = 0
     case_results = []
-    for cid, tool, args, expected_substrings in scent_cases:
-        resps, _ = run_mcp_session(mcp_bin, [(tool, args)])
-        res = resps[0]["result"]
+    for cid, calls, expected_substrings in scent_cases:
+        resps, _ = run_mcp_session(mcp_bin, calls)
+        res = resps[-1]["result"]
         txt = res["content"][0]["text"]
         is_err = bool(res.get("isError", False))
         hits = [s for s in expected_substrings if s.lower() in txt.lower()]
@@ -542,13 +546,13 @@ def run_track_c(mcp_bin: Path, enc) -> Dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Track D: Craftsmanship `forma lint` Threshold Calibration (0% FPR Gate)
+# Track D: Craftsmanship `sculta lint` Threshold Calibration (0% FPR Gate)
 # ---------------------------------------------------------------------------
 
-def extract_geom_features(forma_bin: Path, script: str, multi_part: bool = False) -> Dict[str, Any]:
+def extract_geom_features(sculta_bin: Path, script: str, multi_part: bool = False) -> Dict[str, Any]:
     with tempfile.TemporaryDirectory() as td:
         td = Path(td)
-        cmd = [str(forma_bin), "eval", "--strict", "--json"]
+        cmd = [str(sculta_bin), "eval", "--strict", "--json"]
         if multi_part:
             cmd.append("--scene")
         r = run_cmd(cmd, stdin=script, timeout=60)
@@ -576,15 +580,28 @@ def extract_geom_features(forma_bin: Path, script: str, multi_part: bool = False
             if p.get("faces", 0) == 6 and p.get("verts", 0) == 8 and len(parts) == 1:
                 raw_box_flag = True
 
-        # Parse clearance query if present in text
+        # Query contact graph via `sculta lint --json` so deep interpenetration is distinguished
+        # from flush surface contact (both report min_dist=0.0 in `clearance()`).
+        has_part_intersection = False
         min_clearance = None
-        for ln in obs.get("text", "").splitlines():
-            m = re.search(r"clearance\([^)]+\):\s*CLEAR min_dist=([0-9.]+)", ln)
-            if m:
-                d = float(m.group(1))
-                min_clearance = d if min_clearance is None else min(min_clearance, d)
-            elif "INTERSECTING" in ln and "clearance(" in ln:
-                min_clearance = 0.0
+        pl = subprocess.run([str(sculta_bin), "lint", "--no-strict", "--json"], input=script, capture_output=True, text=True, timeout=30)
+        if pl.returncode == 0:
+            try:
+                lint_rep = json.loads(pl.stdout)
+                for c in lint_rep.get("contacts", []):
+                    if c.get("kind") == "INTERSECTING":
+                        has_part_intersection = True
+                    elif c.get("kind") == "NEAR_GAP":
+                        d = float(c.get("min_distance", 0.0))
+                        min_clearance = d if min_clearance is None else min(min_clearance, d)
+            except Exception:
+                pass
+        if min_clearance is None:
+            for ln in obs.get("text", "").splitlines():
+                m = re.search(r"clearance\([^)]+\):\s*CLEAR min_dist=([0-9.]+)", ln)
+                if m:
+                    d = float(m.group(1))
+                    min_clearance = d if min_clearance is None else min(min_clearance, d)
 
         return {
             "ok": True,
@@ -596,12 +613,13 @@ def extract_geom_features(forma_bin: Path, script: str, multi_part: bool = False
             "min_wall_proxy": min_wall_proxy,
             "max_aspect": max_aspect,
             "raw_box_flag": raw_box_flag,
+            "has_part_intersection": has_part_intersection,
             "min_clearance": min_clearance,
         }
 
 
-def run_track_d(forma_bin: Path) -> Dict[str, Any]:
-    print("\n=== TRACK D: Craftsmanship `forma lint` Threshold Calibration (0% FPR Gate) ===", flush=True)
+def run_track_d(sculta_bin: Path) -> Dict[str, Any]:
+    print("\n=== TRACK D: Craftsmanship `sculta lint` Threshold Calibration (0% FPR Gate) ===", flush=True)
     # 14 clean valid reference models (must have 0% false positive rate!)
     clean_corpus: List[Tuple[str, str, bool]] = [(k, v, False) for k, v in CANONICAL_SCRIPTS.items()]
     clean_corpus.append(("meshing_gears", GEAR_ASSEMBLY, True))
@@ -631,8 +649,8 @@ def run_track_d(forma_bin: Path) -> Dict[str, Any]:
         ("micro_sliver_wall", "p = box(3, 3, 2) | cut(box(2.97, 2.97, 3))", False),
     ]
 
-    clean_feats = [(n, extract_geom_features(forma_bin, s, mp)) for n, s, mp in clean_corpus]
-    fail_feats = [(n, extract_geom_features(forma_bin, s, mp)) for n, s, mp in fail_corpus]
+    clean_feats = [(n, extract_geom_features(sculta_bin, s, mp)) for n, s, mp in clean_corpus]
+    fail_feats = [(n, extract_geom_features(sculta_bin, s, mp)) for n, s, mp in fail_corpus]
 
     def classify(f: Dict[str, Any], params: Dict[str, float]) -> bool:
         if f.get("strict_failed"):
@@ -646,6 +664,8 @@ def run_track_d(forma_bin: Path) -> Dict[str, Any]:
         if f["max_aspect"] > params["aspect_max"]:
             return True
         if f["raw_box_flag"] and params["flag_raw_box"] > 0.5:
+            return True
+        if f.get("has_part_intersection"):
             return True
         mc = f.get("min_clearance")
         if mc is not None and 0.0 < mc < params["grazing_max"]:
@@ -721,7 +741,7 @@ def main() -> None:
     enc = get_encoder()
 
     t_start = time.perf_counter()
-    forma_bin, mcp_bin = ensure_release_binaries()
+    sculta_bin, mcp_bin = ensure_release_binaries()
     report: Dict[str, Any] = {
         "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "tracks": sorted(tracks),
@@ -731,13 +751,13 @@ def main() -> None:
     if "A" in tracks:
         report["track_A"] = run_track_a(args.a_rounds, args.seed, args.dry_run)
         # Rebuild release binaries in case Track A kept a faster boolean.rs!
-        forma_bin, mcp_bin = ensure_release_binaries()
+        sculta_bin, mcp_bin = ensure_release_binaries()
     if "B" in tracks:
         report["track_B"] = run_track_b(mcp_bin, enc)
     if "C" in tracks:
         report["track_C"] = run_track_c(mcp_bin, enc)
     if "D" in tracks:
-        report["track_D"] = run_track_d(forma_bin)
+        report["track_D"] = run_track_d(sculta_bin)
 
     report["total_elapsed_s"] = round(time.perf_counter() - t_start, 2)
     out_path = Path(args.out_json)

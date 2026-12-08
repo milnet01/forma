@@ -10,9 +10,9 @@ Tests 20 diverse models spanning:
     all 7 render views, and multi-format exports (.glb, .stl, .svg, .png, .3mf, .step)
 
 Independently verifies every case on:
-  1. Native `forma-mcp` (new `feat/sagent-mcp-ergonomics`)
-  2. WASM `bin/forma-mcp.mjs` (`wasm/forma.wasm`) parity
-  3. Before (`main` release `forma-mcp`) for turns, tokens, and latency delta
+  1. Native `sculta-mcp` (new `feat/sagent-mcp-ergonomics`)
+  2. WASM `bin/sculta-mcp.mjs` (`wasm/sculta.wasm`) parity
+  3. Before (`main` release `sculta-mcp`) for turns, tokens, and latency delta
   4. Independent `trimesh` watertightness, volume parity, and multi-layer Z-slicing
 """
 from __future__ import annotations
@@ -35,9 +35,9 @@ ENC = tiktoken.get_encoding("o200k_base")
 WT_ROOT = Path(__file__).resolve().parent.parent
 MAIN_ROOT = WT_ROOT.parent.parent if WT_ROOT.parent.name == ".worktrees" else WT_ROOT
 
-NATIVE_AFTER = WT_ROOT / "target/release/forma-mcp"
-WASM_AFTER = ["node", str(WT_ROOT / "bin/forma-mcp.mjs")]
-NATIVE_BEFORE = MAIN_ROOT / "target/release/forma-mcp"
+NATIVE_AFTER = WT_ROOT / "target/release/sculta-mcp"
+WASM_AFTER = ["node", str(WT_ROOT / "bin/sculta-mcp.mjs")]
+NATIVE_BEFORE = MAIN_ROOT / "target/release/sculta-mcp"
 
 UNIT_TO_M = {
     "m": 1.0,
@@ -296,7 +296,7 @@ tapered = cyl(0.55, 3.0, segs=24, z0=0) | deform("taper", axis=z, factor=0.45, s
             view="front",
             code="""units("mm")
 _plaque = box(95, 28, 6, z0=0) | bevel(vertical, 3, segs=2)
-_label = text3d("FORMA 3D", height=12, depth=3.5) | align_z0(5.5)
+_label = text3d("SCULTA 3D", height=12, depth=3.5) | align_z0(5.5)
 badge = _plaque | add(_label) | mat("anodized", color=(0.14, 0.38, 0.62), metallic=0.8, roughness=0.25)""",
             extra_formats=("glb", "stl", "svg", "png"),
         ),
@@ -392,26 +392,50 @@ def run_mcp(cmd: List[str], calls: List[Tuple[str, Dict[str, Any]]], log_path: O
     return resps, dt_ms
 
 
+def _glb_is_sculta_yup(path: Path) -> bool:
+    if path.suffix.lower() != ".glb":
+        return False
+    try:
+        data = path.read_bytes()
+        if len(data) < 20 or data[:4] != b"glTF":
+            return False
+        jlen = int.from_bytes(data[12:16], "little")
+        meta = json.loads(data[20 : 20 + jlen].decode("utf-8"))
+        return bool(meta.get("asset", {}).get("extras", {}).get("sculta_yup"))
+    except Exception:
+        return False
+
+
 def verify_with_trimesh(mesh_path: Path, is_scene: bool) -> Dict[str, Any]:
     loaded = trimesh.load(str(mesh_path), force=None)
     meshes: List[trimesh.Trimesh] = []
     if isinstance(loaded, trimesh.Scene):
-        for g in loaded.geometry.values():
-            if isinstance(g, trimesh.Trimesh):
+        for g in loaded.dump():
+            if isinstance(g, trimesh.Trimesh) and len(g.faces) > 0:
                 meshes.append(g)
     elif isinstance(loaded, trimesh.Trimesh):
         meshes.append(loaded)
     assert len(meshes) >= 1, f"no meshes loaded from {mesh_path}"
+    yup_to_zup = (
+        np.array(
+            [[1.0, 0.0, 0.0, 0.0], [0.0, 0.0, -1.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]],
+            dtype=np.float64,
+        )
+        if _glb_is_sculta_yup(mesh_path)
+        else None
+    )
     all_wt = True
     total_vol = 0.0
     total_faces = 0
     for m in meshes:
+        if yup_to_zup is not None:
+            m.apply_transform(yup_to_zup)
         m.merge_vertices(merge_tex=True, merge_norm=True)
         if not m.is_watertight or not m.is_volume:
             all_wt = False
         total_vol += abs(float(m.volume))
         total_faces += len(m.faces)
-    # 5-layer Z sliceability check on largest mesh
+    # 5-layer Z sliceability check on largest mesh (now in true Z-up model space)
     biggest = max(meshes, key=lambda m: len(m.faces))
     z0, z1 = float(biggest.bounds[0][2]), float(biggest.bounds[1][2])
     slice_ok = 0
@@ -472,7 +496,7 @@ def main() -> None:
                 for r in res_after:
                     assert not r["result"].get("isError", False), f"native after error: {r}"
 
-                # 2. AFTER (WASM): exact same workflow on bin/forma-mcp.mjs!
+                # 2. AFTER (WASM): exact same workflow on bin/sculta-mcp.mjs!
                 wasm_paths = [str(td / f"wasm.{ext}") for ext in tc.extra_formats]
                 wasm_calls = list(after_calls)
                 wasm_calls[0] = ("eval", {**after_calls[0][1], "out": wasm_paths})

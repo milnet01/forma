@@ -1,7 +1,7 @@
 export type WasmSource =
   | WebAssembly.Module
   | WebAssembly.Instance
-  | FormaEngine
+  | ScultaEngine
   | ArrayBuffer
   | ArrayBufferView
   | Response
@@ -10,7 +10,7 @@ export type WasmSource =
   | Promise<
       | WebAssembly.Module
       | WebAssembly.Instance
-      | FormaEngine
+      | ScultaEngine
       | ArrayBuffer
       | ArrayBufferView
       | Response
@@ -18,44 +18,45 @@ export type WasmSource =
       | string
     >;
 
-export type FormaDialect = "pipe" | "forma-pipe" | "a" | "default" | "compact" | "dsl" | "forma-dsl" | "b";
-export type FormaUnit = "m" | "cm" | "mm" | "um" | "in" | "ft";
-export type FormaExportFormat = "glb" | "step" | "stp" | "3mf" | "stl" | "obj" | "svg" | "png";
-export type FormaView = "quad" | "front" | "back" | "right" | "left" | "top" | "iso";
-export type FormaRenderView = FormaView;
+export type ScultaDialect = "pipe" | "sculta-pipe" | "a" | "default" | "compact" | "dsl" | "sculta-dsl" | "b";
+export type ScultaUnit = "m" | "cm" | "mm" | "um" | "in" | "ft";
+export type ScultaExportFormat = "glb" | "step" | "stp" | "3mf" | "stl" | "obj" | "svg" | "png";
+export type ScultaView = "quad" | "front" | "back" | "right" | "left" | "top" | "iso";
+export type ScultaRenderView = ScultaView;
 
-export interface FormaSyncStatus {
+export interface ScultaSyncStatus {
   rev: number;
   stale_render: boolean;
   stale_export: boolean;
   parts: number;
   last_part: string | null;
   text: string;
+  consumed_helpers?: string[];
 }
 
-export interface FormaLintFinding {
+export interface ScultaLintFinding {
   severity: "warn" | "info";
   code: string;
   part: string;
   message: string;
 }
 
-export interface FormaPartContact {
+export interface ScultaPartContact {
   a: string;
   b: string;
   kind: "Intersecting" | "FlushContact" | "NearGap" | "Disjoint";
   min_distance: number;
 }
 
-export interface FormaLintReport {
+export interface ScultaLintReport {
   clean: boolean;
-  findings: FormaLintFinding[];
-  contacts: FormaPartContact[];
+  findings: ScultaLintFinding[];
+  contacts: ScultaPartContact[];
   text: string;
   critique: string | null;
 }
 
-export interface FormaInvariants {
+export interface ScultaInvariants {
   verts: number;
   edges: number;
   faces: number;
@@ -78,7 +79,7 @@ export interface FormaInvariants {
   tags: Record<string, number>;
 }
 
-export interface FormaPlanarRegion {
+export interface ScultaPlanarRegion {
   orientation: string;
   normal: [number, number, number];
   offset: number;
@@ -90,7 +91,7 @@ export interface FormaPlanarRegion {
   face_count: number;
 }
 
-export interface FormaCylindricalFeature {
+export interface ScultaCylindricalFeature {
   kind: "bore" | "boss" | string;
   axis_label: string;
   axis: [number, number, number];
@@ -102,52 +103,52 @@ export interface FormaCylindricalFeature {
   face_count: number;
 }
 
-export interface FormaWallThickness {
+export interface ScultaWallThickness {
   min: number;
   median: number;
   samples: number;
 }
 
-export interface FormaMeshFeatures {
+export interface ScultaMeshFeatures {
   bbox_min: [number, number, number];
   bbox_max: [number, number, number];
   size: [number, number, number];
   center: [number, number, number];
   surface_area: number;
   symmetry: [boolean, boolean, boolean];
-  wall_thickness: FormaWallThickness | null;
-  planes: FormaPlanarRegion[];
-  cylinders: FormaCylindricalFeature[];
+  wall_thickness: ScultaWallThickness | null;
+  planes: ScultaPlanarRegion[];
+  cylinders: ScultaCylindricalFeature[];
 }
 
-export interface FormaFeaturesResult {
+export interface ScultaFeaturesResult {
   part: string;
-  unit: FormaUnit | string;
+  unit: ScultaUnit | string;
   text: string;
-  features: FormaMeshFeatures;
+  features: ScultaMeshFeatures;
 }
 
-export interface FormaObservation {
+export interface ScultaObservation {
   ok: boolean;
   elapsed_ms: number;
-  parts: Record<string, FormaInvariants>;
+  parts: Record<string, ScultaInvariants>;
   diff: string;
   warnings: string[];
   text: string;
 }
 
-export interface LoadFormaOptions {
+export interface LoadScultaOptions {
   /** Create a fresh WebAssembly.Instance instead of reusing the cached engine. */
   fresh?: boolean;
 }
 
 export interface SessionEvalOptions {
   /** Modeling notation: `"pipe"` (default) or `"compact"`. */
-  dialect?: FormaDialect;
+  dialect?: ScultaDialect;
   /** Roll back automatically if strict manifold/invariant checks fail (default `true`). */
   strict?: boolean;
   /** Model unit (`m|cm|mm|um|in|ft`; defaults to current scene unit / `"m"`). */
-  unit?: FormaUnit | string;
+  unit?: ScultaUnit | string;
 }
 
 export interface EvalOptions extends SessionEvalOptions {
@@ -163,11 +164,11 @@ export interface ExportOptions extends EvalOptions {
   /** Render resolution in pixels for PNG exports (default `512`). */
   size?: number;
   /** Camera view for PNG renders (`quad|front|back|right|left|top|iso`, default `"quad"`). */
-  view?: FormaRenderView | string;
+  view?: ScultaRenderView | string;
 }
 
 export interface EngineSpecOptions {
-  dialect?: FormaDialect;
+  dialect?: ScultaDialect;
   gbnf?: boolean;
 }
 
@@ -182,60 +183,68 @@ export interface TopicOptions {
 }
 
 /** Stateful transactional modeling session backed by the WASM engine. */
-export class FormaSession {
+export class ScultaSession {
   /** Set the session model unit (`m`, `cm`, `mm`, `um`, `in`, `ft`). */
-  setUnit(unit: FormaUnit | string): string;
+  setUnit(unit: ScultaUnit | string): string;
   /** Attach an in-memory binary asset (`.glb`, `.obj`, `.stl`) for `load("name")` calls in WASM. */
   insertAsset(name: string, bytes: Uint8Array): string;
   /** Evaluate a modeling script transactionally and return invariants + diff. */
-  eval(code: string, opts?: SessionEvalOptions): FormaObservation;
+  eval(code: string, opts?: SessionEvalOptions): ScultaObservation;
   /** Inspect current scene invariants without mutating state. */
-  inspect(): FormaObservation;
+  inspect(): ScultaObservation;
   /** Inspect a single named part's invariants, tags, and sync status. */
   inspectPart(part: string): string;
   /** Return revision & render/export staleness status. */
-  syncStatus(): FormaSyncStatus;
+  syncStatus(): ScultaSyncStatus;
   /** Run deterministic Layer A geometric craftsmanship lint & assembly contact graph. */
-  lint(opts?: { includeRawBox?: boolean }): FormaLintReport;
+  lint(opts?: { includeRawBox?: boolean }): ScultaLintReport;
   /** Copy-on-write snapshot control: `checkpoint`, `rollback`, `undo`, or `reset`. */
   tx(action: "checkpoint" | "rollback" | "undo" | "reset", tag?: string): string;
   /** Export a part to `.glb`, `.step`, `.3mf`, `.stl`, `.obj`, `.svg`, or `.png` bytes. */
-  exportBytes(format: FormaExportFormat, opts?: { part?: string; size?: number; view?: FormaRenderView | string }): Uint8Array;
+  exportBytes(format: ScultaExportFormat, opts?: { part?: string; size?: number; view?: ScultaRenderView | string }): Uint8Array;
   /** Export all named scene parts as bytes (`.glb` default; also `.obj`, `.3mf`, `.stl`, `.step`, `.svg`, `.png`). */
-  exportSceneBytes(format?: FormaExportFormat): Uint8Array;
+  exportSceneBytes(format?: ScultaExportFormat): Uint8Array;
   /** Render a studio PNG preview (`quad|front|back|right|left|top|iso`) of all named scene parts combined. */
-  exportScenePngBytes(size?: number, view?: FormaView | string): Uint8Array;
+  exportScenePngBytes(size?: number, view?: ScultaView | string): Uint8Array;
   /** Render a named view (`quad|front|back|right|left|top|iso`) PNG for a part or the full scene. */
-  exportViewPngBytes(opts?: { part?: string; size?: number; view?: FormaView | string; scene?: boolean }): Uint8Array;
+  exportViewPngBytes(opts?: {
+    part?: string;
+    size?: number;
+    view?: ScultaView | string;
+    scene?: boolean;
+    markRendered?: boolean;
+  }): Uint8Array;
+  /** Record that the current scene revision has been visually rendered (e.g. after writing a PNG). */
+  markRendered(): void;
   /** Render a 1200x900 dimensioned SVG blueprint of all named scene parts combined. */
   exportSceneSvg(): string;
   /** Compute topological & spatial invariants for the current or named part. */
-  invariants(part?: string): FormaInvariants;
+  invariants(part?: string): ScultaInvariants;
   /** Compile (lazily cached) geometric features (planes, bores/bosses, symmetry, wall thickness). */
-  features(part?: string): FormaFeaturesResult;
+  features(part?: string): ScultaFeaturesResult;
   /** Release this session's memory from the WASM heap. */
   free(): void;
 }
 
-/** Loaded Forma WebAssembly engine instance. */
-export class FormaEngine {
+/** Loaded Sculta WebAssembly engine instance. */
+export class ScultaEngine {
   constructor(instance: WebAssembly.Instance);
   /** Return the compact language reference or formal GBNF grammar. */
   spec(opts?: EngineSpecOptions): string;
   /** Return an on-demand domain spec (`deform|curves|uv|remesh|scene`). */
   specTopic(topic: string): string;
   /** Create a new stateful modeling session. */
-  createSession(): FormaSession;
+  createSession(): ScultaSession;
 }
 
-/** Load and instantiate the Forma WASM engine (cached by default). */
-export function loadForma(wasmSource?: WasmSource, opts?: LoadFormaOptions): Promise<FormaEngine>;
+/** Load and instantiate the Sculta WASM engine (cached by default). */
+export function loadSculta(wasmSource?: WasmSource, opts?: LoadScultaOptions): Promise<ScultaEngine>;
 /** One-shot helper: evaluate a script and return the parsed Observation. */
-export function evalPipe(code: string, opts?: EvalOptions): Promise<FormaObservation>;
+export function evalPipe(code: string, opts?: EvalOptions): Promise<ScultaObservation>;
 /** One-shot helper: evaluate a script and export binary bytes. */
 export function exportMesh(
   code: string,
-  format?: FormaExportFormat,
+  format?: ScultaExportFormat,
   opts?: ExportOptions
 ): Promise<Uint8Array>;
 /** One-shot helper: evaluate a script and render a 4-view studio PNG. */

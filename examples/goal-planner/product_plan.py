@@ -8,7 +8,7 @@ import struct
 from stack import command_for
 
 
-ENGINES = ("forma", "hullyeah", "bonedry", "jolteon", "rootcause")
+ENGINES = ("sculta", "hullyeah", "bonedry", "jolteon", "rootcause")
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
 REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_-]*)(?::([A-Za-z0-9_-]+))?\}")
 PRODUCER = {
@@ -43,7 +43,7 @@ GRAPH_FIELDS = {
 
 
 EXAMPLE = {"goals": ["solid"], "products": {"solid": {
-    "engine": "forma", "code": "part = box(1,2,3)", "output": "part.glb"}}}
+    "engine": "sculta", "code": "part = box(1,2,3)", "output": "part.glb"}}}
 USAGE = "Example: " + json.dumps(EXAMPLE, separators=(",", ":")) + '. For examples use {"catalog":"planner"}.'
 
 
@@ -141,7 +141,7 @@ def native_calls(spec):
     args = {"script" if engine == "rootcause" else "code": spec["code"]}
     calls = [{"tool": "eval", "args": args}]
     paths = list(output_files(spec).values())
-    if paths and engine == "forma":
+    if paths and engine == "sculta":
         args.update(scene=True, strict=True, out=paths)
     elif paths and engine == "bonedry":
         args.update(strict=True, out=paths)

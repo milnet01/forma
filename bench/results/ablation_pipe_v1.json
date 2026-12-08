@@ -81,7 +81,7 @@
           "failure_category": "dsl_syntax_or_ood_error",
           "verify": null,
           "code": "bridge = box(4.0, 1.2, 1.6, z0=0)\n  | bevel(top_rim, 0.1, segs=2)\n  | cut(cyl(1.1, 1.4, segs=64, axis=\"y\", at=(0,0,0)))",
-          "forma_obs": "ERR: line 2: unknown identifier 'top_rim'"
+          "sculta_obs": "ERR: line 2: unknown identifier 'top_rim'"
         },
         {
           "turn": 2,
@@ -146,7 +146,7 @@
             "blender_import_ok": null
           },
           "code": "bridge = box(4.0, 1.2, 1.6, z0=0)\n  | bevel(\"top_rim\", 0.1, segs=2)\n  | cut(cyl(1.1, 1.4, segs=64, axis=\"y\", at=(0,0,0)))",
-          "forma_obs": "OK [3.37ms] parts=1\n- bridge: V=249 F=494 WT=ok NM=0 B=0 vol=5.373 bbox=[-2.00,-0.60,0.00]..[2.00,0.60,1.60] size=[4.00,1.20,1.60]\n  tags: bevel(44) bottom(42) side(406) top(2)\ndiff: +bridge (vol=5.373)"
+          "sculta_obs": "OK [3.37ms] parts=1\n- bridge: V=249 F=494 WT=ok NM=0 B=0 vol=5.373 bbox=[-2.00,-0.60,0.00]..[2.00,0.60,1.60] size=[4.00,1.20,1.60]\n  tags: bevel(44) bottom(42) side(406) top(2)\ndiff: +bridge (vol=5.373)"
         }
       ]
     },
@@ -229,7 +229,7 @@
           "failure_category": "dsl_syntax_or_ood_error",
           "verify": null,
           "code": "enclosure = box(2.4, 1.6, 1.0, z0=0)\n  | bevel(vertical, 0.15, segs=3)\n  | shell(0.15, open_top=true)",
-          "forma_obs": "ERR: line 2: unknown identifier 'vertical'"
+          "sculta_obs": "ERR: line 2: unknown identifier 'vertical'"
         },
         {
           "turn": 2,
@@ -294,7 +294,7 @@
             "blender_import_ok": null
           },
           "code": "enclosure = box(2.4, 1.6, 1.0, z0=0)\n  | bevel(\"vertical\", 0.15, segs=3)\n  | shell(0.15, open_top=true)",
-          "forma_obs": "OK [2.31ms] parts=1\n- enclosure: V=131 F=258 WT=ok NM=0 B=0 vol=1.511 bbox=[-1.20,-0.80,0.00]..[1.20,0.80,1.00] size=[2.40,1.60,1.00]\n  tags: bevel(258) bool:cavity(70) bottom(28) side(97) top(133)\ndiff: +enclosure (vol=1.511)"
+          "sculta_obs": "OK [2.31ms] parts=1\n- enclosure: V=131 F=258 WT=ok NM=0 B=0 vol=1.511 bbox=[-1.20,-0.80,0.00]..[1.20,0.80,1.00] size=[2.40,1.60,1.00]\n  tags: bevel(258) bool:cavity(70) bottom(28) side(97) top(133)\ndiff: +enclosure (vol=1.511)"
         }
       ]
     },
@@ -408,7 +408,7 @@
             "blender_import_ok": null
           },
           "code": "pawn = revolve([(0,0),(0.65,0),(0.65,0.20),(0.55,0.20),(0.28,0.70),(0.20,1.40),(0.36,1.40),(0.36,1.55),(0.20,1.55),(0.20,1.697),(0.2687,1.7513),(0.3291,1.83),(0.367,1.9217),(0.38,2.02),(0.367,2.1183),(0.3291,2.21),(0.2687,2.2887),(0.19,2.3491),(0.0983,2.387),(0,2.40)], segs=48)",
-          "forma_obs": "OK [0.80ms] parts=1\n- pawn: V=866 F=912 WT=ok NM=0 B=0 vol=0.973 bbox=[-0.65,-0.65,0.00]..[0.65,0.65,2.40] size=[1.30,1.30,2.40]\n  tags: cap(96) profile(816)\ndiff: +pawn (vol=0.973)"
+          "sculta_obs": "OK [0.80ms] parts=1\n- pawn: V=866 F=912 WT=ok NM=0 B=0 vol=0.973 bbox=[-0.65,-0.65,0.00]..[0.65,0.65,2.40] size=[1.30,1.30,2.40]\n  tags: cap(96) profile(816)\ndiff: +pawn (vol=0.973)"
         }
       ]
     },
@@ -522,7 +522,7 @@
             "blender_import_ok": null
           },
           "code": "plate = box(4.0, 2.0, 0.4, at=(0,0,0))\n  | cut(cyl(0.5, 0.6, segs=48, at=(0,0,0)))\n  | cut(cyl(0.25, 0.6, segs=32), at=[(1.4,0.5,0),(-1.4,0.5,0),(1.4,-0.5,0),(-1.4,-0.5,0)])",
-          "forma_obs": "OK [186.20ms] parts=1\n- plate: V=2641 F=5298 WT=ok NM=0 B=0 vol=2.575 bbox=[-2.00,-1.00,-0.20]..[2.00,1.00,0.20] size=[4.00,2.00,0.40]\n  tags: back(42) bottom(2128) front(42) left(32) right(2) side(927) top(2125)\ndiff: +plate (vol=2.575)"
+          "sculta_obs": "OK [186.20ms] parts=1\n- plate: V=2641 F=5298 WT=ok NM=0 B=0 vol=2.575 bbox=[-2.00,-1.00,-0.20]..[2.00,1.00,0.20] size=[4.00,2.00,0.40]\n  tags: back(42) bottom(2128) front(42) left(32) right(2) side(927) top(2125)\ndiff: +plate (vol=2.575)"
         }
       ]
     },
@@ -605,7 +605,7 @@
           "failure_category": "dsl_syntax_or_ood_error",
           "verify": null,
           "code": "nut = cyl(1.0, 0.8, segs=6, at=(0,0,0))\n  | bevel(outer_rim, 0.1, segs=1)\n  | cut(cyl(0.5, 1.0, segs=48, at=(0,0,0)))",
-          "forma_obs": "ERR: line 2: unknown identifier 'outer_rim'"
+          "sculta_obs": "ERR: line 2: unknown identifier 'outer_rim'"
         },
         {
           "turn": 2,
@@ -670,7 +670,7 @@
             "blender_import_ok": null
           },
           "code": "nut = cyl(1.0, 0.8, segs=6, at=(0,0,0))\n  | bevel(\"outer_rim\", 0.1, segs=1)\n  | cut(cyl(0.5, 1.0, segs=48, at=(0,0,0)))",
-          "forma_obs": "OK [6.62ms] parts=1\n- nut: V=487 F=974 WT=ok NM=0 B=0 vol=1.394 bbox=[-1.00,-0.87,-0.40]..[1.00,0.87,0.40] size=[2.00,1.73,0.80]\n  tags: bevel(230) bottom(218) side(284) top(242)\ndiff: +nut (vol=1.394)"
+          "sculta_obs": "OK [6.62ms] parts=1\n- nut: V=487 F=974 WT=ok NM=0 B=0 vol=1.394 bbox=[-1.00,-0.87,-0.40]..[1.00,0.87,0.40] size=[2.00,1.73,0.80]\n  tags: bevel(230) bottom(218) side(284) top(242)\ndiff: +nut (vol=1.394)"
         }
       ]
     },
@@ -784,7 +784,7 @@
             "blender_import_ok": null
           },
           "code": "bracket = box(2.0,1.0,0.4, at=(0,0,-0.8))\n  | add(box(0.4,1.0,2.0, at=(-0.8,0,0)))\n  | cut(cyl(0.25,0.6, segs=48, axis=\"z\", at=(0.4,0,-0.8)))\n  | cut(cyl(0.25,0.6, segs=48, axis=\"x\", at=(-0.8,0,0.4)))",
-          "forma_obs": "OK [15.49ms] parts=1\n- bracket: V=690 F=1384 WT=ok NM=0 B=0 vol=1.283 bbox=[-1.00,-0.50,-1.00]..[1.00,0.50,1.00] size=[2.00,1.00,2.00]\n  tags: back(28) bottom(194) front(35) left(216) right(282) side(394) top(235)\ndiff: +bracket (vol=1.283)"
+          "sculta_obs": "OK [15.49ms] parts=1\n- bracket: V=690 F=1384 WT=ok NM=0 B=0 vol=1.283 bbox=[-1.00,-0.50,-1.00]..[1.00,0.50,1.00] size=[2.00,1.00,2.00]\n  tags: back(28) bottom(194) front(35) left(216) right(282) side(394) top(235)\ndiff: +bracket (vol=1.283)"
         }
       ]
     },
@@ -898,7 +898,7 @@
             "blender_import_ok": null
           },
           "code": "bowl = revolve([(0.0,0.0),(0.55,0.0),(0.55,0.15),(0.22,0.15),(0.22,0.60),(0.35,0.60),(1.0,1.30),(0.9,1.30),(0.30,0.70),(0.0,0.70)], segs=64)",
-          "forma_obs": "OK [0.57ms] parts=1\n- bowl: V=514 F=576 WT=ok NM=0 B=0 vol=0.554 bbox=[-1.00,-1.00,0.00]..[1.00,1.00,1.30] size=[2.00,2.00,1.30]\n  tags: cap(128) profile(448)\ndiff: +bowl (vol=0.554)"
+          "sculta_obs": "OK [0.57ms] parts=1\n- bowl: V=514 F=576 WT=ok NM=0 B=0 vol=0.554 bbox=[-1.00,-1.00,0.00]..[1.00,1.00,1.30] size=[2.00,2.00,1.30]\n  tags: cap(128) profile(448)\ndiff: +bowl (vol=0.554)"
         }
       ]
     },
@@ -1012,7 +1012,7 @@
             "blender_import_ok": null
           },
           "code": "main = cyl(0.6, 4.0, segs=48, axis=\"x\", at=(0,0,0))\n  | add(cyl(0.5, 2.0, segs=48, axis=\"z\", z0=0.0))\n  | cut(cyl(0.4, 4.2, segs=48, axis=\"x\", at=(0,0,0)))\n  | cut(cyl(0.32, 2.2, segs=48, axis=\"z\", z0=0.0))",
-          "forma_obs": "OK [357.40ms] parts=1\n- main: V=4658 F=9320 WT=ok NM=0 B=0 vol=3.124 bbox=[-2.00,-0.60,-0.60]..[2.00,0.60,2.00] size=[4.00,1.20,2.60]\n  tags: bottom(778) side(6982) top(1560)\ndiff: +main (vol=3.124)"
+          "sculta_obs": "OK [357.40ms] parts=1\n- main: V=4658 F=9320 WT=ok NM=0 B=0 vol=3.124 bbox=[-2.00,-0.60,-0.60]..[2.00,0.60,2.00] size=[4.00,1.20,2.60]\n  tags: bottom(778) side(6982) top(1560)\ndiff: +main (vol=3.124)"
         }
       ]
     },
@@ -1126,7 +1126,7 @@
             "blender_import_ok": null
           },
           "code": "block = box(3.0,2.0,1.2, at=(0,0,0))\n  | cut(box(3.2,1.0,0.6, at=(0,0,0.4)))\n  | cut(cyl(0.25,2.4, segs=32, axis=\"y\", at=(0,0,-0.2)))",
-          "forma_obs": "OK [7.78ms] parts=1\n- block: V=328 F=656 WT=ok NM=0 B=0 vol=5.310 bbox=[-1.50,-1.00,-0.60]..[1.50,1.00,0.60] size=[3.00,2.00,1.20]\n  tags: back(157) bottom(34) front(163) left(18) right(12) side(264) top(8)\ndiff: +block (vol=5.310)"
+          "sculta_obs": "OK [7.78ms] parts=1\n- block: V=328 F=656 WT=ok NM=0 B=0 vol=5.310 bbox=[-1.50,-1.00,-0.60]..[1.50,1.00,0.60] size=[3.00,2.00,1.20]\n  tags: back(157) bottom(34) front(163) left(18) right(12) side(264) top(8)\ndiff: +block (vol=5.310)"
         }
       ]
     },
@@ -1240,7 +1240,7 @@
             "blender_import_ok": null
           },
           "code": "shaft = cyl(0.9, 0.4, segs=64, z0=0.0)\n  | add(cyl(0.5, 1.2, segs=64, z0=0.4))\n  | add(cyl(0.75, 0.6, segs=64, z0=1.6))\n  | add(cyl(0.4, 1.0, segs=64, z0=2.2))\n  | add(cyl(0.25, 0.4, segs=64, z0=3.2))",
-          "forma_obs": "OK [187.65ms] parts=1\n- shaft: V=2664 F=5324 WT=ok NM=0 B=0 vol=3.596 bbox=[-0.90,-0.90,0.00]..[0.90,0.90,3.60] size=[1.80,1.80,3.60]\n  tags: bottom(802) side(977) top(3545)\ndiff: +shaft (vol=3.596)"
+          "sculta_obs": "OK [187.65ms] parts=1\n- shaft: V=2664 F=5324 WT=ok NM=0 B=0 vol=3.596 bbox=[-0.90,-0.90,0.00]..[0.90,0.90,3.60] size=[1.80,1.80,3.60]\n  tags: bottom(802) side(977) top(3545)\ndiff: +shaft (vol=3.596)"
         }
       ]
     },
@@ -1323,7 +1323,7 @@
           "failure_category": "dsl_syntax_or_ood_error",
           "verify": null,
           "code": "body = cyl(0.6, 1.4, segs=48, z0=0)\n  | cut(cyl(0.48, 1.3, segs=48, z0=0.14))\n  | bevel(top_rim, 0.02)\nhandle = arc_tube(center=(0.62,0,0.7), rx=0.35, rz=0.35, start=-90, end=90, r=0.08, segs=24)\nmug = body | add(handle)\ndel(body)\ndel(handle)",
-          "forma_obs": "ERR: line 3: unknown identifier 'top_rim'"
+          "sculta_obs": "ERR: line 3: unknown identifier 'top_rim'"
         },
         {
           "turn": 2,
@@ -1357,7 +1357,7 @@
           "failure_category": "dsl_syntax_or_ood_error",
           "verify": null,
           "code": "body = cyl(0.6, 1.4, segs=48, z0=0)\n  | cut(cyl(0.48, 1.3, segs=48, z0=0.14))\nhandle = arc_tube(center=(0.62,0,0.7), rx=0.35, rz=0.35, start=-90, end=90, r=0.08, segs=24)\nmug = body | add(handle)\ndel(body)\ndel(handle)",
-          "forma_obs": "ERR: line 5: del(): expected string"
+          "sculta_obs": "ERR: line 5: del(): expected string"
         },
         {
           "turn": 3,
@@ -1422,7 +1422,7 @@
             "blender_import_ok": null
           },
           "code": "body = cyl(0.6, 1.4, segs=48, z0=0)\n  | cut(cyl(0.48, 1.3, segs=48, z0=0.14))\nhandle = arc_tube(center=(0.62,0,0.7), rx=0.35, rz=0.35, start=-90, end=90, r=0.08, segs=24)\nmug = body | add(handle)\ndel(\"body\")\ndel(\"handle\")",
-          "forma_obs": "OK [17.04ms] parts=1\n- mug: V=931 F=1548 WT=ok NM=0 B=0 vol=0.690 bbox=[-0.60,-0.60,0.00]..[1.05,0.60,1.40] size=[1.65,1.20,1.40]\n  tags: bottom(92) cap_end(1) cap_start(1) side(472) top(694) tube(288)\ndiff: +mug (vol=0.690)"
+          "sculta_obs": "OK [17.04ms] parts=1\n- mug: V=931 F=1548 WT=ok NM=0 B=0 vol=0.690 bbox=[-0.60,-0.60,0.00]..[1.05,0.60,1.40] size=[1.65,1.20,1.40]\n  tags: bottom(92) cap_end(1) cap_start(1) side(472) top(694) tube(288)\ndiff: +mug (vol=0.690)"
         }
       ]
     },
@@ -1536,7 +1536,7 @@
             "blender_import_ok": null
           },
           "code": "table = box(2.4,1.4,0.12, z0=0.88)\n  | add(box(0.12,0.12,0.88, z0=0), at=[(1.04,0.54,0),(-1.04,0.54,0),(1.04,-0.54,0),(-1.04,-0.54,0)])",
-          "forma_obs": "OK [3.01ms] parts=1\n- table: V=67 F=130 WT=ok NM=0 B=0 vol=0.454 bbox=[-1.20,-0.70,0.00]..[1.20,0.70,1.00] size=[2.40,1.40,1.00]\n  tags: back(12) bottom(73) front(11) left(16) right(16) top(2)\ndiff: +table (vol=0.454)"
+          "sculta_obs": "OK [3.01ms] parts=1\n- table: V=67 F=130 WT=ok NM=0 B=0 vol=0.454 bbox=[-1.20,-0.70,0.00]..[1.20,0.70,1.00] size=[2.40,1.40,1.00]\n  tags: back(12) bottom(73) front(11) left(16) right(16) top(2)\ndiff: +table (vol=0.454)"
         }
       ]
     },
@@ -1650,7 +1650,7 @@
             "blender_import_ok": null
           },
           "code": "bridge = box(4.0, 1.2, 1.6, z0=0.0)\n  | bevel(\"top_rim\", 0.1, segs=2)\n  | cut(cyl(1.1, 1.4, segs=48, axis=\"y\", at=(0, 0, 0)))",
-          "forma_obs": "OK [2.06ms] parts=1\n- bridge: V=192 F=380 WT=ok NM=0 B=0 vol=5.376 bbox=[-2.00,-0.60,0.00]..[2.00,0.60,1.60] size=[4.00,1.20,1.60]\n  tags: bevel(38) bottom(34) side(306) top(2)\ndiff: +bridge (vol=5.376)"
+          "sculta_obs": "OK [2.06ms] parts=1\n- bridge: V=192 F=380 WT=ok NM=0 B=0 vol=5.376 bbox=[-2.00,-0.60,0.00]..[2.00,0.60,1.60] size=[4.00,1.20,1.60]\n  tags: bevel(38) bottom(34) side(306) top(2)\ndiff: +bridge (vol=5.376)"
         }
       ]
     },
@@ -1764,7 +1764,7 @@
             "blender_import_ok": null
           },
           "code": "enclosure = box(2.4, 1.6, 1.0, z0=0)\n  | bevel(\"vertical\", 0.15, segs=3)\n  | shell(0.15, open_top=true)",
-          "forma_obs": "OK [1.86ms] parts=1\n- enclosure: V=131 F=258 WT=ok NM=0 B=0 vol=1.511 bbox=[-1.20,-0.80,0.00]..[1.20,0.80,1.00] size=[2.40,1.60,1.00]\n  tags: bevel(258) bool:cavity(70) bottom(28) side(97) top(133)\ndiff: +enclosure (vol=1.511)"
+          "sculta_obs": "OK [1.86ms] parts=1\n- enclosure: V=131 F=258 WT=ok NM=0 B=0 vol=1.511 bbox=[-1.20,-0.80,0.00]..[1.20,0.80,1.00] size=[2.40,1.60,1.00]\n  tags: bevel(258) bool:cavity(70) bottom(28) side(97) top(133)\ndiff: +enclosure (vol=1.511)"
         }
       ]
     },
@@ -1878,7 +1878,7 @@
             "blender_import_ok": null
           },
           "code": "pawn = revolve([\n    (0.65, 0.00),\n    (0.65, 0.20),\n    (0.55, 0.20),\n    (0.28, 0.70),\n    (0.20, 1.40),\n    (0.36, 1.40),\n    (0.36, 1.55),\n    (0.20, 1.55),\n    (0.20, 1.70)\n], segs=48)\n  | add(sphere(0.38, at=(0, 0, 2.02)))",
-          "forma_obs": "OK [60.40ms] parts=1\n- pawn: V=2758 F=5512 WT=ok NM=0 B=0 vol=0.973 bbox=[-0.65,-0.65,0.00]..[0.65,0.65,2.40] size=[1.30,1.30,2.40]\n  tags: cap(48) profile(4138) surface(1326)\ndiff: +pawn (vol=0.973)"
+          "sculta_obs": "OK [60.40ms] parts=1\n- pawn: V=2758 F=5512 WT=ok NM=0 B=0 vol=0.973 bbox=[-0.65,-0.65,0.00]..[0.65,0.65,2.40] size=[1.30,1.30,2.40]\n  tags: cap(48) profile(4138) surface(1326)\ndiff: +pawn (vol=0.973)"
         }
       ]
     },
@@ -1992,7 +1992,7 @@
             "blender_import_ok": null
           },
           "code": "plate = box(4.0, 2.0, 0.4)\n  | cut(cyl(0.5, 1.0, segs=48))\n  | cut(cyl(0.25, 1.0, segs=32), at=[(1.4, 0.5, 0), (-1.4, 0.5, 0), (1.4, -0.5, 0), (-1.4, -0.5, 0)])",
-          "forma_obs": "OK [97.63ms] parts=1\n- plate: V=2609 F=5234 WT=ok NM=0 B=0 vol=2.575 bbox=[-2.00,-1.00,-0.20]..[2.00,1.00,0.20] size=[4.00,2.00,0.40]\n  tags: back(42) bottom(2107) front(42) left(32) right(2) side(904) top(2105)\ndiff: +plate (vol=2.575)"
+          "sculta_obs": "OK [97.63ms] parts=1\n- plate: V=2609 F=5234 WT=ok NM=0 B=0 vol=2.575 bbox=[-2.00,-1.00,-0.20]..[2.00,1.00,0.20] size=[4.00,2.00,0.40]\n  tags: back(42) bottom(2107) front(42) left(32) right(2) side(904) top(2105)\ndiff: +plate (vol=2.575)"
         }
       ]
     },
@@ -2106,7 +2106,7 @@
             "blender_import_ok": null
           },
           "code": "nut = cyl(1.0, 0.8, segs=6)\n    | bevel(\"outer_rim\", 0.1, segs=1)\n    | cut(cyl(0.5, 1.0, segs=32))",
-          "forma_obs": "OK [4.23ms] parts=1\n- nut: V=338 F=676 WT=ok NM=0 B=0 vol=1.396 bbox=[-1.00,-0.87,-0.40]..[1.00,0.87,0.40] size=[2.00,1.73,0.80]\n  tags: bevel(160) bottom(148) side(202) top(166)\ndiff: +nut (vol=1.396)"
+          "sculta_obs": "OK [4.23ms] parts=1\n- nut: V=338 F=676 WT=ok NM=0 B=0 vol=1.396 bbox=[-1.00,-0.87,-0.40]..[1.00,0.87,0.40] size=[2.00,1.73,0.80]\n  tags: bevel(160) bottom(148) side(202) top(166)\ndiff: +nut (vol=1.396)"
         }
       ]
     },
@@ -2220,7 +2220,7 @@
             "blender_import_ok": null
           },
           "code": "bracket = box(2.0, 1.0, 0.4, at=(0, 0, -0.8))\n  | add(box(0.4, 1.0, 2.0, at=(-0.8, 0, 0)))\n  | cut(cyl(0.25, 1.0, segs=32, axis=\"z\", at=(0.4, 0, -0.8)))\n  | cut(cyl(0.25, 1.0, segs=32, axis=\"x\", at=(-0.8, 0, 0.4)))",
-          "forma_obs": "OK [8.24ms] parts=1\n- bracket: V=462 F=928 WT=ok NM=0 B=0 vol=1.284 bbox=[-1.00,-0.50,-1.00]..[1.00,0.50,1.00] size=[2.00,1.00,2.00]\n  tags: back(21) bottom(130) front(27) left(148) right(178) side(266) top(158)\ndiff: +bracket (vol=1.284)"
+          "sculta_obs": "OK [8.24ms] parts=1\n- bracket: V=462 F=928 WT=ok NM=0 B=0 vol=1.284 bbox=[-1.00,-0.50,-1.00]..[1.00,0.50,1.00] size=[2.00,1.00,2.00]\n  tags: back(21) bottom(130) front(27) left(148) right(178) side(266) top(158)\ndiff: +bracket (vol=1.284)"
         }
       ]
     },
@@ -2336,7 +2336,7 @@
             "blender_import_ok": null
           },
           "code": "pedestal_bowl = revolve([\n  (0.0, 0.0),\n  (0.55, 0.0),\n  (0.55, 0.13),\n  (0.53, 0.15),\n  (0.26, 0.15),\n  (0.22, 0.18),\n  (0.22, 0.57),\n  (0.26, 0.60),\n  (0.35, 0.60),\n  (0.52, 0.75),\n  (0.73, 0.95),\n  (0.90, 1.15),\n  (0.99, 1.28),\n  (1.00, 1.30),\n  (0.95, 1.30),\n  (0.90, 1.30),\n  (0.89, 1.28),\n  (0.80, 1.15),\n  (0.63, 0.95),\n  (0.42, 0.78),\n  (0.28, 0.71),\n  (0.15, 0.70),\n  (0.0, 0.70)\n], segs=64)",
-          "forma_obs": "OK [1.18ms] parts=1\n- pedestal_bowl: V=1346 F=1408 WT=ok NM=0 B=0 vol=0.552 bbox=[-1.00,-1.00,0.00]..[1.00,1.00,1.30] size=[2.00,2.00,1.30]\n  tags: cap(128) profile(1280)\ndiff: +pedestal_bowl (vol=0.552)"
+          "sculta_obs": "OK [1.18ms] parts=1\n- pedestal_bowl: V=1346 F=1408 WT=ok NM=0 B=0 vol=0.552 bbox=[-1.00,-1.00,0.00]..[1.00,1.00,1.30] size=[2.00,2.00,1.30]\n  tags: cap(128) profile(1280)\ndiff: +pedestal_bowl (vol=0.552)"
         },
         {
           "turn": 2,
@@ -2370,7 +2370,7 @@
           "failure_category": "kernel_runtime_error",
           "verify": null,
           "code": "",
-          "forma_obs": "ERR: export failed: scene has no parts to export"
+          "sculta_obs": "ERR: export failed: scene has no parts to export"
         },
         {
           "turn": 3,
@@ -2435,7 +2435,7 @@
             "blender_import_ok": null
           },
           "code": "pedestal_bowl = revolve([\n  (0.0, 0.0),\n  (0.55, 0.0),\n  (0.55, 0.15),\n  (0.22, 0.15),\n  (0.22, 0.60),\n  (0.35, 0.60),\n  (1.00, 1.30),\n  (0.90, 1.30),\n  (0.30, 0.70),\n  (0.0, 0.70)\n], segs=64)",
-          "forma_obs": "OK [0.52ms] parts=1\n- pedestal_bowl: V=514 F=576 WT=ok NM=0 B=0 vol=0.554 bbox=[-1.00,-1.00,0.00]..[1.00,1.00,1.30] size=[2.00,2.00,1.30]\n  tags: cap(128) profile(448)\ndiff: +pedestal_bowl (vol=0.554)"
+          "sculta_obs": "OK [0.52ms] parts=1\n- pedestal_bowl: V=514 F=576 WT=ok NM=0 B=0 vol=0.554 bbox=[-1.00,-1.00,0.00]..[1.00,1.00,1.30] size=[2.00,2.00,1.30]\n  tags: cap(128) profile(448)\ndiff: +pedestal_bowl (vol=0.554)"
         }
       ]
     },
@@ -2549,7 +2549,7 @@
             "blender_import_ok": null
           },
           "code": "t_pipe = cyl(0.6, 4.0, segs=48, axis=\"x\", at=(0, 0, 0))\n  | add(cyl(0.5, 2.0, segs=48, axis=\"z\", z0=0))\n  | cut(cyl(0.4, 4.2, segs=48, axis=\"x\", at=(0, 0, 0)))\n  | cut(cyl(0.32, 2.2, segs=48, axis=\"z\", z0=0))",
-          "forma_obs": "OK [165.48ms] parts=1\n- t_pipe: V=4659 F=9322 WT=ok NM=0 B=0 vol=3.124 bbox=[-2.00,-0.60,-0.60]..[2.00,0.60,2.00] size=[4.00,1.20,2.60]\n  tags: bottom(778) side(6984) top(1560)\ndiff: +t_pipe (vol=3.124)"
+          "sculta_obs": "OK [165.48ms] parts=1\n- t_pipe: V=4659 F=9322 WT=ok NM=0 B=0 vol=3.124 bbox=[-2.00,-0.60,-0.60]..[2.00,0.60,2.00] size=[4.00,1.20,2.60]\n  tags: bottom(778) side(6984) top(1560)\ndiff: +t_pipe (vol=3.124)"
         }
       ]
     },
@@ -2663,7 +2663,7 @@
             "blender_import_ok": null
           },
           "code": "guide_block = box(3.0, 2.0, 1.2)\n  | cut(box(3.2, 1.0, 0.6, z0=0.1))\n  | cut(cyl(0.25, 2.2, segs=48, axis=\"y\", at=(0, 0, -0.2)))",
-          "forma_obs": "OK [10.39ms] parts=1\n- guide_block: V=473 F=946 WT=ok NM=0 B=0 vol=5.308 bbox=[-1.50,-1.00,-0.60]..[1.50,1.00,0.60] size=[3.00,2.00,1.20]\n  tags: back(229) bottom(46) front(238) left(21) right(12) side(392) top(8)\ndiff: +guide_block (vol=5.308)"
+          "sculta_obs": "OK [10.39ms] parts=1\n- guide_block: V=473 F=946 WT=ok NM=0 B=0 vol=5.308 bbox=[-1.50,-1.00,-0.60]..[1.50,1.00,0.60] size=[3.00,2.00,1.20]\n  tags: back(229) bottom(46) front(238) left(21) right(12) side(392) top(8)\ndiff: +guide_block (vol=5.308)"
         }
       ]
     },
@@ -2777,7 +2777,7 @@
             "blender_import_ok": null
           },
           "code": "shaft = revolve([\n  (0.9, 0.0),\n  (0.9, 0.4),\n  (0.5, 0.4),\n  (0.5, 1.6),\n  (0.75, 1.6),\n  (0.75, 2.2),\n  (0.4, 2.2),\n  (0.4, 3.2),\n  (0.25, 3.2),\n  (0.25, 3.6)\n], segs=48)",
-          "forma_obs": "OK [0.57ms] parts=1\n- shaft: V=482 F=528 WT=ok NM=0 B=0 vol=3.592 bbox=[-0.90,-0.90,0.00]..[0.90,0.90,3.60] size=[1.80,1.80,3.60]\n  tags: cap(96) profile(432)\ndiff: +shaft (vol=3.592)"
+          "sculta_obs": "OK [0.57ms] parts=1\n- shaft: V=482 F=528 WT=ok NM=0 B=0 vol=3.592 bbox=[-0.90,-0.90,0.00]..[0.90,0.90,3.60] size=[1.80,1.80,3.60]\n  tags: cap(96) profile(432)\ndiff: +shaft (vol=3.592)"
         }
       ]
     },
@@ -2891,7 +2891,7 @@
             "blender_import_ok": null
           },
           "code": "mug = cyl(0.6, 1.4, segs=48, z0=0)\n  | add(arc_tube(center=(0.56, 0, 0.70), rx=0.41, rz=0.32, start=-90, end=90, r=0.08, segs=24))\n  | cut(cyl(0.48, 1.3, segs=48, z0=0.14))\n  | bevel(\"top_rim\", 0.03, segs=3)\n  | bevel(\"bottom_rim\", 0.02, segs=2)",
-          "forma_obs": "OK [126.56ms] parts=1\n- mug: V=4139 F=5337 WT=ok NM=0 B=0 vol=0.690 bbox=[-0.60,-0.60,0.00]..[1.05,0.60,1.40] size=[1.65,1.20,1.40]\n  tags: bevel(1968) bevel_corner(525) bottom(93) side(1309) top(703) tube(739)\ndiff: +mug (vol=0.690)"
+          "sculta_obs": "OK [126.56ms] parts=1\n- mug: V=4139 F=5337 WT=ok NM=0 B=0 vol=0.690 bbox=[-0.60,-0.60,0.00]..[1.05,0.60,1.40] size=[1.65,1.20,1.40]\n  tags: bevel(1968) bevel_corner(525) bottom(93) side(1309) top(703) tube(739)\ndiff: +mug (vol=0.690)"
         }
       ]
     },
@@ -3005,7 +3005,7 @@
             "blender_import_ok": null
           },
           "code": "table = box(2.4, 1.4, 0.12, z0=0.88)\n  | add(box(0.12, 0.12, 0.90, z0=0), at=[(-1.04, -0.54, 0), (1.04, -0.54, 0), (-1.04, 0.54, 0), (1.04, 0.54, 0)])",
-          "forma_obs": "OK [2.04ms] parts=1\n- table: V=87 F=170 WT=ok NM=0 B=0 vol=0.454 bbox=[-1.20,-0.70,0.00]..[1.20,0.70,1.00] size=[2.40,1.40,1.00]\n  tags: back(15) bottom(97) front(16) left(20) right(20) top(2)\ndiff: +table (vol=0.454)"
+          "sculta_obs": "OK [2.04ms] parts=1\n- table: V=87 F=170 WT=ok NM=0 B=0 vol=0.454 bbox=[-1.20,-0.70,0.00]..[1.20,0.70,1.00] size=[2.40,1.40,1.00]\n  tags: back(15) bottom(97) front(16) left(20) right(20) top(2)\ndiff: +table (vol=0.454)"
         }
       ]
     },
@@ -3088,7 +3088,7 @@
           "failure_category": "dsl_syntax_or_ood_error",
           "verify": null,
           "code": "bridge = box(4.0, 1.2, 1.6, z0=0.0)\n  | bevel(top_rim, 0.1, segs=2)\n  | cut(cyl(1.1, 1.4, segs=128, axis=\"y\", at=(0,0,0)))",
-          "forma_obs": "ERR: line 2: unknown identifier 'top_rim'"
+          "sculta_obs": "ERR: line 2: unknown identifier 'top_rim'"
         },
         {
           "turn": 2,
@@ -3153,7 +3153,7 @@
             "blender_import_ok": null
           },
           "code": "bridge = box(4.0, 1.2, 1.6, z0=0.0)\n  | bevel(\"top_rim\", 0.1, segs=2)\n  | cut(cyl(1.1, 1.4, segs=128, axis=\"y\", at=(0,0,0)))",
-          "forma_obs": "OK [6.69ms] parts=1\n- bridge: V=479 F=954 WT=ok NM=0 B=0 vol=5.370 bbox=[-2.00,-0.60,0.00]..[2.00,0.60,1.60] size=[4.00,1.20,1.60]\n  tags: bevel(72) bottom(82) side(798) top(2)\ndiff: +bridge (vol=5.370)"
+          "sculta_obs": "OK [6.69ms] parts=1\n- bridge: V=479 F=954 WT=ok NM=0 B=0 vol=5.370 bbox=[-2.00,-0.60,0.00]..[2.00,0.60,1.60] size=[4.00,1.20,1.60]\n  tags: bevel(72) bottom(82) side(798) top(2)\ndiff: +bridge (vol=5.370)"
         }
       ]
     },
@@ -3236,7 +3236,7 @@
           "failure_category": "dsl_syntax_or_ood_error",
           "verify": null,
           "code": "enclosure = box(2.4,1.6,1.0, z0=0)\n  | bevel(vertical, 0.15, segs=3)\n  | shell(0.15, open_top=true)",
-          "forma_obs": "ERR: line 2: unknown identifier 'vertical'"
+          "sculta_obs": "ERR: line 2: unknown identifier 'vertical'"
         },
         {
           "turn": 2,
@@ -3301,7 +3301,7 @@
             "blender_import_ok": null
           },
           "code": "enclosure = box(2.4,1.6,1.0, z0=0)\n  | bevel(\"vertical\", 0.15, segs=3)\n  | shell(0.15, open_top=true)",
-          "forma_obs": "OK [1.63ms] parts=1\n- enclosure: V=131 F=258 WT=ok NM=0 B=0 vol=1.511 bbox=[-1.20,-0.80,0.00]..[1.20,0.80,1.00] size=[2.40,1.60,1.00]\n  tags: bevel(258) bool:cavity(70) bottom(28) side(97) top(133)\ndiff: +enclosure (vol=1.511)"
+          "sculta_obs": "OK [1.63ms] parts=1\n- enclosure: V=131 F=258 WT=ok NM=0 B=0 vol=1.511 bbox=[-1.20,-0.80,0.00]..[1.20,0.80,1.00] size=[2.40,1.60,1.00]\n  tags: bevel(258) bool:cavity(70) bottom(28) side(97) top(133)\ndiff: +enclosure (vol=1.511)"
         }
       ]
     },
@@ -3415,7 +3415,7 @@
             "blender_import_ok": null
           },
           "code": "pawn = revolve([(0.65,0.00),(0.65,0.20),(0.55,0.20),(0.28,0.70),(0.20,1.40),(0.36,1.40),(0.36,1.55),(0.20,1.55),(0.20,1.70)], segs=96)\n  | add(sphere(0.38, at=(0,0,2.02)))",
-          "forma_obs": "OK [110.63ms] parts=1\n- pawn: V=4807 F=9610 WT=ok NM=0 B=0 vol=0.975 bbox=[-0.65,-0.65,0.00]..[0.65,0.65,2.40] size=[1.30,1.30,2.40]\n  tags: cap(96) profile(7858) surface(1656)\ndiff: +pawn (vol=0.975)"
+          "sculta_obs": "OK [110.63ms] parts=1\n- pawn: V=4807 F=9610 WT=ok NM=0 B=0 vol=0.975 bbox=[-0.65,-0.65,0.00]..[0.65,0.65,2.40] size=[1.30,1.30,2.40]\n  tags: cap(96) profile(7858) surface(1656)\ndiff: +pawn (vol=0.975)"
         }
       ]
     },
@@ -3532,7 +3532,7 @@
             "blender_import_ok": null
           },
           "code": "flange = box(4.0, 2.0, 0.4)\n  | cut(cyl(0.5, 0.6, segs=96))\n  | cut(cyl(0.25, 0.6, segs=64), at=[(1.4, 0.5, 0), (-1.4, 0.5, 0), (1.4, -0.5, 0), (-1.4, -0.5, 0)])",
-          "forma_obs": "OK [8583.96ms] parts=1\n- flange: V=19323 F=38660 WT=BAD NM=2 B=10 vol=2.572 bbox=[-2.00,-1.00,-0.20]..[2.00,1.00,0.20] size=[4.00,2.00,0.40]\n  tags: back(2172) bottom(13896) front(3484) left(3246) right(36) side(1951) top(13875)\ndiff: +flange (vol=2.572)\nWARN: part 'flange' non-manifold (WT=false NM=2 B=10) | part 'flange' has 4 degenerate faces"
+          "sculta_obs": "OK [8583.96ms] parts=1\n- flange: V=19323 F=38660 WT=BAD NM=2 B=10 vol=2.572 bbox=[-2.00,-1.00,-0.20]..[2.00,1.00,0.20] size=[4.00,2.00,0.40]\n  tags: back(2172) bottom(13896) front(3484) left(3246) right(36) side(1951) top(13875)\ndiff: +flange (vol=2.572)\nWARN: part 'flange' non-manifold (WT=false NM=2 B=10) | part 'flange' has 4 degenerate faces"
         },
         {
           "turn": 2,
@@ -3566,7 +3566,7 @@
           "failure_category": "dsl_syntax_or_ood_error",
           "verify": null,
           "code": "del(flange)\nflange = box(4.0, 2.0, 0.4)\n  | cut(cyl(0.5, 1.0, segs=32) | rot(0, 0, 4))\n  | cut(cyl(0.25, 1.0, segs=24) | rot(0, 0, 7), at=(1.4, 0.5, 0))\n  | cut(cyl(0.25, 1.0, segs=24) | rot(0, 0, 3), at=(-1.4, 0.5, 0))\n  | cut(cyl(0.25, 1.0, segs=24) | rot(0, 0, 5), at=(1.4, -0.5, 0))\n  | cut(cyl(0.25, 1.0, segs=24) | rot(0, 0, 9), at=(-1.4, -0.5, 0))",
-          "forma_obs": "ERR: line 1: unknown identifier 'flange'"
+          "sculta_obs": "ERR: line 1: unknown identifier 'flange'"
         },
         {
           "turn": 3,
@@ -3631,7 +3631,7 @@
             "blender_import_ok": null
           },
           "code": "flange = box(4.0, 2.0, 0.4)\n  | cut(cyl(0.5, 1.0, segs=32) | rot(0, 0, 4))\n  | cut(cyl(0.25, 1.0, segs=24) | rot(0, 0, 7), at=(1.4, 0.5, 0))\n  | cut(cyl(0.25, 1.0, segs=24) | rot(0, 0, 3), at=(-1.4, 0.5, 0))\n  | cut(cyl(0.25, 1.0, segs=24) | rot(0, 0, 5), at=(1.4, -0.5, 0))\n  | cut(cyl(0.25, 1.0, segs=24) | rot(0, 0, 9), at=(-1.4, -0.5, 0))",
-          "forma_obs": "OK [75.20ms] parts=1\n- flange: V=1582 F=3180 WT=ok NM=0 B=0 vol=2.577 bbox=[-2.00,-1.00,-0.20]..[2.00,1.00,0.20] size=[4.00,2.00,0.40]\n  tags: back(24) bottom(1215) front(30) left(24) right(4) side(668) top(1215)\ndiff: +flange (vol=2.577)"
+          "sculta_obs": "OK [75.20ms] parts=1\n- flange: V=1582 F=3180 WT=ok NM=0 B=0 vol=2.577 bbox=[-2.00,-1.00,-0.20]..[2.00,1.00,0.20] size=[4.00,2.00,0.40]\n  tags: back(24) bottom(1215) front(30) left(24) right(4) side(668) top(1215)\ndiff: +flange (vol=2.577)"
         }
       ]
     },
@@ -3714,7 +3714,7 @@
           "failure_category": "dsl_syntax_or_ood_error",
           "verify": null,
           "code": "nut = cyl(1.0,0.8,segs=6)\n  | bevel(top_rim,0.1,segs=1)\n  | bevel(bottom_rim,0.1,segs=1)\n  | cut(cyl(0.5,1.0,segs=96))",
-          "forma_obs": "ERR: line 2: unknown identifier 'top_rim'"
+          "sculta_obs": "ERR: line 2: unknown identifier 'top_rim'"
         },
         {
           "turn": 2,
@@ -3782,7 +3782,7 @@
             "blender_import_ok": null
           },
           "code": "nut = cyl(1.0,0.8,segs=6)\n  | bevel(\"top_rim\",0.1,segs=1)\n  | bevel(\"bottom_rim\",0.1,segs=1)\n  | cut(cyl(0.5,1.0,segs=96))",
-          "forma_obs": "OK [14.13ms] parts=1\n- nut: V=864 F=1728 WT=ok NM=0 B=0 vol=0.973 bbox=[-0.88,-0.77,-0.40]..[0.88,0.77,0.40] size=[1.77,1.53,0.80]\n  tags: bevel(233) bottom(411) side(588) top(496)\ndiff: +nut (vol=0.973)"
+          "sculta_obs": "OK [14.13ms] parts=1\n- nut: V=864 F=1728 WT=ok NM=0 B=0 vol=0.973 bbox=[-0.88,-0.77,-0.40]..[0.88,0.77,0.40] size=[1.77,1.53,0.80]\n  tags: bevel(233) bottom(411) side(588) top(496)\ndiff: +nut (vol=0.973)"
         },
         {
           "turn": 3,
@@ -3847,7 +3847,7 @@
             "blender_import_ok": null
           },
           "code": "nut = revolve([(1.0-0.2/sqrt(3),-0.4),(1.0,-0.3),(1.0,0.3),(1.0-0.2/sqrt(3),0.4)],segs=6)\n  | cut(cyl(0.5,1.0,segs=96))",
-          "forma_obs": "OK [17.59ms] parts=1\n- nut: V=929 F=1858 WT=ok NM=0 B=0 vol=1.393 bbox=[-1.00,-0.87,-0.40]..[1.00,0.87,0.40] size=[2.00,1.73,0.80]\n  tags: cap(920) profile(554) side(384)\ndiff: +nut (vol=1.393)"
+          "sculta_obs": "OK [17.59ms] parts=1\n- nut: V=929 F=1858 WT=ok NM=0 B=0 vol=1.393 bbox=[-1.00,-0.87,-0.40]..[1.00,0.87,0.40] size=[2.00,1.73,0.80]\n  tags: cap(920) profile(554) side(384)\ndiff: +nut (vol=1.393)"
         }
       ]
     },
@@ -3961,7 +3961,7 @@
             "blender_import_ok": null
           },
           "code": "bracket = box(2.0, 1.0, 0.4, at=(0, 0, -0.8))\n  | add(box(0.4, 1.0, 2.0, at=(-0.8, 0, 0)))\n  | cut(cyl(0.25, 0.6, segs=64, axis=\"z\", at=(0.4, 0, -0.8)))\n  | cut(cyl(0.25, 0.6, segs=64, axis=\"x\", at=(-0.8, 0, 0.4)))",
-          "forma_obs": "OK [17.93ms] parts=1\n- bracket: V=923 F=1850 WT=ok NM=0 B=0 vol=1.283 bbox=[-1.00,-0.50,-1.00]..[1.00,0.50,1.00] size=[2.00,1.00,2.00]\n  tags: back(35) bottom(257) front(46) left(284) right(396) side(522) top(310)\ndiff: +bracket (vol=1.283)"
+          "sculta_obs": "OK [17.93ms] parts=1\n- bracket: V=923 F=1850 WT=ok NM=0 B=0 vol=1.283 bbox=[-1.00,-0.50,-1.00]..[1.00,0.50,1.00] size=[2.00,1.00,2.00]\n  tags: back(35) bottom(257) front(46) left(284) right(396) side(522) top(310)\ndiff: +bracket (vol=1.283)"
         }
       ]
     },
@@ -4075,7 +4075,7 @@
             "blender_import_ok": null
           },
           "code": "bowl = revolve([\n  (0.000, 0.000),\n  (0.542, 0.000),\n  (0.548, 0.002),\n  (0.550, 0.008),\n  (0.550, 0.142),\n  (0.548, 0.148),\n  (0.542, 0.150),\n  (0.228, 0.150),\n  (0.222, 0.152),\n  (0.220, 0.158),\n  (0.220, 0.592),\n  (0.222, 0.598),\n  (0.228, 0.600),\n  (0.350, 0.600),\n  (0.996, 1.292),\n  (1.000, 1.296),\n  (1.000, 1.298),\n  (0.998, 1.300),\n  (0.868, 1.300),\n  (0.865, 1.299),\n  (0.862, 1.296),\n  (0.310, 0.705),\n  (0.305, 0.701),\n  (0.298, 0.700),\n  (0.000, 0.700)\n], segs=192)",
-          "forma_obs": "OK [7.87ms] parts=1\n- bowl: V=4418 F=4608 WT=ok NM=0 B=0 vol=0.601 bbox=[-1.00,-1.00,0.00]..[1.00,1.00,1.30] size=[2.00,2.00,1.30]\n  tags: cap(384) profile(4224)\ndiff: +bowl (vol=0.601)"
+          "sculta_obs": "OK [7.87ms] parts=1\n- bowl: V=4418 F=4608 WT=ok NM=0 B=0 vol=0.601 bbox=[-1.00,-1.00,0.00]..[1.00,1.00,1.30] size=[2.00,2.00,1.30]\n  tags: cap(384) profile(4224)\ndiff: +bowl (vol=0.601)"
         }
       ]
     },
@@ -4158,7 +4158,7 @@
           "failure_category": "kernel_runtime_error",
           "verify": null,
           "code": "junction = cyl(0.6, 4.0, segs=96, axis=\"x\", at=(0,0,0))\n  | add(cyl(0.5, 2.0, segs=96, axis=\"z\", z0=0.0))\n  | cut(cyl(0.4, 4.02, segs=96, axis=\"x\", at=(0,0,0)))\n  | cut(cyl(0.32, 2.01, segs=96, axis=\"z\", z0=0.0))",
-          "forma_obs": "ERR: forma execution timed out after 15s"
+          "sculta_obs": "ERR: sculta execution timed out after 15s"
         },
         {
           "turn": 2,
@@ -4223,7 +4223,7 @@
             "blender_import_ok": null
           },
           "code": "junction = cyl(0.6, 4, segs=24, axis=\"x\")\n  | add(cyl(0.5, 2, segs=24, z0=0))\n  | cut(cyl(0.4, 4.02, segs=24, axis=\"x\"))\n  | cut(cyl(0.32, 2.01, segs=24, z0=0))",
-          "forma_obs": "OK [124.09ms] parts=1\n- junction: V=1555 F=3114 WT=ok NM=0 B=0 vol=3.098 bbox=[-2.00,-0.60,-0.60]..[2.00,0.60,2.00] size=[4.00,1.20,2.60]\n  tags: bottom(254) side(2332) top(528)\ndiff: +junction (vol=3.098)"
+          "sculta_obs": "OK [124.09ms] parts=1\n- junction: V=1555 F=3114 WT=ok NM=0 B=0 vol=3.098 bbox=[-2.00,-0.60,-0.60]..[2.00,0.60,2.00] size=[4.00,1.20,2.60]\n  tags: bottom(254) side(2332) top(528)\ndiff: +junction (vol=3.098)"
         }
       ]
     },
@@ -4337,7 +4337,7 @@
             "blender_import_ok": null
           },
           "code": "guide_block = box(3.0, 2.0, 1.2)\n  | cut(box(3.2, 1.0, 0.6, z0=0.1))\n  | cut(cyl(0.25, 2.2, segs=64, axis=\"y\", at=(0, 0, -0.2)))",
-          "forma_obs": "OK [6.98ms] parts=1\n- guide_block: V=489 F=978 WT=ok NM=0 B=0 vol=5.308 bbox=[-1.50,-1.00,-0.60]..[1.50,1.00,0.60] size=[3.00,2.00,1.20]\n  tags: back(300) bottom(58) front(313) left(23) right(12) side(264) top(8)\ndiff: +guide_block (vol=5.308)"
+          "sculta_obs": "OK [6.98ms] parts=1\n- guide_block: V=489 F=978 WT=ok NM=0 B=0 vol=5.308 bbox=[-1.50,-1.00,-0.60]..[1.50,1.00,0.60] size=[3.00,2.00,1.20]\n  tags: back(300) bottom(58) front(313) left(23) right(12) side(264) top(8)\ndiff: +guide_block (vol=5.308)"
         }
       ]
     },
@@ -4451,7 +4451,7 @@
             "blender_import_ok": null
           },
           "code": "shaft = revolve([(0.9,0.0),(0.9,0.4),(0.5,0.4),(0.5,1.6),(0.75,1.6),(0.75,2.2),(0.4,2.2),(0.4,3.2),(0.25,3.2),(0.25,3.6)], segs=96)",
-          "forma_obs": "OK [2.54ms] parts=1\n- shaft: V=962 F=1056 WT=ok NM=0 B=0 vol=3.599 bbox=[-0.90,-0.90,0.00]..[0.90,0.90,3.60] size=[1.80,1.80,3.60]\n  tags: cap(192) profile(864)\ndiff: +shaft (vol=3.599)"
+          "sculta_obs": "OK [2.54ms] parts=1\n- shaft: V=962 F=1056 WT=ok NM=0 B=0 vol=3.599 bbox=[-0.90,-0.90,0.00]..[0.90,0.90,3.60] size=[1.80,1.80,3.60]\n  tags: cap(192) profile(864)\ndiff: +shaft (vol=3.599)"
         }
       ]
     },
@@ -4565,7 +4565,7 @@
             "blender_import_ok": null
           },
           "code": "mug = cyl(r=0.6, h=1.4, segs=128, z0=0)\n    | add(arc_tube(center=(0.57,0,0.70), rx=0.40, rz=0.27, start=-90, end=90, r=0.08, segs=64))\n    | cut(cyl(r=0.48, h=1.28, segs=128, z0=0.14))",
-          "forma_obs": "OK [483.28ms] parts=1\n- mug: V=4001 F=8002 WT=ok NM=0 B=0 vol=0.690 bbox=[-0.60,-0.60,0.00]..[1.05,0.60,1.40] size=[1.65,1.20,1.40]\n  tags: bottom(253) side(2297) top(3653) tube(1799)\ndiff: +mug (vol=0.690)"
+          "sculta_obs": "OK [483.28ms] parts=1\n- mug: V=4001 F=8002 WT=ok NM=0 B=0 vol=0.690 bbox=[-0.60,-0.60,0.00]..[1.05,0.60,1.40] size=[1.65,1.20,1.40]\n  tags: bottom(253) side(2297) top(3653) tube(1799)\ndiff: +mug (vol=0.690)"
         }
       ]
     },
@@ -4679,7 +4679,7 @@
             "blender_import_ok": null
           },
           "code": "table = box(2.4, 1.4, 0.12, z0=0.88)\n  | add(box(0.12, 0.12, 0.88, z0=0), at=[(-1.04, -0.54, 0), (-1.04, 0.54, 0), (1.04, -0.54, 0), (1.04, 0.54, 0)])",
-          "forma_obs": "OK [1.62ms] parts=1\n- table: V=63 F=122 WT=ok NM=0 B=0 vol=0.454 bbox=[-1.20,-0.70,0.00]..[1.20,0.70,1.00] size=[2.40,1.40,1.00]\n  tags: back(11) bottom(65) front(12) left(16) right(16) top(2)\ndiff: +table (vol=0.454)"
+          "sculta_obs": "OK [1.62ms] parts=1\n- table: V=63 F=122 WT=ok NM=0 B=0 vol=0.454 bbox=[-1.20,-0.70,0.00]..[1.20,0.70,1.00] size=[2.40,1.40,1.00]\n  tags: back(11) bottom(65) front(12) left(16) right(16) top(2)\ndiff: +table (vol=0.454)"
         }
       ]
     },
@@ -4767,7 +4767,7 @@
           "failure_category": "dsl_syntax_or_ood_error",
           "verify": null,
           "code": "base = box(4.0, 1.2, 1.6, at=(0,0,0.8))\narch_cut = cyl(1.1, 1.2, segs=64, axis=\"y\", at=(0,0,0))\nbridge = cut(base, arch_cut)\nbridge = bevel(bridge, top_rim, 0.1, segs=2)",
-          "forma_obs": "ERR: line 3: cut(): unknown function 'cut'"
+          "sculta_obs": "ERR: line 3: cut(): unknown function 'cut'"
         },
         {
           "turn": 2,
@@ -4801,7 +4801,7 @@
           "failure_category": "dsl_syntax_or_ood_error",
           "verify": null,
           "code": "base = box(4.0, 1.2, 1.6, at=(0,0,0.8))\narch_cut = cyl(1.1, 1.2, segs=64, axis=\"y\", at=(0,0,0))\nbridge = base | cut(arch_cut)\nbridge = bridge | bevel(top_rim, 0.1, segs=2)",
-          "forma_obs": "ERR: line 4: unknown identifier 'top_rim'"
+          "sculta_obs": "ERR: line 4: unknown identifier 'top_rim'"
         },
         {
           "turn": 3,
@@ -4871,7 +4871,7 @@
             "blender_import_ok": null
           },
           "code": "base = box(4.0, 1.2, 1.6, at=(0,0,0.8))\narch_cut = cyl(1.1, 1.2, segs=64, axis=\"y\", at=(0,0,0))\nbridge = base | cut(arch_cut)\nbridge = bridge | bevel(\"top_rim\", 0.1, segs=2)",
-          "forma_obs": "OK [3.67ms] parts=3\n- arch_cut: V=128 F=66 WT=ok NM=0 B=0 vol=4.554 bbox=[-1.10,-0.60,-1.10]..[1.10,0.60,1.10] size=[2.20,1.20,2.20]\n  tags: bottom(1) side(64) top(1)\n- base: V=8 F=6 WT=ok NM=0 B=0 vol=7.680 bbox=[-2.00,-0.60,0.00]..[2.00,0.60,1.60] size=[4.00,1.20,1.60]\n  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)\n- bridge: V=344 F=520 WT=ok NM=0 B=0 vol=5.398 bbox=[-2.00,-0.60,0.00]..[2.00,0.60,1.60] size=[4.00,1.20,1.60]\n  tags: back(86) bevel(138) bevel_corner(32) bottom(42) front(102) left(18) right(2) side(70)\ndiff: +arch_cut (vol=4.554); +base (vol=7.680); +bridge (vol=5.398)"
+          "sculta_obs": "OK [3.67ms] parts=3\n- arch_cut: V=128 F=66 WT=ok NM=0 B=0 vol=4.554 bbox=[-1.10,-0.60,-1.10]..[1.10,0.60,1.10] size=[2.20,1.20,2.20]\n  tags: bottom(1) side(64) top(1)\n- base: V=8 F=6 WT=ok NM=0 B=0 vol=7.680 bbox=[-2.00,-0.60,0.00]..[2.00,0.60,1.60] size=[4.00,1.20,1.60]\n  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)\n- bridge: V=344 F=520 WT=ok NM=0 B=0 vol=5.398 bbox=[-2.00,-0.60,0.00]..[2.00,0.60,1.60] size=[4.00,1.20,1.60]\n  tags: back(86) bevel(138) bevel_corner(32) bottom(42) front(102) left(18) right(2) side(70)\ndiff: +arch_cut (vol=4.554); +base (vol=7.680); +bridge (vol=5.398)"
         }
       ]
     },
@@ -4954,7 +4954,7 @@
           "failure_category": "dsl_syntax_or_ood_error",
           "verify": null,
           "code": "outer = box(2.4,1.6,1.0, at=(0,0,0), z0=0.0) | bevel(vertical, 0.15, segs=3)\ncavity = box(2.1,1.3,1.0, at=(0,0,0), z0=0.15)\nenclosure = outer | cut(cavity)",
-          "forma_obs": "ERR: line 1: unknown identifier 'vertical'"
+          "sculta_obs": "ERR: line 1: unknown identifier 'vertical'"
         },
         {
           "turn": 2,
@@ -5023,7 +5023,7 @@
             "blender_import_ok": null
           },
           "code": "outer = box(2.4,1.6,1.0, at=(0,0,0), z0=0.0) | bevel(\"vertical\", 0.15, segs=3)\ncavity = box(2.1,1.3,1.0, at=(0,0,0), z0=0.15)\nenclosure = outer | cut(cavity)",
-          "forma_obs": "OK [0.65ms] parts=3\n- cavity: V=8 F=6 WT=ok NM=0 B=0 vol=2.730 bbox=[-1.05,-0.65,0.15]..[1.05,0.65,1.15] size=[2.10,1.30,1.00]\n  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)\n- enclosure: V=55 F=106 WT=ok NM=0 B=0 vol=1.497 bbox=[-1.20,-0.80,0.00]..[1.20,0.80,1.00] size=[2.40,1.60,1.00]\n  tags: back(3) bevel(84) bottom(16) front(5) left(7) right(5) side(32) top(38)\n- outer: V=32 F=18 WT=ok NM=0 B=0 vol=3.818 bbox=[-1.20,-0.80,0.00]..[1.20,0.80,1.00] size=[2.40,1.60,1.00]\n  tags: bevel(18) bottom(1) side(16) top(1)\ndiff: +cavity (vol=2.730); +enclosure (vol=1.497); +outer (vol=3.818)"
+          "sculta_obs": "OK [0.65ms] parts=3\n- cavity: V=8 F=6 WT=ok NM=0 B=0 vol=2.730 bbox=[-1.05,-0.65,0.15]..[1.05,0.65,1.15] size=[2.10,1.30,1.00]\n  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)\n- enclosure: V=55 F=106 WT=ok NM=0 B=0 vol=1.497 bbox=[-1.20,-0.80,0.00]..[1.20,0.80,1.00] size=[2.40,1.60,1.00]\n  tags: back(3) bevel(84) bottom(16) front(5) left(7) right(5) side(32) top(38)\n- outer: V=32 F=18 WT=ok NM=0 B=0 vol=3.818 bbox=[-1.20,-0.80,0.00]..[1.20,0.80,1.00] size=[2.40,1.60,1.00]\n  tags: bevel(18) bottom(1) side(16) top(1)\ndiff: +cavity (vol=2.730); +enclosure (vol=1.497); +outer (vol=3.818)"
         },
         {
           "turn": 3,
@@ -5088,7 +5088,7 @@
             "blender_import_ok": null
           },
           "code": "enclosure = box(2.4,1.6,1.0, at=(0,0,0), z0=0.0)\n | bevel(\"vertical\", 0.15, segs=3)\n | shell(0.15, open_top=true)",
-          "forma_obs": "OK [1.44ms] parts=1\n- enclosure: V=131 F=258 WT=ok NM=0 B=0 vol=1.511 bbox=[-1.20,-0.80,0.00]..[1.20,0.80,1.00] size=[2.40,1.60,1.00]\n  tags: bevel(258) bool:cavity(70) bottom(28) side(97) top(133)\ndiff: +enclosure (vol=1.511)"
+          "sculta_obs": "OK [1.44ms] parts=1\n- enclosure: V=131 F=258 WT=ok NM=0 B=0 vol=1.511 bbox=[-1.20,-0.80,0.00]..[1.20,0.80,1.00] size=[2.40,1.60,1.00]\n  tags: bevel(258) bool:cavity(70) bottom(28) side(97) top(133)\ndiff: +enclosure (vol=1.511)"
         }
       ]
     },
@@ -5205,7 +5205,7 @@
             "blender_import_ok": null
           },
           "code": "pawn = revolve([(0,0),(0.65,0),(0.65,0.20),(0.55,0.20),(0.28,0.70),(0.20,1.40),(0.36,1.40),(0.36,1.55),(0.20,1.55),(0.20,1.70),(0,1.70)], segs=64)\nhead = sphere(0.38, at=(0,0,2.02))\npawn = pawn | add(head)",
-          "forma_obs": "OK [65.64ms] parts=2\n- head: V=482 F=512 WT=ok NM=0 B=0 vol=0.226 bbox=[-0.38,-0.38,1.64]..[0.38,0.38,2.40] size=[0.76,0.76,0.76]\n  tags: surface(512)\n- pawn: V=3338 F=6672 WT=ok NM=0 B=0 vol=0.974 bbox=[-0.65,-0.65,0.00]..[0.65,0.65,2.40] size=[1.30,1.30,2.40]\n  tags: cap(64) profile(5206) surface(1402)\ndiff: +head (vol=0.226); +pawn (vol=0.974)"
+          "sculta_obs": "OK [65.64ms] parts=2\n- head: V=482 F=512 WT=ok NM=0 B=0 vol=0.226 bbox=[-0.38,-0.38,1.64]..[0.38,0.38,2.40] size=[0.76,0.76,0.76]\n  tags: surface(512)\n- pawn: V=3338 F=6672 WT=ok NM=0 B=0 vol=0.974 bbox=[-0.65,-0.65,0.00]..[0.65,0.65,2.40] size=[1.30,1.30,2.40]\n  tags: cap(64) profile(5206) surface(1402)\ndiff: +head (vol=0.226); +pawn (vol=0.974)"
         },
         {
           "turn": 2,
@@ -5239,7 +5239,7 @@
           "failure_category": "dsl_syntax_or_ood_error",
           "verify": null,
           "code": "pawn = revolve([(0,0),(0.65,0),(0.65,0.20),(0.55,0.20),(0.28,0.70),(0.20,1.40),(0.36,1.40),(0.36,1.55),(0.20,1.55),(0.20,1.70),(0,1.70)], segs=64)\nhead = sphere(0.38, at=(0,0,2.02))\npawn = pawn | add(head)\ndel(head)",
-          "forma_obs": "ERR: line 4: del(): expected string"
+          "sculta_obs": "ERR: line 4: del(): expected string"
         },
         {
           "turn": 3,
@@ -5304,7 +5304,7 @@
             "blender_import_ok": null
           },
           "code": "pawn = revolve([(0,0),(0.65,0),(0.65,0.20),(0.55,0.20),(0.28,0.70),(0.20,1.40),(0.36,1.40),(0.36,1.55),(0.20,1.55),(0.20,1.70),(0,1.70)], segs=64)\nhead = sphere(0.38, at=(0,0,2.02))\npawn = pawn | add(head)\ndel(\"head\")",
-          "forma_obs": "OK [75.73ms] parts=1\n- pawn: V=3338 F=6672 WT=ok NM=0 B=0 vol=0.974 bbox=[-0.65,-0.65,0.00]..[0.65,0.65,2.40] size=[1.30,1.30,2.40]\n  tags: cap(64) profile(5206) surface(1402)\ndiff: +pawn (vol=0.974)"
+          "sculta_obs": "OK [75.73ms] parts=1\n- pawn: V=3338 F=6672 WT=ok NM=0 B=0 vol=0.974 bbox=[-0.65,-0.65,0.00]..[0.65,0.65,2.40] size=[1.30,1.30,2.40]\n  tags: cap(64) profile(5206) surface(1402)\ndiff: +pawn (vol=0.974)"
         }
       ]
     },
@@ -5387,7 +5387,7 @@
           "failure_category": "dsl_syntax_or_ood_error",
           "verify": null,
           "code": "plate = box(4.0, 2.0, 0.4, at=(0,0,0))\nplate = cut(plate, cyl(0.5, 0.8, segs=64, axis=\"z\", at=(0,0,0)))\nplate = cut(plate, cyl(0.25, 0.8, segs=48, axis=\"z\", at=(1.4,0.5,0)))\nplate = cut(plate, cyl(0.25, 0.8, segs=48, axis=\"z\", at=(-1.4,0.5,0)))\nplate = cut(plate, cyl(0.25, 0.8, segs=48, axis=\"z\", at=(1.4,-0.5,0)))\nplate = cut(plate, cyl(0.25, 0.8, segs=48, axis=\"z\", at=(-1.4,-0.5,0)))",
-          "forma_obs": "ERR: line 2: cut(): unknown function 'cut'"
+          "sculta_obs": "ERR: line 2: cut(): unknown function 'cut'"
         },
         {
           "turn": 2,
@@ -5452,7 +5452,7 @@
             "blender_import_ok": null
           },
           "code": "plate = box(4.0, 2.0, 0.4, at=(0,0,0))\nplate = plate | cut(cyl(0.5, 0.8, segs=64, axis=\"z\", at=(0,0,0)))\nplate = plate | cut(cyl(0.25, 0.8, segs=48, axis=\"z\", at=(1.4,0.5,0)))\nplate = plate | cut(cyl(0.25, 0.8, segs=48, axis=\"z\", at=(-1.4,0.5,0)))\nplate = plate | cut(cyl(0.25, 0.8, segs=48, axis=\"z\", at=(1.4,-0.5,0)))\nplate = plate | cut(cyl(0.25, 0.8, segs=48, axis=\"z\", at=(-1.4,-0.5,0)))",
-          "forma_obs": "OK [422.68ms] parts=1\n- plate: V=4495 F=9006 WT=ok NM=0 B=0 vol=2.573 bbox=[-2.00,-1.00,-0.20]..[2.00,1.00,0.20] size=[4.00,2.00,0.40]\n  tags: back(68) bottom(3765) front(56) left(42) right(2) side(1304) top(3769)\ndiff: +plate (vol=2.573)"
+          "sculta_obs": "OK [422.68ms] parts=1\n- plate: V=4495 F=9006 WT=ok NM=0 B=0 vol=2.573 bbox=[-2.00,-1.00,-0.20]..[2.00,1.00,0.20] size=[4.00,2.00,0.40]\n  tags: back(68) bottom(3765) front(56) left(42) right(2) side(1304) top(3769)\ndiff: +plate (vol=2.573)"
         }
       ]
     },
@@ -5504,7 +5504,7 @@
           "failure_category": "dsl_syntax_or_ood_error",
           "verify": null,
           "code": "nut = cyl(1.0, 0.8, segs=6, axis=\"z\", at=(0,0,0))\nnut = bevel(nut, top_rim, 0.1, segs=1)\nnut = bevel(nut, bottom_rim, 0.1, segs=1)\nnut = cut(cyl(0.5, 1.2, segs=64, axis=\"z\", at=(0,0,0)), at=(0,0,0))",
-          "forma_obs": "ERR: line 2: unknown identifier 'top_rim'"
+          "sculta_obs": "ERR: line 2: unknown identifier 'top_rim'"
         },
         {
           "turn": 2,
@@ -5538,7 +5538,7 @@
           "failure_category": "dsl_syntax_or_ood_error",
           "verify": null,
           "code": "nut = cyl(1.0, 0.8, segs=6, axis=\"z\", at=(0,0,0))\nnut = bevel(nut, \"top_rim\", 0.1, segs=1)\nnut = bevel(nut, \"bottom_rim\", 0.1, segs=1)\nnut = cut(cyl(0.5, 1.2, segs=64, axis=\"z\", at=(0,0,0)), at=(0,0,0))",
-          "forma_obs": "ERR: line 2: bevel(): unknown function 'bevel'"
+          "sculta_obs": "ERR: line 2: bevel(): unknown function 'bevel'"
         },
         {
           "turn": 3,
@@ -5572,7 +5572,7 @@
           "failure_category": "dsl_syntax_or_ood_error",
           "verify": null,
           "code": "nut = cyl(1.0, 0.8, segs=6, axis=\"z\", at=(0,0,0))\nnut = bevel(edges=\"top_rim\", w=0.1, segs=1)\nnut = bevel(edges=\"bottom_rim\", w=0.1, segs=1)\nnut = cut(cyl(0.5, 1.2, segs=64, axis=\"z\", at=(0,0,0)), at=(0,0,0))",
-          "forma_obs": "ERR: line 2: bevel(): unknown function 'bevel'"
+          "sculta_obs": "ERR: line 2: bevel(): unknown function 'bevel'"
         }
       ]
     },
@@ -5690,7 +5690,7 @@
             "blender_import_ok": null
           },
           "code": "bottom = box(2.0, 1.0, 0.4, at=(0.0, 0.0, -0.8))\nwall = box(0.4, 1.0, 2.0, at=(-0.8, 0.0, 0.0))\nbracket = bottom | add(wall)\nhole_z = cyl(0.25, 0.8, axis=\"z\", at=(0.4, 0.0, -0.8))\nhole_x = cyl(0.25, 0.8, axis=\"x\", at=(-0.8, 0.0, 0.4))\nbracket | cut(hole_z) | cut(hole_x)",
-          "forma_obs": "OK [8.62ms] parts=5\n- bottom: V=8 F=6 WT=ok NM=0 B=0 vol=0.800 bbox=[-1.00,-0.50,-1.00]..[1.00,0.50,-0.60] size=[2.00,1.00,0.40]\n  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)\n- bracket: V=18 F=32 WT=ok NM=0 B=0 vol=1.440 bbox=[-1.00,-0.50,-1.00]..[1.00,0.50,1.00] size=[2.00,1.00,2.00]\n  tags: back(7) bottom(2) front(7) left(6) right(5) top(5)\n- hole_x: V=64 F=34 WT=ok NM=0 B=0 vol=0.156 bbox=[-1.20,-0.25,0.15]..[-0.40,0.25,0.65] size=[0.80,0.50,0.50]\n  tags: bottom(1) side(32) top(1)\n- hole_z: V=64 F=34 WT=ok NM=0 B=0 vol=0.156 bbox=[0.15,-0.25,-1.20]..[0.65,0.25,-0.40] size=[0.50,0.50,0.80]\n  tags: bottom(1) side(32) top(1)\n- wall: V=8 F=6 WT=ok NM=0 B=0 vol=0.800 bbox=[-1.00,-0.50,-1.00]..[-0.60,0.50,1.00] size=[0.40,1.00,2.00]\n  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)\ndiff: +bottom (vol=0.800); +bracket (vol=1.440); +hole_x (vol=0.156); +hole_z (vol=0.156); +wall (vol=0.800)"
+          "sculta_obs": "OK [8.62ms] parts=5\n- bottom: V=8 F=6 WT=ok NM=0 B=0 vol=0.800 bbox=[-1.00,-0.50,-1.00]..[1.00,0.50,-0.60] size=[2.00,1.00,0.40]\n  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)\n- bracket: V=18 F=32 WT=ok NM=0 B=0 vol=1.440 bbox=[-1.00,-0.50,-1.00]..[1.00,0.50,1.00] size=[2.00,1.00,2.00]\n  tags: back(7) bottom(2) front(7) left(6) right(5) top(5)\n- hole_x: V=64 F=34 WT=ok NM=0 B=0 vol=0.156 bbox=[-1.20,-0.25,0.15]..[-0.40,0.25,0.65] size=[0.80,0.50,0.50]\n  tags: bottom(1) side(32) top(1)\n- hole_z: V=64 F=34 WT=ok NM=0 B=0 vol=0.156 bbox=[0.15,-0.25,-1.20]..[0.65,0.25,-0.40] size=[0.50,0.50,0.80]\n  tags: bottom(1) side(32) top(1)\n- wall: V=8 F=6 WT=ok NM=0 B=0 vol=0.800 bbox=[-1.00,-0.50,-1.00]..[-0.60,0.50,1.00] size=[0.40,1.00,2.00]\n  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)\ndiff: +bottom (vol=0.800); +bracket (vol=1.440); +hole_x (vol=0.156); +hole_z (vol=0.156); +wall (vol=0.800)"
         },
         {
           "turn": 2,
@@ -5724,7 +5724,7 @@
           "failure_category": "dsl_syntax_or_ood_error",
           "verify": null,
           "code": "bottom = box(2.0, 1.0, 0.4, at=(0.0, 0.0, -0.8))\nwall = box(0.4, 1.0, 2.0, at=(-0.8, 0.0, 0.0))\nbracket = bottom | add(wall)\nhole_z = cyl(0.25, 1.2, axis=\"z\", at=(0.4, 0.0, -1.0))\nhole_x = cyl(0.25, 1.2, axis=\"x\", at=(-1.0, 0.0, 0.4))\nresult = bracket | cut(hole_z) | cut(hole_x)\ndel(bottom)\ndel(wall)\ndel(bracket)\ndel(hole_z)\ndel(hole_x)\nresult",
-          "forma_obs": "ERR: line 7: del(): expected string"
+          "sculta_obs": "ERR: line 7: del(): expected string"
         },
         {
           "turn": 3,
@@ -5789,7 +5789,7 @@
             "blender_import_ok": null
           },
           "code": "bottom = box(2.0, 1.0, 0.4, at=(0.0, 0.0, -0.8))\nwall = box(0.4, 1.0, 2.0, at=(-0.8, 0.0, 0.0))\nbracket = bottom | add(wall)\nhole_z = cyl(0.25, 1.2, axis=\"z\", at=(0.4, 0.0, -1.0))\nhole_x = cyl(0.25, 1.2, axis=\"x\", at=(-1.0, 0.0, 0.4))\nresult = bracket | cut(hole_z) | cut(hole_x)\ndel(\"bottom\")\ndel(\"wall\")\ndel(\"bracket\")\ndel(\"hole_z\")\ndel(\"hole_x\")\nresult",
-          "forma_obs": "OK [9.46ms] parts=1\n- result: V=462 F=928 WT=ok NM=0 B=0 vol=1.284 bbox=[-1.00,-0.50,-1.00]..[1.00,0.50,1.00] size=[2.00,1.00,2.00]\n  tags: back(21) bottom(130) front(27) left(148) right(178) side(266) top(158)\ndiff: +result (vol=1.284)"
+          "sculta_obs": "OK [9.46ms] parts=1\n- result: V=462 F=928 WT=ok NM=0 B=0 vol=1.284 bbox=[-1.00,-0.50,-1.00]..[1.00,0.50,1.00] size=[2.00,1.00,2.00]\n  tags: back(21) bottom(130) front(27) left(148) right(178) side(266) top(158)\ndiff: +result (vol=1.284)"
         }
       ]
     },
@@ -5875,7 +5875,7 @@
           "failure_category": "dsl_syntax_or_ood_error",
           "verify": null,
           "code": "foot = cyl(0.55, 0.15, segs=64, z0=0.0)\nstem = cyl(0.22, 0.45, segs=64, z0=0.15)\nbowl_outer = revolve([(0.0,0.60),(0.35,0.60),(0.42,0.70),(0.58,0.85),(0.76,1.02),(0.90,1.16),(1.00,1.30)], segs=64)\nbowl_inner_cut = revolve([(0.0,0.70),(0.25,0.70),(0.34,0.78),(0.50,0.92),(0.68,1.09),(0.82,1.23),(0.90,1.35),(0.0,1.35)], segs=64)\nbowl = bowl_outer | cut(bowl_inner_cut)\npedestal = foot | stem | bowl | subsurf(levels=1)",
-          "forma_obs": "ERR: line 6: expected LParen, got Pipe"
+          "sculta_obs": "ERR: line 6: expected LParen, got Pipe"
         },
         {
           "turn": 2,
@@ -5909,7 +5909,7 @@
           "failure_category": "dsl_syntax_or_ood_error",
           "verify": null,
           "code": "foot = cyl(0.55, 0.15, segs=64, z0=0.0)\nstem = cyl(0.22, 0.45, segs=64, z0=0.15)\nbowl_outer = revolve([(0.0,0.60),(0.35,0.60),(0.42,0.70),(0.58,0.85),(0.76,1.02),(0.90,1.16),(1.00,1.30)], segs=64)\nbowl_inner_cut = revolve([(0.0,0.70),(0.25,0.70),(0.34,0.78),(0.50,0.92),(0.68,1.09),(0.82,1.23),(0.90,1.35),(0.0,1.35)], segs=64)\nbowl = cut(bowl_outer, bowl_inner_cut)\npedestal = add(foot, stem) | add(bowl) | subsurf(levels=1)",
-          "forma_obs": "ERR: line 5: cut(): unknown function 'cut'"
+          "sculta_obs": "ERR: line 5: cut(): unknown function 'cut'"
         },
         {
           "turn": 3,
@@ -5977,7 +5977,7 @@
             "blender_import_ok": null
           },
           "code": "foot = cyl(0.55, 0.15, segs=64, z0=0.0)\nstem = cyl(0.22, 0.45, segs=64, z0=0.15)\nbowl_outer = revolve([(0.0,0.60),(0.35,0.60),(0.42,0.70),(0.58,0.85),(0.76,1.02),(0.90,1.16),(1.00,1.30)], segs=64)\nbowl_inner_cut = revolve([(0.0,0.70),(0.25,0.70),(0.34,0.78),(0.50,0.92),(0.68,1.09),(0.82,1.23),(0.90,1.35),(0.0,1.35)], segs=64)\nbowl = bowl_outer | cut(bowl_inner_cut)\npedestal = foot | add(stem) | add(bowl) | subsurf(levels=1)",
-          "forma_obs": "OK [314.31ms] parts=6\n- bowl: V=2834 F=5664 WT=ok NM=0 B=0 vol=0.415 bbox=[-1.00,-1.00,0.60]..[1.00,1.00,1.30] size=[2.00,2.00,0.70]\n  tags: cap(1979) profile(3685)\n- bowl_inner_cut: V=386 F=448 WT=ok NM=0 B=0 vol=0.814 bbox=[-0.90,-0.90,0.70]..[0.90,0.90,1.35] size=[1.80,1.80,0.65]\n  tags: cap(128) profile(320)\n- bowl_outer: V=386 F=448 WT=ok NM=0 B=0 vol=1.106 bbox=[-1.00,-1.00,0.60]..[1.00,1.00,1.30] size=[2.00,2.00,0.70]\n  tags: cap(128) profile(320)\n- foot: V=128 F=66 WT=ok NM=0 B=0 vol=0.142 bbox=[-0.55,-0.55,0.00]..[0.55,0.55,0.15] size=[1.10,1.10,0.15]\n  tags: bottom(1) side(64) top(1)\n- pedestal: V=25556 F=25554 WT=ok NM=0 B=0 vol=0.614 bbox=[-0.99,-0.99,0.00]..[0.98,1.00,1.30] size=[1.98,1.98,1.30]\n  tags: bottom(186) cap(8118) profile(11142) side(2559) top(3549)\n- stem: V=128 F=66 WT=ok NM=0 B=0 vol=0.068 bbox=[-0.22,-0.22,0.15]..[0.22,0.22,0.60] size=[0.44,0.44,0.45]\n  tags: bottom(1) side(64) top(1)\ndiff: +bowl (vol=0.415); +bowl_inner_cut (vol=0.814); +bowl_outer (vol=1.106); +foot (vol=0.142); +pedestal (vol=0.614); +stem (vol=0.068)\nWARN: part 'bowl' has 1 degenerate faces"
+          "sculta_obs": "OK [314.31ms] parts=6\n- bowl: V=2834 F=5664 WT=ok NM=0 B=0 vol=0.415 bbox=[-1.00,-1.00,0.60]..[1.00,1.00,1.30] size=[2.00,2.00,0.70]\n  tags: cap(1979) profile(3685)\n- bowl_inner_cut: V=386 F=448 WT=ok NM=0 B=0 vol=0.814 bbox=[-0.90,-0.90,0.70]..[0.90,0.90,1.35] size=[1.80,1.80,0.65]\n  tags: cap(128) profile(320)\n- bowl_outer: V=386 F=448 WT=ok NM=0 B=0 vol=1.106 bbox=[-1.00,-1.00,0.60]..[1.00,1.00,1.30] size=[2.00,2.00,0.70]\n  tags: cap(128) profile(320)\n- foot: V=128 F=66 WT=ok NM=0 B=0 vol=0.142 bbox=[-0.55,-0.55,0.00]..[0.55,0.55,0.15] size=[1.10,1.10,0.15]\n  tags: bottom(1) side(64) top(1)\n- pedestal: V=25556 F=25554 WT=ok NM=0 B=0 vol=0.614 bbox=[-0.99,-0.99,0.00]..[0.98,1.00,1.30] size=[1.98,1.98,1.30]\n  tags: bottom(186) cap(8118) profile(11142) side(2559) top(3549)\n- stem: V=128 F=66 WT=ok NM=0 B=0 vol=0.068 bbox=[-0.22,-0.22,0.15]..[0.22,0.22,0.60] size=[0.44,0.44,0.45]\n  tags: bottom(1) side(64) top(1)\ndiff: +bowl (vol=0.415); +bowl_inner_cut (vol=0.814); +bowl_outer (vol=1.106); +foot (vol=0.142); +pedestal (vol=0.614); +stem (vol=0.068)\nWARN: part 'bowl' has 1 degenerate faces"
         }
       ]
     },
@@ -6029,7 +6029,7 @@
           "failure_category": "dsl_syntax_or_ood_error",
           "verify": null,
           "code": "main_outer = cyl(0.6, 4.0, segs=64, axis=\"x\", at=(0,0,0))\nmain_inner = cyl(0.4, 4.4, segs=64, axis=\"x\", at=(0,0,0))\nbranch_outer = cyl(0.5, 2.0, segs=64, axis=\"z\", at=(0,0,1.0))\nbranch_inner = cyl(0.32, 2.4, segs=64, axis=\"z\", at=(0,0,1.0))\nouter = add(main_outer, branch_outer)\nbore = add(main_inner, branch_inner)\npipe = cut(outer, bore)\ncheckpoint(\"t_junction_pipe\")",
-          "forma_obs": "ERR: line 5: add(): unknown function 'add'"
+          "sculta_obs": "ERR: line 5: add(): unknown function 'add'"
         },
         {
           "turn": 2,
@@ -6098,7 +6098,7 @@
             "blender_import_ok": null
           },
           "code": "main_outer = cyl(0.6, 4.0, segs=64, axis=\"x\", at=(0,0,0))\nmain_inner = cyl(0.4, 4.4, segs=64, axis=\"x\", at=(0,0,0))\nbranch_outer = cyl(0.5, 2.0, segs=64, axis=\"z\", at=(0,0,1.0))\nbranch_inner = cyl(0.32, 2.4, segs=64, axis=\"z\", at=(0,0,1.0))\nouter = main_outer | add(branch_outer)\nbore = main_inner | add(branch_inner)\npipe = outer | cut(bore)\ncheckpoint(\"t_junction_pipe\")",
-          "forma_obs": "OK [988.06ms] parts=7\n- bore: V=2956 F=5908 WT=ok NM=0 B=0 vol=2.798 bbox=[-2.20,-0.40,-0.40]..[2.20,0.40,2.20] size=[4.40,0.80,2.60]\n  tags: bottom(65) side(5713) top(130)\n- branch_inner: V=128 F=66 WT=ok NM=0 B=0 vol=0.771 bbox=[-0.32,-0.32,-0.20]..[0.32,0.32,2.20] size=[0.64,0.64,2.40]\n  tags: bottom(1) side(64) top(1)\n- branch_outer: V=128 F=66 WT=ok NM=0 B=0 vol=1.568 bbox=[-0.50,-0.50,0.00]..[0.50,0.50,2.00] size=[1.00,1.00,2.00]\n  tags: bottom(1) side(64) top(1)\n- main_inner: V=128 F=66 WT=ok NM=0 B=0 vol=2.208 bbox=[-2.20,-0.40,-0.40]..[2.20,0.40,0.40] size=[4.40,0.80,0.80]\n  tags: bottom(1) side(64) top(1)\n- main_outer: V=128 F=66 WT=ok NM=0 B=0 vol=4.517 bbox=[-2.00,-0.60,-0.60]..[2.00,0.60,0.60] size=[4.00,1.20,1.20]\n  tags: bottom(1) side(64) top(1)\n- outer: V=2846 F=5688 WT=ok NM=0 B=0 vol=5.660 bbox=[-2.00,-0.60,-0.60]..[2.00,0.60,2.00] size=[4.00,1.20,2.60]\n  tags: bottom(67) side(5489) top(132)\n- pipe: V=8920 F=17844 WT=ok NM=0 B=0 vol=3.128 bbox=[-2.00,-0.60,-0.60]..[2.00,0.60,2.00] size=[4.00,1.20,2.60]\n  tags: bottom(1036) side(14753) top(2055)\ndiff: +bore (vol=2.798); +branch_inner (vol=0.771); +branch_outer (vol=1.568); +main_inner (vol=2.208); +main_outer (vol=4.517); +outer (vol=5.660); +pipe (vol=3.128)"
+          "sculta_obs": "OK [988.06ms] parts=7\n- bore: V=2956 F=5908 WT=ok NM=0 B=0 vol=2.798 bbox=[-2.20,-0.40,-0.40]..[2.20,0.40,2.20] size=[4.40,0.80,2.60]\n  tags: bottom(65) side(5713) top(130)\n- branch_inner: V=128 F=66 WT=ok NM=0 B=0 vol=0.771 bbox=[-0.32,-0.32,-0.20]..[0.32,0.32,2.20] size=[0.64,0.64,2.40]\n  tags: bottom(1) side(64) top(1)\n- branch_outer: V=128 F=66 WT=ok NM=0 B=0 vol=1.568 bbox=[-0.50,-0.50,0.00]..[0.50,0.50,2.00] size=[1.00,1.00,2.00]\n  tags: bottom(1) side(64) top(1)\n- main_inner: V=128 F=66 WT=ok NM=0 B=0 vol=2.208 bbox=[-2.20,-0.40,-0.40]..[2.20,0.40,0.40] size=[4.40,0.80,0.80]\n  tags: bottom(1) side(64) top(1)\n- main_outer: V=128 F=66 WT=ok NM=0 B=0 vol=4.517 bbox=[-2.00,-0.60,-0.60]..[2.00,0.60,0.60] size=[4.00,1.20,1.20]\n  tags: bottom(1) side(64) top(1)\n- outer: V=2846 F=5688 WT=ok NM=0 B=0 vol=5.660 bbox=[-2.00,-0.60,-0.60]..[2.00,0.60,2.00] size=[4.00,1.20,2.60]\n  tags: bottom(67) side(5489) top(132)\n- pipe: V=8920 F=17844 WT=ok NM=0 B=0 vol=3.128 bbox=[-2.00,-0.60,-0.60]..[2.00,0.60,2.00] size=[4.00,1.20,2.60]\n  tags: bottom(1036) side(14753) top(2055)\ndiff: +bore (vol=2.798); +branch_inner (vol=0.771); +branch_outer (vol=1.568); +main_inner (vol=2.208); +main_outer (vol=4.517); +outer (vol=5.660); +pipe (vol=3.128)"
         },
         {
           "turn": 3,
@@ -6132,7 +6132,7 @@
           "failure_category": "dsl_syntax_or_ood_error",
           "verify": null,
           "code": "main_outer = cyl(0.6, 4.0, segs=64, axis=\"x\", at=(0,0,0))\nmain_inner = cyl(0.4, 4.0, segs=64, axis=\"x\", at=(0,0,0))\nbranch_outer = cyl(0.5, 2.0, segs=64, axis=\"z\", at=(0,0,1.0))\nbranch_inner = cyl(0.32, 2.0, segs=64, axis=\"z\", at=(0,0,1.0))\nouter = main_outer | add(branch_outer)\nbore = main_inner | add(branch_inner)\npipe = outer | cut(bore)\ndel(main_outer)\ndel(main_inner)\ndel(branch_outer)\ndel(branch_inner)\ndel(outer)\ndel(bore)\ncheckpoint(\"t_junction_pipe\")",
-          "forma_obs": "ERR: line 8: del(): expected string"
+          "sculta_obs": "ERR: line 8: del(): expected string"
         }
       ]
     },
@@ -6218,7 +6218,7 @@
             "blender_import_ok": null
           },
           "code": "base = box(3.0, 2.0, 1.2, at=(0,0,0))\nslot = box(3.2, 1.0, 0.5, at=(0,0,0.35))\nhole = cyl(0.25, 2.2, segs=48, axis=\"y\", at=(0,0,-0.2))\nresult = base | cut(slot) | cut(hole)",
-          "forma_obs": "OK [13.90ms] parts=4\n- base: V=8 F=6 WT=ok NM=0 B=0 vol=7.200 bbox=[-1.50,-1.00,-0.60]..[1.50,1.00,0.60] size=[3.00,2.00,1.20]\n  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)\n- hole: V=96 F=50 WT=ok NM=0 B=0 vol=0.431 bbox=[-0.25,-1.10,-0.45]..[0.25,1.10,0.05] size=[0.50,2.20,0.50]\n  tags: bottom(1) side(48) top(1)\n- result: V=377 F=754 WT=ok NM=0 B=0 vol=5.308 bbox=[-1.50,-1.00,-0.60]..[1.50,1.00,0.60] size=[3.00,2.00,1.20]\n  tags: back(229) bottom(46) front(238) left(22) right(13) side(200) top(6)\n- slot: V=8 F=6 WT=ok NM=0 B=0 vol=1.600 bbox=[-1.60,-0.50,0.10]..[1.60,0.50,0.60] size=[3.20,1.00,0.50]\n  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)\ndiff: +base (vol=7.200); +hole (vol=0.431); +result (vol=5.308); +slot (vol=1.600)"
+          "sculta_obs": "OK [13.90ms] parts=4\n- base: V=8 F=6 WT=ok NM=0 B=0 vol=7.200 bbox=[-1.50,-1.00,-0.60]..[1.50,1.00,0.60] size=[3.00,2.00,1.20]\n  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)\n- hole: V=96 F=50 WT=ok NM=0 B=0 vol=0.431 bbox=[-0.25,-1.10,-0.45]..[0.25,1.10,0.05] size=[0.50,2.20,0.50]\n  tags: bottom(1) side(48) top(1)\n- result: V=377 F=754 WT=ok NM=0 B=0 vol=5.308 bbox=[-1.50,-1.00,-0.60]..[1.50,1.00,0.60] size=[3.00,2.00,1.20]\n  tags: back(229) bottom(46) front(238) left(22) right(13) side(200) top(6)\n- slot: V=8 F=6 WT=ok NM=0 B=0 vol=1.600 bbox=[-1.60,-0.50,0.10]..[1.60,0.50,0.60] size=[3.20,1.00,0.50]\n  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)\ndiff: +base (vol=7.200); +hole (vol=0.431); +result (vol=5.308); +slot (vol=1.600)"
         },
         {
           "turn": 2,
@@ -6252,7 +6252,7 @@
           "failure_category": "dsl_syntax_or_ood_error",
           "verify": null,
           "code": "base = box(3.0, 2.0, 1.2, at=(0,0,0))\nslot = box(3.4, 1.0, 0.5, at=(0,0,0.35))\nhole = cyl(0.25, 2.4, segs=48, axis=\"y\", at=(0,0,-0.2))\nresult = base | cut(slot) | cut(hole) | checkpoint(\"cut\")\ndel(base)\ndel(slot)\ndel(hole)",
-          "forma_obs": "ERR: line 4: | checkpoint(): unknown pipeline op 'checkpoint'"
+          "sculta_obs": "ERR: line 4: | checkpoint(): unknown pipeline op 'checkpoint'"
         },
         {
           "turn": 3,
@@ -6286,7 +6286,7 @@
           "failure_category": "dsl_syntax_or_ood_error",
           "verify": null,
           "code": "base = box(3.0, 2.0, 1.2, at=(0,0,0))\nslot = box(3.4, 1.0, 0.5, at=(0,0,0.35))\nhole = cyl(0.25, 2.4, segs=48, axis=\"y\", at=(0,0,-0.2))\nresult = base | cut(slot) | cut(hole)\ndel(base)\ndel(slot)\ndel(hole)",
-          "forma_obs": "ERR: line 5: del(): expected string"
+          "sculta_obs": "ERR: line 5: del(): expected string"
         }
       ]
     },
@@ -6400,7 +6400,7 @@
             "blender_import_ok": null
           },
           "code": "shaft = cyl(0.9, 0.4, segs=64, at=(0,0,0), z0=0.0)\n | add(cyl(0.5, 1.2, segs=64, at=(0,0,0), z0=0.4))\n | add(cyl(0.75, 0.6, segs=64, at=(0,0,0), z0=1.6))\n | add(cyl(0.4, 1.0, segs=64, at=(0,0,0), z0=2.2))\n | add(cyl(0.25, 0.4, segs=64, at=(0,0,0), z0=3.2))",
-          "forma_obs": "OK [134.10ms] parts=1\n- shaft: V=2701 F=5398 WT=ok NM=0 B=0 vol=3.596 bbox=[-0.90,-0.90,0.00]..[0.90,0.90,3.60] size=[1.80,1.80,3.60]\n  tags: bottom(854) side(999) top(3545)\ndiff: +shaft (vol=3.596)"
+          "sculta_obs": "OK [134.10ms] parts=1\n- shaft: V=2701 F=5398 WT=ok NM=0 B=0 vol=3.596 bbox=[-0.90,-0.90,0.00]..[0.90,0.90,3.60] size=[1.80,1.80,3.60]\n  tags: bottom(854) side(999) top(3545)\ndiff: +shaft (vol=3.596)"
         }
       ]
     },
@@ -6520,7 +6520,7 @@
             "blender_import_ok": null
           },
           "code": "cup_outer = cyl(0.6, 1.4, segs=64, at=(0,0,0), z0=0)\ncavity = cyl(0.48, 1.26, segs=64, at=(0,0,0), z0=0.14)\ncup = cup_outer | cut(cavity)\n\nhandle = arc_tube(center=(0.62,0,0.70), rx=0.43, rz=0.35, start=-90, end=90, r=0.08, segs=32)\nhandle = handle | scale(1,1,1)\n\nmug = cup | add(handle) | subsurf(levels=1)",
-          "forma_obs": "OK [21.37ms] parts=5\n- cavity: V=128 F=66 WT=ok NM=0 B=0 vol=0.911 bbox=[-0.48,-0.48,0.14]..[0.48,0.48,1.40] size=[0.96,0.96,1.26]\n  tags: bottom(1) side(64) top(1)\n- cup: V=838 F=1672 WT=ok NM=0 B=0 vol=0.670 bbox=[-0.60,-0.60,0.00]..[0.60,0.60,1.40] size=[1.20,1.20,1.40]\n  tags: bottom(124) side(486) top(1062)\n- cup_outer: V=128 F=66 WT=ok NM=0 B=0 vol=1.581 bbox=[-0.60,-0.60,0.00]..[0.60,0.60,1.40] size=[1.20,1.20,1.40]\n  tags: bottom(1) side(64) top(1)\n- handle: V=396 F=386 WT=ok NM=0 B=0 vol=0.024 bbox=[0.62,-0.08,0.27]..[1.13,0.08,1.13] size=[0.51,0.16,0.86]\n  tags: cap_end(1) cap_start(1) tube(384)\n- mug: V=6580 F=6576 WT=ok NM=0 B=0 vol=0.674 bbox=[-0.60,-0.60,0.00]..[1.13,0.60,1.40] size=[1.73,1.20,1.40]\n  tags: bottom(372) cap_end(12) cap_start(12) side(1458) top(3186) tube(1536)\ndiff: +cavity (vol=0.911); +cup (vol=0.670); +cup_outer (vol=1.581); +handle (vol=0.024); +mug (vol=0.674)"
+          "sculta_obs": "OK [21.37ms] parts=5\n- cavity: V=128 F=66 WT=ok NM=0 B=0 vol=0.911 bbox=[-0.48,-0.48,0.14]..[0.48,0.48,1.40] size=[0.96,0.96,1.26]\n  tags: bottom(1) side(64) top(1)\n- cup: V=838 F=1672 WT=ok NM=0 B=0 vol=0.670 bbox=[-0.60,-0.60,0.00]..[0.60,0.60,1.40] size=[1.20,1.20,1.40]\n  tags: bottom(124) side(486) top(1062)\n- cup_outer: V=128 F=66 WT=ok NM=0 B=0 vol=1.581 bbox=[-0.60,-0.60,0.00]..[0.60,0.60,1.40] size=[1.20,1.20,1.40]\n  tags: bottom(1) side(64) top(1)\n- handle: V=396 F=386 WT=ok NM=0 B=0 vol=0.024 bbox=[0.62,-0.08,0.27]..[1.13,0.08,1.13] size=[0.51,0.16,0.86]\n  tags: cap_end(1) cap_start(1) tube(384)\n- mug: V=6580 F=6576 WT=ok NM=0 B=0 vol=0.674 bbox=[-0.60,-0.60,0.00]..[1.13,0.60,1.40] size=[1.73,1.20,1.40]\n  tags: bottom(372) cap_end(12) cap_start(12) side(1458) top(3186) tube(1536)\ndiff: +cavity (vol=0.911); +cup (vol=0.670); +cup_outer (vol=1.581); +handle (vol=0.024); +mug (vol=0.674)"
         },
         {
           "turn": 2,
@@ -6554,7 +6554,7 @@
           "failure_category": "kernel_runtime_error",
           "verify": null,
           "code": "cup_outer = cyl(0.6, 1.4, segs=64, at=(0,0,0), z0=0)\ncavity = cyl(0.48, 1.26, segs=64, at=(0,0,0), z0=0.14)\ncup = cup_outer | cut(cavity)\n\nhandle_outer = arc_tube(center=(0.60,0,0.70), rx=0.45, rz=0.35, start=-90, end=90, r=0.08, segs=32)\nhandle_inner = arc_tube(center=(0.60,0,0.70), rx=0.45, rz=0.35, start=-90, end=90, r=0.079, segs=32)\nhandle_shell = handle_outer | cut(handle_inner)\n\nhandle_bridge = box(0.30, 0.16, 0.16, at=(0.58,0,0.35), z0=0.27) | add(box(0.30, 0.16, 0.16, at=(0.58,0,1.05), z0=0.97))\n\nhandle = handle_shell | add(handle_bridge)\n\nmug = cup | add(handle) | subsurf(levels=1)",
-          "forma_obs": "ERR: forma execution timed out after 15s"
+          "sculta_obs": "ERR: sculta execution timed out after 15s"
         },
         {
           "turn": 3,
@@ -6622,7 +6622,7 @@
             "blender_import_ok": null
           },
           "code": "cup_outer = cyl(0.6, 1.4, segs=48, at=(0,0,0), z0=0)\ncavity = cyl(0.48, 1.26, segs=48, at=(0,0,0), z0=0.14)\ncup = cup_outer | cut(cavity)\n\nhandle = arc_tube(center=(0.60,0,0.70), rx=0.45, rz=0.35, start=-90, end=90, r=0.08, segs=20)\nhandle = handle | add(box(0.24, 0.16, 0.16, at=(0.58,0,0.35), z0=0.27))\nhandle = handle | add(box(0.24, 0.16, 0.16, at=(0.58,0,1.05), z0=0.97))\n\nmug = cup | add(handle)",
-          "forma_obs": "OK [2691.28ms] parts=5\n- cavity: V=96 F=50 WT=ok NM=0 B=0 vol=0.909 bbox=[-0.48,-0.48,0.14]..[0.48,0.48,1.40] size=[0.96,0.96,1.26]\n  tags: bottom(1) side(48) top(1)\n- cup: V=583 F=1162 WT=ok NM=0 B=0 vol=0.669 bbox=[-0.60,-0.60,0.00]..[0.60,0.60,1.40] size=[1.20,1.20,1.40]\n  tags: bottom(92) side(424) top(646)\n- cup_outer: V=96 F=50 WT=ok NM=0 B=0 vol=1.579 bbox=[-0.60,-0.60,0.00]..[0.60,0.60,1.40] size=[1.20,1.20,1.40]\n  tags: bottom(1) side(48) top(1)\n- handle: V=559 F=1114 WT=ok NM=0 B=0 vol=0.033 bbox=[0.46,-0.08,0.27]..[1.13,0.08,1.13] size=[0.67,0.16,0.86]\n  tags: back(98) bottom(47) front(118) left(53) right(201) top(81) tube(516)\n- mug: V=4013 F=8051 WT=BAD NM=18 B=7 vol=0.696 bbox=[-0.60,-0.60,0.00]..[1.13,0.60,1.40] size=[1.73,1.20,1.40]\n  tags: back(273) bottom(719) front(288) left(53) right(236) side(3155) top(996) tube(2331)\ndiff: +cavity (vol=0.909); +cup (vol=0.669); +cup_outer (vol=1.579); +handle (vol=0.033); +mug (vol=0.696)\nWARN: part 'handle' has 2 degenerate faces | part 'mug' non-manifold (WT=false NM=18 B=7) | part 'mug' has 28 degenerate faces"
+          "sculta_obs": "OK [2691.28ms] parts=5\n- cavity: V=96 F=50 WT=ok NM=0 B=0 vol=0.909 bbox=[-0.48,-0.48,0.14]..[0.48,0.48,1.40] size=[0.96,0.96,1.26]\n  tags: bottom(1) side(48) top(1)\n- cup: V=583 F=1162 WT=ok NM=0 B=0 vol=0.669 bbox=[-0.60,-0.60,0.00]..[0.60,0.60,1.40] size=[1.20,1.20,1.40]\n  tags: bottom(92) side(424) top(646)\n- cup_outer: V=96 F=50 WT=ok NM=0 B=0 vol=1.579 bbox=[-0.60,-0.60,0.00]..[0.60,0.60,1.40] size=[1.20,1.20,1.40]\n  tags: bottom(1) side(48) top(1)\n- handle: V=559 F=1114 WT=ok NM=0 B=0 vol=0.033 bbox=[0.46,-0.08,0.27]..[1.13,0.08,1.13] size=[0.67,0.16,0.86]\n  tags: back(98) bottom(47) front(118) left(53) right(201) top(81) tube(516)\n- mug: V=4013 F=8051 WT=BAD NM=18 B=7 vol=0.696 bbox=[-0.60,-0.60,0.00]..[1.13,0.60,1.40] size=[1.73,1.20,1.40]\n  tags: back(273) bottom(719) front(288) left(53) right(236) side(3155) top(996) tube(2331)\ndiff: +cavity (vol=0.909); +cup (vol=0.669); +cup_outer (vol=1.579); +handle (vol=0.033); +mug (vol=0.696)\nWARN: part 'handle' has 2 degenerate faces | part 'mug' non-manifold (WT=false NM=18 B=7) | part 'mug' has 28 degenerate faces"
         }
       ]
     },
@@ -6709,7 +6709,7 @@
             "blender_import_ok": null
           },
           "code": "tabletop = box(2.4, 1.4, 0.12, at=(0,0,0.94))\nlegs = box(0.12, 0.12, 0.88, at=(1.04,0.54,0.44)) | add(box(0.12, 0.12, 0.88), at=[(-1.04,0.54,0),(1.04,-0.54,0),(-1.04,-0.54,0)])\ntable = tabletop | add(legs)",
-          "forma_obs": "OK [0.88ms] parts=3\n- legs: V=32 F=48 WT=ok NM=0 B=0 vol=0.051 bbox=[-1.10,-0.60,-0.44]..[1.10,0.60,0.88] size=[2.20,1.20,1.32]\n  tags: back(8) bottom(8) front(8) left(8) right(8) top(8)\n- table: V=49 F=82 WT=ok NM=0 B=0 vol=0.454 bbox=[-1.20,-0.70,-0.44]..[1.20,0.70,1.00] size=[2.40,1.40,1.44]\n  tags: back(13) bottom(27) front(11) left(12) right(11) top(8)\n- tabletop: V=8 F=6 WT=ok NM=0 B=0 vol=0.403 bbox=[-1.20,-0.70,0.88]..[1.20,0.70,1.00] size=[2.40,1.40,0.12]\n  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)\ndiff: +legs (vol=0.051); +table (vol=0.454); +tabletop (vol=0.403)"
+          "sculta_obs": "OK [0.88ms] parts=3\n- legs: V=32 F=48 WT=ok NM=0 B=0 vol=0.051 bbox=[-1.10,-0.60,-0.44]..[1.10,0.60,0.88] size=[2.20,1.20,1.32]\n  tags: back(8) bottom(8) front(8) left(8) right(8) top(8)\n- table: V=49 F=82 WT=ok NM=0 B=0 vol=0.454 bbox=[-1.20,-0.70,-0.44]..[1.20,0.70,1.00] size=[2.40,1.40,1.44]\n  tags: back(13) bottom(27) front(11) left(12) right(11) top(8)\n- tabletop: V=8 F=6 WT=ok NM=0 B=0 vol=0.403 bbox=[-1.20,-0.70,0.88]..[1.20,0.70,1.00] size=[2.40,1.40,0.12]\n  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)\ndiff: +legs (vol=0.051); +table (vol=0.454); +tabletop (vol=0.403)"
         },
         {
           "turn": 2,
@@ -6777,7 +6777,7 @@
             "blender_import_ok": null
           },
           "code": "tabletop = box(2.4, 1.4, 0.12, at=(0,0,0.94))\nleg1 = box(0.12, 0.12, 0.88, at=(1.04,0.54,0.44))\nleg2 = box(0.12, 0.12, 0.88, at=(-1.04,0.54,0.44))\nleg3 = box(0.12, 0.12, 0.88, at=(1.04,-0.54,0.44))\nleg4 = box(0.12, 0.12, 0.88, at=(-1.04,-0.54,0.44))\ntable = tabletop | add(leg1) | add(leg2) | add(leg3) | add(leg4)",
-          "forma_obs": "OK [1.63ms] parts=6\n- leg1: V=8 F=6 WT=ok NM=0 B=0 vol=0.013 bbox=[0.98,0.48,0.00]..[1.10,0.60,0.88] size=[0.12,0.12,0.88]\n  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)\n- leg2: V=8 F=6 WT=ok NM=0 B=0 vol=0.013 bbox=[-1.10,0.48,0.00]..[-0.98,0.60,0.88] size=[0.12,0.12,0.88]\n  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)\n- leg3: V=8 F=6 WT=ok NM=0 B=0 vol=0.013 bbox=[0.98,-0.60,0.00]..[1.10,-0.48,0.88] size=[0.12,0.12,0.88]\n  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)\n- leg4: V=8 F=6 WT=ok NM=0 B=0 vol=0.013 bbox=[-1.10,-0.60,0.00]..[-0.98,-0.48,0.88] size=[0.12,0.12,0.88]\n  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)\n- table: V=67 F=130 WT=ok NM=0 B=0 vol=0.454 bbox=[-1.20,-0.70,0.00]..[1.20,0.70,1.00] size=[2.40,1.40,1.00]\n  tags: back(12) bottom(73) front(11) left(16) right(16) top(2)\n- tabletop: V=8 F=6 WT=ok NM=0 B=0 vol=0.403 bbox=[-1.20,-0.70,0.88]..[1.20,0.70,1.00] size=[2.40,1.40,0.12]\n  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)\ndiff: +leg1 (vol=0.013); +leg2 (vol=0.013); +leg3 (vol=0.013); +leg4 (vol=0.013); +table (vol=0.454); +tabletop (vol=0.403)"
+          "sculta_obs": "OK [1.63ms] parts=6\n- leg1: V=8 F=6 WT=ok NM=0 B=0 vol=0.013 bbox=[0.98,0.48,0.00]..[1.10,0.60,0.88] size=[0.12,0.12,0.88]\n  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)\n- leg2: V=8 F=6 WT=ok NM=0 B=0 vol=0.013 bbox=[-1.10,0.48,0.00]..[-0.98,0.60,0.88] size=[0.12,0.12,0.88]\n  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)\n- leg3: V=8 F=6 WT=ok NM=0 B=0 vol=0.013 bbox=[0.98,-0.60,0.00]..[1.10,-0.48,0.88] size=[0.12,0.12,0.88]\n  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)\n- leg4: V=8 F=6 WT=ok NM=0 B=0 vol=0.013 bbox=[-1.10,-0.60,0.00]..[-0.98,-0.48,0.88] size=[0.12,0.12,0.88]\n  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)\n- table: V=67 F=130 WT=ok NM=0 B=0 vol=0.454 bbox=[-1.20,-0.70,0.00]..[1.20,0.70,1.00] size=[2.40,1.40,1.00]\n  tags: back(12) bottom(73) front(11) left(16) right(16) top(2)\n- tabletop: V=8 F=6 WT=ok NM=0 B=0 vol=0.403 bbox=[-1.20,-0.70,0.88]..[1.20,0.70,1.00] size=[2.40,1.40,0.12]\n  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)\ndiff: +leg1 (vol=0.013); +leg2 (vol=0.013); +leg3 (vol=0.013); +leg4 (vol=0.013); +table (vol=0.454); +tabletop (vol=0.403)"
         },
         {
           "turn": 3,
@@ -6811,7 +6811,7 @@
           "failure_category": "dsl_syntax_or_ood_error",
           "verify": null,
           "code": "table = box(2.4, 1.4, 0.12, at=(0,0,0.94))\ntable = table | add(box(0.12, 0.12, 0.88, at=(1.04,0.54,0.44)))\ntable = table | add(box(0.12, 0.12, 0.88, at=(-1.04,0.54,0.44)))\ntable = table | add(box(0.12, 0.12, 0.88, at=(1.04,-0.54,0.44)))\ntable = table | add(box(0.12, 0.12, 0.88, at=(-1.04,-0.54,0.44)))\ndel(leg1)\ndel(leg2)\ndel(leg3)\ndel(leg4)\ndel(tabletop)",
-          "forma_obs": "ERR: line 6: unknown identifier 'leg1'"
+          "sculta_obs": "ERR: line 6: unknown identifier 'leg1'"
         }
       ]
     }

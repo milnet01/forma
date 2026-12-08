@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-Forma Wave 4 — Track 5: Multi-Format Export Fidelity, Compression & Round-Trip Soundness Autoresearch.
+Sculta Wave 4 — Track 5: Multi-Format Export Fidelity, Compression & Round-Trip Soundness Autoresearch.
 
-Runs in an isolated clone (`/content/forma_t5`) targeting `crates/forma-core/src/export.rs` and
-`crates/forma-core/src/import.rs` with `google/gemini-4-neon` (`reasoning: low`, `max_tokens: 4096`).
+Runs in an isolated clone (`/content/sculta_t5`) targeting `crates/sculta-core/src/export.rs` and
+`crates/sculta-core/src/import.rs` with `google/gemini-4-neon` (`reasoning: low`, `max_tokens: 4096`).
 
 Benchmarks & strictly gates ALL 6 export formats (.glb, .step, .3mf, .stl, .obj, .svg) + round-trip
 import (.glb, .stl, .obj, .3mf) across 5 multi-scale stress assemblies:
@@ -18,11 +18,11 @@ Hard gates (100% required to keep any patch):
     (glTF 2.0 magic/JSON/BIN alignment, STEP ISO-10303-21 + zero dangling #refs,
      3MF valid ZIP + 3dmodel.model XML, SVG valid <svg>...</svg> with paths)
   - Byte-exact determinism across repeated exports for all formats
-  - Round-trip import (.glb, .stl, .obj, .3mf) via `forma eval --strict` produces
+  - Round-trip import (.glb, .stl, .obj, .3mf) via `sculta eval --strict` produces
     WT=ok NM=0 B=0 with volume delta <= 1e-3 and bbox delta <= 1e-4 vs original
   - >= 1.5% confirmed (3x) improvement in composite score:
       composite = 0.70 * total_ms + 0.30 * (total_bytes / 10000.0)
-  - `cargo test --release -p forma-core -- --test-threads=1` PASS
+  - `cargo test --release -p sculta-core -- --test-threads=1` PASS
 """
 from __future__ import annotations
 
@@ -47,12 +47,12 @@ from typing import Any, Dict, List, Optional, Tuple
 
 ROOT = Path(__file__).resolve().parent.parent
 TARGET_DIR = Path(os.environ.get("CARGO_TARGET_DIR") or (ROOT / "target"))
-FORMA_BIN = TARGET_DIR / "release" / "forma"
+SCULTA_BIN = TARGET_DIR / "release" / "sculta"
 MIN_GAIN_RATIO = 0.015
 
 TARGET_FILES = [
-    "crates/forma-core/src/export.rs",
-    "crates/forma-core/src/import.rs",
+    "crates/sculta-core/src/export.rs",
+    "crates/sculta-core/src/import.rs",
 ]
 
 STRESS_SCRIPTS: List[Tuple[str, bool, str]] = [
@@ -212,7 +212,7 @@ def eval_export_suite(repeats: int = 2, check_determinism: bool = True) -> Tuple
                 orig_info = None
                 for ext in exts:
                     out_f = tdp / f"{name}{ext}"
-                    cmd = [str(FORMA_BIN), "eval", "--strict"]
+                    cmd = [str(SCULTA_BIN), "eval", "--strict"]
                     if is_scene:
                         cmd.append("--scene")
                     if ext == ".svg":
@@ -243,7 +243,7 @@ def eval_export_suite(repeats: int = 2, check_determinism: bool = True) -> Tuple
                         prefix = 'units("mm")\n' if 'units("mm")' in script else ""
                         imp_script = f'{prefix}rt = import("{out_f}")\n'
                         ri = subprocess.run(
-                            [str(FORMA_BIN), "eval", "--strict"],
+                            [str(SCULTA_BIN), "eval", "--strict"],
                             input=imp_script,
                             text=True,
                             capture_output=True,
@@ -305,7 +305,7 @@ def propose_patch(api_key: str, model: str, rel_file: str, src: str, metrics: st
         f"without redundant heap allocations, vertex/normal deduplication in STEP/OBJ/3MF/GLB, faster parsers in import.rs, "
         f"avoiding unnecessary cloning.\n"
         f"Strict invariants: 100% byte-exact determinism, valid glTF/STEP/3MF/STL/OBJ/SVG, round-trip WT=ok NM=0, "
-        f"volume drift <= 0.2%, all `forma-core` tests passing.\n\n"
+        f"volume drift <= 0.2%, all `sculta-core` tests passing.\n\n"
         f"Current metrics: {metrics}\n\n"
         f"Recent history:\n" + ("\n".join(history[-10:]) or "(none)") + "\n\n"
         f"Line 1: concise 1-sentence hypothesis.\n"
@@ -326,8 +326,8 @@ def propose_patch(api_key: str, model: str, rel_file: str, src: str, metrics: st
         headers={
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
-            "HTTP-Referer": "https://github.com/wrong-nebula/forma",
-            "X-Title": "forma-w4-track5-export-io",
+            "HTTP-Referer": "https://github.com/wrong-nebula/sculta",
+            "X-Title": "sculta-w4-track5-export-io",
         },
         method="POST",
     )
@@ -348,13 +348,13 @@ def propose_patch(api_key: str, model: str, rel_file: str, src: str, metrics: st
 
 
 def build_cli() -> Tuple[bool, str]:
-    p = subprocess.run(["cargo", "build", "--release", "-p", "forma-cli"], cwd=str(ROOT), env=cargo_env(), text=True, capture_output=True, timeout=300)
+    p = subprocess.run(["cargo", "build", "--release", "-p", "sculta-cli"], cwd=str(ROOT), env=cargo_env(), text=True, capture_output=True, timeout=300)
     return p.returncode == 0, p.stderr[-1200:]
 
 
 def run_core_tests() -> Tuple[bool, str]:
     p = subprocess.run(
-        ["cargo", "test", "--release", "-p", "forma-core", "--", "--test-threads=1", "--skip", "test_10000_fuzzed_modeling_operations_zero_crashes_zero_nans"],
+        ["cargo", "test", "--release", "-p", "sculta-core", "--", "--test-threads=1", "--skip", "test_10000_fuzzed_modeling_operations_zero_crashes_zero_nans"],
         cwd=str(ROOT),
         env=cargo_env(),
         text=True,
@@ -370,7 +370,7 @@ def main() -> None:
     ap.add_argument("--max-rounds", type=int, default=300)
     ap.add_argument("--plateau", type=int, default=50)
     ap.add_argument("--model", default="google/gemini-4-neon")
-    ap.add_argument("--out-dir", default="/content/forma_w4_out_t5")
+    ap.add_argument("--out-dir", default="/content/sculta_w4_out_t5")
     args = ap.parse_args()
 
     out_dir = Path(args.out_dir)
@@ -473,7 +473,7 @@ def main() -> None:
                             slug = re.sub(r"[^a-zA-Z0-9]+", "_", hyp).strip("_").lower()[:32]
                             (patches_dir / f"t5_r{r_idx:03d}_{Path(rel_file).stem}_{slug}.patch").write_text(diff)
                         else:
-                            reason = f"forma-core test fail: {(out_t.splitlines()[-1] if out_t else 'fail')[:90]}"
+                            reason = f"sculta-core test fail: {(out_t.splitlines()[-1] if out_t else 'fail')[:90]}"
                     else:
                         reason = f"unconfirmed 3x ({cand2.get('composite', -1) if ok_e2 else -1} vs {best['composite']:.2f})"
                 else:
@@ -510,9 +510,9 @@ def main() -> None:
     state["completed"] = True
     state["updated_at"] = utc_now()
     state_path.write_text(json.dumps(state, indent=2))
-    tar_p = Path("/content/forma_w4_t5_winners.tar.gz")
+    tar_p = Path("/content/sculta_w4_t5_winners.tar.gz")
     with tarfile.open(tar_p, "w:gz") as tf:
-        tf.add(out_dir, arcname="forma_w4_out_t5")
+        tf.add(out_dir, arcname="sculta_w4_out_t5")
     print(f"\n[T5 DONE] rounds={state['round']} kept={state['kept_count']} tarball={tar_p}", flush=True)
 
 

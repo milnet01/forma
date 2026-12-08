@@ -5,40 +5,40 @@
 **Kind:** implement.
 **Source:** ROADMAP FORMA-0001 (user, 2026-12-07; needs gathered from the RetroDB, Vestige, UT Ants and DOOM Ants sessions the same day).
 
-Layman: Forma models can carry real textures — pictures, labels, see-through cut-outs and surface detail — and agents can see a textured preview from any camera position.
+Layman: Sculta models can carry real textures — pictures, labels, see-through cut-outs and surface detail — and agents can see a textured preview from any camera position.
 
 ## 1. Goal
 
-A new opt-in binary, `forma-texture`, runs a Forma-Pipe script and writes a
+A new opt-in binary, `sculta-texture`, runs a Sculta-Pipe script and writes a
 `.glb` whose materials carry image textures, together with an optional
 textured preview PNG. It runs as a CLI and as an MCP server. It applies
 pictures the caller supplies: base colour, normal, occlusion-roughness-metallic
 (ORM) and emissive maps, with tiling at a real-world size and alpha cut-outs
 (`MASK`). It also places small label decals and renders a perspective preview
-from a named camera. The upstream core crates (`forma-core`, `forma-lang`,
-`forma-cli`, `forma-mcp`) do not change, and the default build gains
+from a named camera. The upstream core crates (`sculta-core`, `sculta-lang`,
+`sculta-cli`, `sculta-mcp`) do not change, and the default build gains
 0 bytes.
 
 ## 2. Problem
 
-1. **Core cannot carry a texture.** `forma_core::mesh::Material` has no
-   texture fields, and `forma_core::export::build_gltf_material` writes
+1. **Core cannot carry a texture.** `sculta_core::mesh::Material` has no
+   texture fields, and `sculta_core::export::build_gltf_material` writes
    factors (`baseColorFactor`, `metallicFactor`, `roughnessFactor`,
    `emissiveFactor`), `alphaMode` `BLEND` when alpha is below 1,
    `doubleSided` and `KHR_materials_*` extensions, but no texture slot. The
    exporter writes no `images`, `textures` or `samplers`, and never writes
    `MASK`.
-2. **Core has no extension point for an add-on.** The Forma-Pipe op list is
-   the closed constant `PIPE_OP_NAMES` in `crates/forma-lang/src/pipeline.rs`.
-   The existing add-on, `forma-print`, is its own binary. It calls
-   `forma_lang::eval_script` as a library and post-processes the result.
+2. **Core has no extension point for an add-on.** The Sculta-Pipe op list is
+   the closed constant `PIPE_OP_NAMES` in `crates/sculta-lang/src/pipeline.rs`.
+   The existing add-on, `sculta-print`, is its own binary. It calls
+   `sculta_lang::eval_script` as a library and post-processes the result.
 3. **UVs do not survive modelling.** UVs are per corner on
-   `forma_core::mesh::Face::uvs`. They are kept through transforms and
+   `sculta_core::mesh::Face::uvs`. They are kept through transforms and
    `mat`, and dropped by `cut`, `bevel` and `subsurf`. Measured
    2026-12-07: `box | unwrap() | cut(cyl(...))` exports no `TEXCOORD_0`,
    while `box | cut(cyl(...)) | unwrap()` does. Texture coordinates must
    therefore be made after modelling ends.
-4. **The core preview cannot show a texture.** `forma_core::render` shades
+4. **The core preview cannot show a texture.** `sculta_core::render` shades
    each face from its material colour, through the orthographic
    `OrthoCam`. RetroDB checks each model against reference photos taken
    from a known position, which needs a perspective camera.
@@ -61,8 +61,8 @@ from a named camera. The upstream core crates (`forma-core`, `forma-lang`,
 ### 4.1 Crate and binary
 
 ```text
-crates/forma-texture/
-  Cargo.toml        [[bin]] name = "forma-texture"; deps: forma-core, forma-lang (path),
+crates/sculta-texture/
+  Cargo.toml        [[bin]] name = "sculta-texture"; deps: sculta-core, sculta-lang (path),
                     serde, serde_json, png, zune-jpeg
   src/lib.rs        library root: the modules below, used by main.rs and the tests
   src/main.rs       CLI: eval | spec | --mcp
@@ -77,14 +77,14 @@ crates/forma-texture/
   src/mcp.rs        stdio JSON-RPC server, one tool
 ```
 
-The workspace `Cargo.toml` lists `crates/forma-texture` in `members` and
-not in `default-members`, matching `forma-print`. Plain `cargo build` does
+The workspace `Cargo.toml` lists `crates/sculta-texture` in `members` and
+not in `default-members`, matching `sculta-print`. Plain `cargo build` does
 not build it.
 
 ### 4.2 Pipeline
 
 ```text
-script ─► forma_lang::eval_script ─► Scene (strict by default)
+script ─► sculta_lang::eval_script ─► Scene (strict by default)
         ─► without --scene: last part: get_part ─► UV projection ─► set_part
               ─► export_part_glb_bytes
         ─► with --scene: each distinct mesh of placed_nodes() ─► UV projection
@@ -187,21 +187,21 @@ new UVs.
 ### 4.4 CLI
 
 ```text
-forma-texture eval [--scene] [--unit U] [--strict|--no-strict] --textures set.json
+sculta-texture eval [--scene] [--unit U] [--strict|--no-strict] --textures set.json
                    --out model.glb [--render preview.png] [--camera CAM] [--size PX]
                    [--root DIR]... [file|-]
-forma-texture spec            # one-screen reference, ≤ 400 o200k tokens
-forma-texture --mcp [--root DIR]...
+sculta-texture spec            # one-screen reference, ≤ 400 o200k tokens
+sculta-texture --mcp [--root DIR]...
 ```
 
 `--out` must end in `.glb`. Other formats cannot carry textures, so the error
-message points to core `forma`. `CAM` is a preset (`iso`, `front`, `back`,
+message points to core `sculta`. `CAM` is a preset (`iso`, `front`, `back`,
 `left`, `right`, `top`, auto-framed in perspective) or the JSON
 `{"eye":[x,y,z],"target":[x,y,z],"fov":40,"up":[0,0,1]}`, in model units,
-Z-up, as Forma scripts use. `--size` defaults to 768 and is clamped to
+Z-up, as Sculta scripts use. `--size` defaults to 768 and is clamped to
 16..4096.
 
-Exit codes follow core `forma`: 0 success, 1 script, I/O or texture error,
+Exit codes follow core `sculta`: 0 success, 1 script, I/O or texture error,
 2 usage, 3 strict check failed.
 
 ### 4.5 MCP
@@ -241,11 +241,11 @@ whole script. `tools/list` stays at or below 400 o200k tokens (INV-11).
 
 - **INV-1** — Building the add-on changes nothing in the default build. The
   workspace default members stay exactly the four upstream crates, and the
-  change touches no file under `crates/` outside `crates/forma-texture/`.
+  change touches no file under `crates/` outside `crates/sculta-texture/`.
   *Test:* `cargo metadata --no-deps --format-version 1`, workspace default
-  members by crate name → `['forma-cli', 'forma-core', 'forma-lang', 'forma-mcp']`;
+  members by crate name → `['sculta-cli', 'sculta-core', 'sculta-lang', 'sculta-mcp']`;
   and, on the add-on's branch cut from `ants-integration`,
-  `git diff --stat ants-integration...HEAD -- crates ':!crates/forma-texture'`
+  `git diff --stat ants-integration...HEAD -- crates ':!crates/sculta-texture'`
   → (no output); and `git diff ants-integration...HEAD -- Cargo.lock` adds
   packages only, changing no existing `version` line.
   *Breaks when:* the crate is added to `default-members`, a core file is
@@ -255,7 +255,7 @@ whole script. `tools/list` stays at or below 400 o200k tokens (INV-11).
 - **INV-2** — Each map given for a material appears on every glTF material of
   that name, in its slot, pointing at an image whose bytes equal the input
   file's.
-  *Test:* `crates/forma-texture/tests/glb_maps.rs` builds `a = box(1,1,1) |
+  *Test:* `crates/sculta-texture/tests/glb_maps.rs` builds `a = box(1,1,1) |
   mat("stone")` with all four maps from fixture PNGs. It parses the output
   GLB and compares the four slots and the four `bufferView` byte ranges with
   the fixture files, and asserts `emissiveFactor` [1, 1, 1]. It isolates the slot wiring: with one slot left
@@ -265,7 +265,7 @@ whole script. `tools/list` stays at or below 400 o200k tokens (INV-11).
 
 - **INV-3** — `alpha.mode: "mask"` gives that material `alphaMode: "MASK"`
   with the given `alphaCutoff`, even where core wrote `BLEND`.
-  *Test:* `crates/forma-texture/tests/glb_maps.rs` uses
+  *Test:* `crates/sculta-texture/tests/glb_maps.rs` uses
   `mat("leaf", alpha=0.5)` (core writes `BLEND`) with mask and cutoff 0.3,
   and asserts `"MASK"` and `0.3`. Only the patch step can turn `BLEND` into
   `MASK`, so this fixture isolates it.
@@ -275,7 +275,7 @@ whole script. `tools/list` stays at or below 400 o200k tokens (INV-11).
 - **INV-4** — Box and cylinder UVs are to real-world scale in the scene unit.
   A face spanning L model units along a projected axis spans L / `tile` in u
   or v.
-  *Test:* `crates/forma-texture/tests/projection.rs` uses `units("mm")`,
+  *Test:* `crates/sculta-texture/tests/projection.rs` uses `units("mm")`,
   `a = box(1000, 500, 100) | mat("w")` and `tile` 250. It asserts the top
   face's u span is 4.0 and v span is 2.0. A cylinder of radius 159.155 mm
   (circumference 1000 mm) with `tile` 250 must span u 4.0 ± 0.001 around. The mm unit
@@ -287,7 +287,7 @@ whole script. `tools/list` stays at or below 400 o200k tokens (INV-11).
 - **INV-5** — Texturing never changes geometry. The output's triangle count
   and per-part bounding boxes equal core's export of the same script with no
   texture set.
-  *Test:* `crates/forma-texture/tests/geometry.rs` exports four fixtures
+  *Test:* `crates/sculta-texture/tests/geometry.rs` exports four fixtures
   (box with cut, bevelled box, subsurf, two-part `--scene`) both ways. It
   compares the total triangle count and each part's world-space bounds
   (`POSITION` min/max with its node transform), ignoring decal nodes. Core's
@@ -302,8 +302,8 @@ whole script. `tools/list` stays at or below 400 o200k tokens (INV-11).
   script's own `load()` reads are limited through core: with one root the
   add-on sets `Scene::fs_import_root` to it, and with several it sets
   `allow_fs_import` to false. Without `--root` there is no limit, matching
-  core `forma-mcp`.
-  *Test:* `crates/forma-texture/tests/roots.rs` covers `../x.png`, an absolute
+  core `sculta-mcp`.
+  *Test:* `crates/sculta-texture/tests/roots.rs` covers `../x.png`, an absolute
   path outside the root and a symlink pointing out, for both a texture path
   and an `out` path, and a script `load("../x.obj")`. A mixed request with one good and one bad `out` leaves
   no file. The mixed-request fixture isolates the "before anything is
@@ -315,7 +315,7 @@ whole script. `tools/list` stays at or below 400 o200k tokens (INV-11).
   `keep` material with faces lacking UVs, fails the call with exit 1. The
   message names the bad key and lists the exported material names, and no file
   is written.
-  *Test:* `crates/forma-texture/tests/errors.rs` uses key `"stoen"` against
+  *Test:* `crates/sculta-texture/tests/errors.rs` uses key `"stoen"` against
   `mat("stone")` and asserts exit 1, both names in the message, and no
   output file.
   *Breaks when:* unknown keys are skipped silently, which hands back an
@@ -323,7 +323,7 @@ whole script. `tools/list` stays at or below 400 o200k tokens (INV-11).
 
 - **INV-8** — Only PNG and JPEG are embedded, identified by signature, not by
   file extension. Files over the §4.7 limits are refused.
-  *Test:* `crates/forma-texture/tests/errors.rs` uses a GIF renamed
+  *Test:* `crates/sculta-texture/tests/errors.rs` uses a GIF renamed
   `x.png`, and a 33 MiB file of PNG signature plus padding. Both are refused
   with the reason named.
   *Breaks when:* the check trusts the extension, or the size limit is not
@@ -331,7 +331,7 @@ whole script. `tools/list` stays at or below 400 o200k tokens (INV-11).
 
 - **INV-9** — The same script, texture set and image files give a
   byte-identical `.glb` and `.png`.
-  *Test:* `crates/forma-texture/tests/determinism.rs` runs the INV-2 fixture
+  *Test:* `crates/sculta-texture/tests/determinism.rs` runs the INV-2 fixture
   plus two decals twice, with `--render`, and compares both files' bytes. The fixture uses only `box` and
   `cyl`, so core's own nondeterminism (upstream issue #282, `shell` on a
   cone) cannot cause a failure. A failure can only come from this crate,
@@ -342,7 +342,7 @@ whole script. `tools/list` stays at or below 400 o200k tokens (INV-11).
   `TANGENT` accessor with the same count as `POSITION`. Every tangent's
   xyz is unit length within 1e-3 and orthogonal to its normal within 1e-3,
   and w is ±1.
-  *Test:* `crates/forma-texture/tests/glb_maps.rs` checks the INV-2 fixture's
+  *Test:* `crates/sculta-texture/tests/glb_maps.rs` checks the INV-2 fixture's
   accessors numerically.
   *Breaks when:* tangents are written per face instead of per welded vertex,
   or not orthogonalised.
@@ -355,7 +355,7 @@ whole script. `tools/list` stays at or below 400 o200k tokens (INV-11).
 
 - **INV-12** — The preview uses a true perspective camera, and samples
   textures with `MASK`.
-  *Test:* `crates/forma-texture/tests/render.rs` renders a 1 × 1 × 1 cube
+  *Test:* `crates/sculta-texture/tests/render.rs` renders a 1 × 1 × 1 cube
   at 512 px with `eye` [6,0,0], `target` the origin and `fov` 40 (vertical).
   The near face is 5.5 units from the eye, so its rendered width must be
   512 / (2 · 5.5 · tan 20°) ≈ 128 px, ±2 px. A red and blue 2 × 2 checker `base` must give both colours in the
@@ -381,15 +381,15 @@ whole script. `tools/list` stays at or below 400 o200k tokens (INV-11).
 
 ## 7. Tests
 
-- `crates/forma-texture/tests/*.rs` are cargo integration tests, run with
-  `cargo test -p forma-texture`. They use small fixture PNGs and JPEGs under
-  `crates/forma-texture/tests/fixtures/` (under 64 KiB in total).
+- `crates/sculta-texture/tests/*.rs` are cargo integration tests, run with
+  `cargo test -p sculta-texture`. They use small fixture PNGs and JPEGs under
+  `crates/sculta-texture/tests/fixtures/` (under 64 KiB in total).
 - `tests/e2e/test_texture_mcp.py` follows the existing `tests/e2e` pattern.
 - Each test is first run against a stub that writes core's plain GLB, and
   must fail there. INV-1, INV-5, INV-9 and INV-11 are the exceptions: INV-1
   checks the branch itself, core's plain GLB already keeps core's geometry
   and is deterministic, and INV-11 measures the tool list, not the GLB.
-- The local gate (FORMA-0003) and the fork's CI add `-p forma-texture` to the
+- The local gate (FORMA-0003) and the fork's CI add `-p sculta-texture` to the
   test command.
 
 ## 8. Alternatives considered (and rejected)
@@ -398,14 +398,14 @@ whole script. `tools/list` stays at or below 400 o200k tokens (INV-11).
   cleanest for users, but it changes upstream core and grows the core binary
   and the MCP token budget, against CONTRIBUTING.md rules 1, 2 and 4. The
   user chose an add-on.
-- **Extra Forma-Pipe statements (`texture(...)`) parsed by the add-on before
+- **Extra Sculta-Pipe statements (`texture(...)`) parsed by the add-on before
   core sees the script.** This needs a second parser that tracks core's
   grammar, and breaks silently when upstream changes it. A JSON texture set
   is independent of the grammar, and agents write JSON reliably.
 - **Post-process a finished `.glb` only, with no `Scene` access.** This
   cannot add UVs, because core writes none unless `unwrap()` ran, and
   `unwrap()` is lost after any cut. Running `eval_script` in-process, as
-  `forma-print` does, gives the faces before export.
+  `sculta-print` does, gives the faces before export.
 - **Decals as thin watertight boxes inside the `Scene`.** Their side faces
   would show the picture smeared, and the box would sit in strict checks and
   the contact lint as a separate part. Single-sided quads in the glTF only
@@ -413,7 +413,7 @@ whole script. `tools/list` stays at or below 400 o200k tokens (INV-11).
 - **Decode and re-encode images for export.** This is slower, adds
   generation loss, and needs decoders in the export path. Byte-for-byte
   embedding needs only a signature check.
-- **Stateful MCP like core `forma-mcp`.** It would save resending the
+- **Stateful MCP like core `sculta-mcp`.** It would save resending the
   script, but texture iteration usually reruns the whole model anyway.
   Stateless is simpler to make safe (INV-6) and deterministic (INV-9).
 
@@ -424,7 +424,7 @@ whole script. `tools/list` stays at or below 400 o200k tokens (INV-11).
 - Normal and ORM maps in the preview (§4.6) — deferred; not yet queued.
 - A second UV set (lightmaps), LOD export and collision hulls (Vestige, UT
   Ants) — planned upstream in `contribute/forma-ue.md`; not queued here.
-- Rigging and animation (UT Ants weapons) — out of Forma's scope per
+- Rigging and animation (UT Ants weapons) — out of Sculta's scope per
   CONTRIBUTING.md rule 4.
 - Palettised textures and UT99 `.3d`/`.t3d` export (UT MonsterHunt) — no
   current need.
@@ -440,19 +440,19 @@ whole script. `tools/list` stays at or below 400 o200k tokens (INV-11).
 | Rule | What catches a breach |
 |------|----------------------|
 | INV-1 | `cargo metadata` and `git diff` commands in INV-1's clause, run by hand before each upstream merge |
-| INV-2, INV-3, INV-10 | `crates/forma-texture/tests/glb_maps.rs` |
-| INV-4 | `crates/forma-texture/tests/projection.rs` |
-| INV-5 | `crates/forma-texture/tests/geometry.rs` |
-| INV-6 | `crates/forma-texture/tests/roots.rs` |
-| INV-7, INV-8 | `crates/forma-texture/tests/errors.rs` |
-| INV-9 | `crates/forma-texture/tests/determinism.rs` |
+| INV-2, INV-3, INV-10 | `crates/sculta-texture/tests/glb_maps.rs` |
+| INV-4 | `crates/sculta-texture/tests/projection.rs` |
+| INV-5 | `crates/sculta-texture/tests/geometry.rs` |
+| INV-6 | `crates/sculta-texture/tests/roots.rs` |
+| INV-7, INV-8 | `crates/sculta-texture/tests/errors.rs` |
+| INV-9 | `crates/sculta-texture/tests/determinism.rs` |
 | INV-11 | `tests/e2e/test_texture_mcp.py` |
-| INV-12 | `crates/forma-texture/tests/render.rs` |
+| INV-12 | `crates/sculta-texture/tests/render.rs` |
 | Tests run on every push | **nothing** until the local gate exists; tracked by FORMA-0003 |
 
 ## 11. Cross-doc impact
 
-- `crates/forma-texture/README.md` (new): usage, texture-set reference and
+- `crates/sculta-texture/README.md` (new): usage, texture-set reference and
   MCP setup.
 - `docs/fork/ROADMAP.md`: FORMA-0001 status, through `roadmap_log`.
 - No upstream document changes. `README.md`, `AGENTS.md`, `SKILL.md` and

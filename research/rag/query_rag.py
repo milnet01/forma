@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stdlib-only hybrid FTS5 BM25 + TF-IDF cosine RAG query engine for forma-print."""
+"""Stdlib-only hybrid FTS5 BM25 + TF-IDF cosine RAG query engine for sculta-print."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_DB_PATH = REPO_ROOT / "research" / "rag" / "forma_print_kb.sqlite"
+DEFAULT_DB_PATH = REPO_ROOT / "research" / "rag" / "sculta_print_kb.sqlite"
 
 STOPWORDS = frozenset(
     {
@@ -223,7 +223,7 @@ def query_kb(
     fault_prefix: str | None = None,
     top_k: int = 5,
 ) -> dict[str, Any]:
-    """Query the forma-print SQLite RAG knowledge base with hybrid BM25 + TF-IDF scoring."""
+    """Query the sculta-print SQLite RAG knowledge base with hybrid BM25 + TF-IDF scoring."""
     t0 = time.perf_counter()
     resolved_db = Path(db_path)
     if conn is None and not resolved_db.exists():
@@ -566,7 +566,7 @@ search = query_kb
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Query the forma-print SQLite FTS5 + TF-IDF RAG knowledge base.")
+    parser = argparse.ArgumentParser(description="Query the sculta-print SQLite FTS5 + TF-IDF RAG knowledge base.")
     parser.add_argument("--query", default="", help="Search query text.")
     parser.add_argument("--domain", choices=["software", "manufacturer", "paper", "report"], default=None)
     parser.add_argument("--tech", default=None, help="Technology filter (e.g. fdm, msla, sla, sls).")
@@ -575,7 +575,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--category", default=None, help="Category or segment filter.")
     parser.add_argument("--fault-prefix", dest="fault_prefix", default=None, help="Fault code prefix filter.")
     parser.add_argument("--top-k", dest="top_k", type=int, default=5, help="Maximum number of results.")
-    parser.add_argument("--db", type=Path, default=DEFAULT_DB_PATH, help="Path to forma_print_kb.sqlite.")
+    parser.add_argument("--db", type=Path, default=DEFAULT_DB_PATH, help="Path to sculta_print_kb.sqlite.")
     parser.add_argument("--json", action="store_true", help="Emit JSON response.")
     args = parser.parse_args(argv)
 

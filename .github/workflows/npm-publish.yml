@@ -22,8 +22,8 @@ jobs:
           targets: wasm32-unknown-unknown
       - name: Install Binaryen (wasm-opt)
         run: sudo apt-get update && sudo apt-get install -y binaryen
-      - name: Build and optimize wasm/forma.wasm from source
-        run: npm run build:wasm && ls -lh wasm/forma.wasm
+      - name: Build and optimize wasm/sculta.wasm from source
+        run: npm run build:wasm && ls -lh wasm/sculta.wasm
       - run: npm test
       - run: npm publish --access public
         env:

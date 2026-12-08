@@ -1,8 +1,8 @@
-# `forma-retopo`: Curvature-Aligned Quad Retopology Feasibility Note
+# `sculta-retopo`: Curvature-Aligned Quad Retopology Feasibility Note
 
 - **Status:** Feasibility Note / Deferred
-- **Target:** Opt-in workspace crate (`crates/forma-retopo`, excluded from `default-members`)
-- **Core Impact:** `0 bytes` on core `forma` / `forma.wasm`, `0 tokens` on core `forma-mcp`
+- **Target:** Opt-in workspace crate (`crates/sculta-retopo`, excluded from `default-members`)
+- **Core Impact:** `0 bytes` on core `sculta` / `sculta.wasm`, `0 tokens` on core `sculta-mcp`
 - **Design Review:** Required before implementation (see [`CONTRIBUTING.md`](../CONTRIBUTING.md))
 
 ---
@@ -17,7 +17,7 @@
 
 ## 2. Feasibility of a Pure-Rust Field-Aligned Quad Remesher
 
-- **Preferred algorithm:** **Instant Meshes** (Jakob et al. 2015 — local Gauss-Seidel relaxation of an extrinsic 4-RoSy orientation field + 4-way position field) fits Forma's zero-heavy-deps pure-Rust architecture far better than QuadriFlow's global min-cost network-flow integer optimization.
+- **Preferred algorithm:** **Instant Meshes** (Jakob et al. 2015 — local Gauss-Seidel relaxation of an extrinsic 4-RoSy orientation field + 4-way position field) fits Sculta's zero-heavy-deps pure-Rust architecture far better than QuadriFlow's global min-cost network-flow integer optimization.
 - **Estimated size:** ~1,500–2,500 LOC working (~2.5k–3.5k LOC hardened for strict `WT=ok NM=0`), ~40–90 KB compiled.
 - **Primary engineering risk:** 70%+ of complexity sits in quad extraction (singularities, T-junctions, non-manifold pinches, and sharp-crease preservation).
-- **Recommendation:** Keep out of `forma-core`; if demand for scan/sculpt edge-flow cleanup grows, build and test it as an **opt-in workspace crate (`crates/forma-retopo`)** without risking core watertightness or binary size.
+- **Recommendation:** Keep out of `sculta-core`; if demand for scan/sculpt edge-flow cleanup grows, build and test it as an **opt-in workspace crate (`crates/sculta-retopo`)** without risking core watertightness or binary size.

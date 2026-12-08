@@ -57,9 +57,9 @@ In Blender's source tree:
 
 ---
 
-## 3. Architecture Decision: Clean-Room Rust Modeling Kernel (`forma`)
+## 3. Architecture Decision: Clean-Room Rust Modeling Kernel (`sculta`)
 
-**Decision:** Build a clean-room, zero-GUI **Rust modeling kernel** (`forma`) rather than slicing Blender's CMake tree, while keeping **stock Blender 5.3.0** as our external baseline and downstream round-trip verification oracle.
+**Decision:** Build a clean-room, zero-GUI **Rust modeling kernel** (`sculta`) rather than slicing Blender's CMake tree, while keeping **stock Blender 5.3.0** as our external baseline and downstream round-trip verification oracle.
 
 **Quantitative rationale:**
 1. **Footprint & latency:** Single native binary (~3–5 MB vs. 953 MB), <5 ms cold start (vs. 673 ms), <15 MB RSS (vs. 223 MB), native binary `.glb`/`.obj`/`.stl` writer in <1 ms (vs. 67 ms Python glTF export).

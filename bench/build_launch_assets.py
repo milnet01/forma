@@ -1,9 +1,9 @@
-"""Generate the complete Forma v0.4 launch video asset pack in `forma/assets/launch/`.
+"""Generate the complete Sculta v0.4 launch video asset pack in `sculta/assets/launch/`.
 
 Produces:
-  1. 6x 1024x1024 4-view studio PNGs (rendered directly by pure-Rust `forma`) + SVG blueprints + STEP/3MF exports
+  1. 6x 1024x1024 4-view studio PNGs (rendered directly by pure-Rust `sculta`) + SVG blueprints + STEP/3MF exports
   2. 3x 1920x1080 dark-mode PRISMATLAS broadcast charts (Hill-Climb Speedup, 12-Model Pareto, Footprint Card)
-  3. Standalone interactive HTML showcase (`forma/docs/showcase.html`)
+  3. Standalone interactive HTML showcase (`sculta/docs/showcase.html`)
 """
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
-FORMA_BIN = ROOT / "target/release/forma"
+SCULTA_BIN = ROOT / "target/release/sculta"
 OUT_DIR = ROOT / "assets/launch"
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -56,11 +56,11 @@ PARTS = [
         ["glb"],
     ),
     (
-        "05_forma_plaque",
+        "05_sculta_plaque",
         """plaque = box(3.6, 1.2, 0.25, z0=0)
   | bevel(vertical, 0.14, segs=3)
   | mat("slate", color=(0.24, 0.30, 0.40), metallic=0.4, roughness=0.45)
-  | add(text3d("FORMA", size=0.58, depth=0.12) | move(0, 0, 0.23) | mat("gold", color=(0.95, 0.76, 0.32), metallic=0.92, roughness=0.2))""",
+  | add(text3d("SCULTA", size=0.58, depth=0.12) | move(0, 0, 0.23) | mat("gold", color=(0.95, 0.76, 0.32), metallic=0.92, roughness=0.2))""",
         ["glb"],
     ),
     (
@@ -78,7 +78,7 @@ def render_parts() -> None:
     print("=== Rendering 6x 1024px Studio PNGs + Blueprints + CAD Exports ===")
     for name, code, exts in PARTS:
         png = OUT_DIR / f"{name}.png"
-        cmd = [str(FORMA_BIN), "eval", "--strict", "--size", "1024", "--render", str(png)]
+        cmd = [str(SCULTA_BIN), "eval", "--strict", "--size", "1024", "--render", str(png)]
         if "svg" in exts:
             cmd += ["--draw", str(OUT_DIR / f"{name}.svg")]
         if "glb" in exts:
@@ -88,7 +88,7 @@ def render_parts() -> None:
         for ext in exts:
             if ext in ("step", "3mf"):
                 subprocess.run(
-                    [str(FORMA_BIN), "eval", "--out", str(OUT_DIR / f"{name}.{ext}"), "-"],
+                    [str(SCULTA_BIN), "eval", "--out", str(OUT_DIR / f"{name}.{ext}"), "-"],
                     input=code, text=True, capture_output=True, check=True,
                 )
         kb = png.stat().st_size / 1024.0
@@ -119,7 +119,7 @@ def build_charts() -> None:
 
     # Chart 1: Kernel Autoresearch Hill-Climb Speedup
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(16, 9), dpi=120, gridspec_kw={"width_ratios": [1.35, 1]})
-    fig.suptitle("FORMA KERNEL AUTORESEARCH HILL-CLIMB  ·  100% PURE RUST", fontsize=22, fontweight="bold", color=TEXT, y=0.95)
+    fig.suptitle("SCULTA KERNEL AUTORESEARCH HILL-CLIMB  ·  100% PURE RUST", fontsize=22, fontweight="bold", color=TEXT, y=0.95)
     iters = ["Iter 0\nBSP Baseline", "Iter 1\nBVH Local", "Iter 2\nMöller Guard", "Iter 3\nZero-HashMap", "Iter 4\nPlane Merge", "v0.4 Batch +\nCoplanar"]
     ms = [1344.51, 550.29, 108.14, 50.11, 40.65, 35.0]
     cols = ["#64748b", "#60a5fa", "#3b82f6", "#2563eb", "#06b6d4", MINT]
@@ -161,10 +161,10 @@ def build_charts() -> None:
     ]
     comp_gain = [15.47, 14.03, 12.77, 6.09, 5.25, 5.02, 3.64, 3.05, 3.04, 2.82, 2.28, 1.94]
     bpy_iou = [1.000, 0.159, 0.973, 0.970, 0.966, 0.968, 0.818, 0.807, 0.651, 0.970, 0.960, 0.167]
-    forma_iou = [1.000, 0.924, 0.980, 0.978, 0.972, 0.972, 0.989, 0.978, 0.965, 0.974, 0.985, 0.661]
+    sculta_iou = [1.000, 0.924, 0.980, 0.978, 0.972, 0.972, 0.989, 0.978, 0.965, 0.974, 0.985, 0.661]
 
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(16, 9), dpi=120, gridspec_kw={"width_ratios": [1.1, 1.1]})
-    fig.suptitle("12 LATE-2026 MODELS · 10 LABS · FORMA vs STOCK BLENDER 5.3 (bpy)", fontsize=21, fontweight="bold", y=0.95)
+    fig.suptitle("12 LATE-2026 MODELS · 10 LABS · SCULTA vs STOCK BLENDER 5.3 (bpy)", fontsize=21, fontweight="bold", y=0.95)
     y = np.arange(len(models))
     bars = ax1.barh(y, comp_gain, color=[MINT if g >= 5 else CYAN for g in comp_gain], height=0.62)
     ax1.set_yticks(y)
@@ -178,7 +178,7 @@ def build_charts() -> None:
         ax1.text(g + 0.25, b.get_y() + b.get_height() / 2, f"{g:.2f}×", va="center", fontsize=11, fontweight="bold", color=GOLD)
 
     ax2.barh(y + 0.18, bpy_iou, height=0.34, label="Stock Blender 5.3 (bpy)", color=CORAL, alpha=0.85)
-    ax2.barh(y - 0.18, forma_iou, height=0.34, label="Forma-Pipe", color=MINT)
+    ax2.barh(y - 0.18, sculta_iou, height=0.34, label="Sculta-Pipe", color=MINT)
     ax2.set_yticks(y)
     ax2.set_yticklabels([""] * len(models))
     ax2.invert_yaxis()
@@ -187,7 +187,7 @@ def build_charts() -> None:
     ax2.set_title("Higher Accuracy Across Every Model Family", fontsize=14, fontweight="bold", pad=12)
     ax2.legend(loc="lower right", facecolor=PANEL, edgecolor="#26334d", fontsize=11)
     ax2.grid(axis="x", color="#23314d", alpha=0.6)
-    for i, fi in enumerate(forma_iou):
+    for i, fi in enumerate(sculta_iou):
         ax2.text(fi + 0.015, i - 0.18, f"{fi:.3f}", va="center", fontsize=10, fontweight="bold", color=TEXT)
 
     plt.tight_layout(rect=[0, 0.02, 1, 0.90])
@@ -197,7 +197,7 @@ def build_charts() -> None:
     # Chart 3: Launch Hero Footprint & Speed Comparison Card
     fig, ax = plt.subplots(figsize=(16, 9), dpi=120)
     ax.axis("off")
-    fig.suptitle("FORMA v0.4 vs STOCK HEADLESS BLENDER 5.3", fontsize=26, fontweight="bold", y=0.93)
+    fig.suptitle("SCULTA v0.4 vs STOCK HEADLESS BLENDER 5.3", fontsize=26, fontweight="bold", y=0.93)
     cards = [
         ("89× FASTER", "14.7 ms vs 1,307 ms", "Cold-start CLI eval + GLB export", CYAN),
         ("800× SMALLER", "1.2 MB vs 953 MB", "Zero-dep static Rust binary", MINT),
@@ -216,7 +216,7 @@ def build_charts() -> None:
         ax.text(x0 + 0.142, y0 + 0.13, sub, ha="center", va="center", fontsize=15, fontweight="bold", color=TEXT, transform=ax.transAxes)
         ax.text(x0 + 0.142, y0 + 0.055, desc, ha="center", va="center", fontsize=11.5, color=MUTED, transform=ax.transAxes)
 
-    fig.savefig(OUT_DIR / "chart_blender_vs_forma_card.png", facecolor=BG)
+    fig.savefig(OUT_DIR / "chart_blender_vs_sculta_card.png", facecolor=BG)
     plt.close(fig)
     print("  Saved 3 broadcast charts to", OUT_DIR)
 
@@ -226,7 +226,7 @@ def build_showcase_html() -> None:
 <html lang="en">
 <head>
 <meta charset="utf-8"/>
-<title>Forma v0.4 — The 1.2 MB Pure-Rust 3D Engine Built for AI Agents</title>
+<title>Sculta v0.4 — The 1.2 MB Pure-Rust 3D Engine Built for AI Agents</title>
 <style>
   :root { --bg:#0b1020; --panel:#131b30; --border:#24324d; --text:#f1f5f9; --muted:#94a3b8; --cyan:#38bdf8; --mint:#34d399; --gold:#fbbf24; }
   * { box-sizing:border-box; }
@@ -251,7 +251,7 @@ def build_showcase_html() -> None:
 </head>
 <body>
 <header>
-  <h1><span>FORMA</span> v0.4 — Watertight 3D Built for AI</h1>
+  <h1><span>SCULTA</span> v0.4 — Watertight 3D Built for AI</h1>
   <div class="sub">A clean-room, 1.2 MB pure-Rust B-rep modeling engine, Unix CLI, 789-token MCP server, GBNF grammar, and 20 KB pure-Rust studio renderer—89× faster and 800× smaller than headless Blender.</div>
   <div class="pills">
     <div class="pill">1.2 MB Static Binary</div>
@@ -273,14 +273,14 @@ def build_showcase_html() -> None:
   | shell(0.12)</pre></div></div>
     <div class="card"><img src="../assets/launch/04_terracotta_mug.png" alt="Terracotta Mug"/><div class="meta"><h3>Terracotta Mug (Hollow Cup + Arc Handle)</h3><pre>mug = cyl(0.6,1.4,z0=0) | add(arc_tube(...))
   | cut(cyl(0.48,1.4,z0=0.14))</pre></div></div>
-    <div class="card"><img src="../assets/launch/05_forma_plaque.png" alt="Forma Plaque"/><div class="meta"><h3>Multi-Material Embossed Plaque (text3d + bevel)</h3><pre>plaque = box(3.6,1.2,0.25,z0=0) | bevel(vertical,0.14,3)
-  | add(text3d("FORMA", size=0.58, depth=0.12))</pre></div></div>
+    <div class="card"><img src="../assets/launch/05_sculta_plaque.png" alt="Sculta Plaque"/><div class="meta"><h3>Multi-Material Embossed Plaque (text3d + bevel)</h3><pre>plaque = box(3.6,1.2,0.25,z0=0) | bevel(vertical,0.14,3)
+  | add(text3d("SCULTA", size=0.58, depth=0.12))</pre></div></div>
     <div class="card"><img src="../assets/launch/06_beveled_enclosure.png" alt="Beveled Enclosure"/><div class="meta"><h3>Anodized Teal Beveled Enclosure (0.4 ms)</h3><pre>enc = box(2.4,1.6,1.0,z0=0) | bevel(vertical,0.15,3)
   | shell(0.15, open_top=true)</pre></div></div>
   </div>
   <h2>Empirical Benchmarks &amp; Autoresearch Progression</h2>
   <div class="charts">
-    <img src="../assets/launch/chart_blender_vs_forma_card.png" alt="Summary Card"/>
+    <img src="../assets/launch/chart_blender_vs_sculta_card.png" alt="Summary Card"/>
     <img src="../assets/launch/chart_hillclimb_speedup.png" alt="Hill-Climb Speedup"/>
     <img src="../assets/launch/chart_12model_pareto.png" alt="12-Model Pareto"/>
   </div>

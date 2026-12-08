@@ -100,7 +100,7 @@ class Meter:
 def trial(gateway, output, encoder):
     run_dir = Path(tempfile.mkdtemp(prefix="gateway-" if gateway else "direct-", dir=output))
     meter = Meter(encoder)
-    initial = dict(geometry=(HERE / "hinge.forma").read_text(), motion=(HERE / "hinge.bd").read_text(),
+    initial = dict(geometry=(HERE / "hinge.sculta").read_text(), motion=(HERE / "hinge.bd").read_text(),
                    goals=["preview"], frames=[0, 24])
     camera_edit = dict(goals=["preview"], frames=[0, 24], revision=1, azimuth=-40)
     start = time.perf_counter()

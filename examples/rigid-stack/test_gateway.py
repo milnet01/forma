@@ -33,7 +33,7 @@ class GatewayTest(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "supply geometry"):
             achieve()
-        built = achieve(geometry=(HERE / "hinge.forma").read_text(),
+        built = achieve(geometry=(HERE / "hinge.sculta").read_text(),
                         motion=(HERE / "hinge.bd").read_text(), frames=[0, 24],
                         preferred_condition="| weld(preserve_parts=true)")
         self.assertEqual(built["revision"], 1)
@@ -61,7 +61,7 @@ class GatewayTest(unittest.TestCase):
 
     def test_scripted_workflow(self):
         client = self.connect("sdk")
-        source = dict(geometry=(HERE / "hinge.forma").read_text(), motion=(HERE / "hinge.bd").read_text())
+        source = dict(geometry=(HERE / "hinge.sculta").read_text(), motion=(HERE / "hinge.bd").read_text())
         first = json.loads(client.call("execute", **source, program="cad()\nvisual()\nanimated()"))
         second = json.loads(client.call("execute", revision=first["revision"],
                                         program="for f in [0,24]:\n    preview(32,f)"))

@@ -17,8 +17,8 @@ set -Eeuo pipefail
 cd "$(dirname "$0")/.."
 
 if [[ -z ${CI:-} ]]; then
-    if [[ -z ${FORMA_GATE_INNER:-} ]] && command -v quiet-machine >/dev/null 2>&1; then
-        exec env FORMA_GATE_INNER=1 quiet-machine run "forma local CI" -- "$PWD/scripts/local-ci.sh" "$@"
+    if [[ -z ${SCULTA_GATE_INNER:-} ]] && command -v quiet-machine >/dev/null 2>&1; then
+        exec env SCULTA_GATE_INNER=1 quiet-machine run "sculta local CI" -- "$PWD/scripts/local-ci.sh" "$@"
     fi
     export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-4}
 fi
@@ -29,22 +29,22 @@ step_clippy() {
 
 step_test() {
     cargo test --locked --release \
-        -p forma-core -p forma-lang -p forma-cli -p forma-mcp -p forma-server -p forma-print \
-        -p forma-texture \
+        -p sculta-core -p sculta-lang -p sculta-cli -p sculta-mcp -p sculta-server -p sculta-print \
+        -p sculta-texture \
         -- --skip test_10000_fuzzed_modeling_operations_zero_crashes_zero_nans
 }
 
-# build:wasm overwrites the tracked wasm/forma.wasm; put the original back
+# build:wasm overwrites the tracked wasm/sculta.wasm; put the original back
 # afterwards, so a local run leaves the tree as it found it.
 # A fresh checkout has no target/ yet; the trap restores on Ctrl-C too.
 step_wasm() {
     local rc=0
     mkdir -p target
-    wasm_saved=$(mktemp target/forma.wasm.XXXXXX)
-    cp -p wasm/forma.wasm "$wasm_saved"
-    trap 'mv -f "$wasm_saved" wasm/forma.wasm' EXIT
+    wasm_saved=$(mktemp target/sculta.wasm.XXXXXX)
+    cp -p wasm/sculta.wasm "$wasm_saved"
+    trap 'mv -f "$wasm_saved" wasm/sculta.wasm' EXIT
     { npm run build:wasm && npm test; } || rc=$?
-    mv -f "$wasm_saved" wasm/forma.wasm
+    mv -f "$wasm_saved" wasm/sculta.wasm
     trap - EXIT
     return "$rc"
 }
@@ -54,7 +54,7 @@ step_paths() {
 }
 
 step_occt() {
-    cargo build --locked --release -p forma-cli
+    cargo build --locked --release -p sculta-cli
     uv run --python 3.12 --with cadquery-ocp python bench/verify_occt_step.py --suite
 }
 

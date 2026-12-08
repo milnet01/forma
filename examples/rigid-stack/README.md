@@ -12,7 +12,7 @@ Configure a stdio MCP client with that Python command and the absolute script pa
 
 ### Build and revise with `achieve`
 
-The default gateway advertises one MCP tool, `achieve`. For the bundled hinge, send the contents of [hinge.forma](hinge.forma) as `geometry` and [hinge.bd](hinge.bd) as `motion`, with `goals=["preview"]`, `frames=[0,24]` and `azimuth=32`. The planner builds the dependencies in order. Forma supplies the parts, Hullyeah bakes maps and per-part collision hulls, BoneDry produces the motion and Jolteon renders the requested frames.
+The default gateway advertises one MCP tool, `achieve`. For the bundled hinge, send the contents of [hinge.sculta](hinge.sculta) as `geometry` and [hinge.bd](hinge.bd) as `motion`, with `goals=["preview"]`, `frames=[0,24]` and `azimuth=32`. The planner builds the dependencies in order. Sculta supplies the parts, Hullyeah bakes maps and per-part collision hulls, BoneDry produces the motion and Jolteon renders the requested frames.
 
 The response includes the session directory, output paths, revision, operations performed and any conditioning repair. For an animated asset, `verified` reports the embedded maps preserved from Hullyeah, attached hull counts by link, and the number of translation and rotation samples per link matched to BoneDry. Each returned preview has passed Jolteon's strict render check and its PNG header has been checked. For a partial goal such as `cad`, animation evidence becomes available when you request the animated asset.
 

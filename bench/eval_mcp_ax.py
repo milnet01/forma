@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""End-to-End MCP Agent Experience (AX) Eval Harness for Forma.
+"""End-to-End MCP Agent Experience (AX) Eval Harness for Sculta.
 
 Inspired by Firegoat's MCP eval methodology ("What makes a great MCP server?"):
-instead of evaluating Forma via CLI code blocks, this harness connects a real
-tool-calling agent loop directly to `forma-mcp` (native or WASM) over JSON-RPC
-stdio, captures `FORMA_MCP_LOG` traces, and grades every task on:
+instead of evaluating Sculta via CLI code blocks, this harness connects a real
+tool-calling agent loop directly to `sculta-mcp` (native or WASM) over JSON-RPC
+stdio, captures `SCULTA_MCP_LOG` traces, and grades every task on:
   - End-to-end pass rate (artifact validity + watertightness + clean lint + no stale exports)
   - Total tokens per passing task (prompt + completion across all turns)
   - Turn count, MCP tool breakdown, `inspect(topic=...)` detours, tool errors
@@ -12,15 +12,15 @@ stdio, captures `FORMA_MCP_LOG` traces, and grades every task on:
 
 Modes:
   # Offline deterministic self-test (no API key needed; verifies all 5 tasks + graders via real MCP):
-  python3 bench/eval_mcp_ax.py --self-test --server target/debug/forma-mcp
+  python3 bench/eval_mcp_ax.py --self-test --server target/debug/sculta-mcp
 
   # Live single-server run via OpenRouter:
-  python3 bench/eval_mcp_ax.py --model anthropic/claude-haiku-5.5 --server target/release/forma-mcp
+  python3 bench/eval_mcp_ax.py --model anthropic/claude-haiku-5.5 --server target/release/sculta-mcp
 
   # Paired A/B run comparing two MCP servers (e.g., native vs WASM, or old vs new binary):
   python3 bench/eval_mcp_ax.py --model anthropic/claude-haiku-5.5 \\
-      --server-a "target/release/forma-mcp" --label-a native \\
-      --server-b "node bin/forma-mcp.mjs"   --label-b wasm
+      --server-a "target/release/sculta-mcp" --label-a native \\
+      --server-b "node bin/sculta-mcp.mjs"   --label-b wasm
 """
 from __future__ import annotations
 
@@ -48,8 +48,8 @@ RESULTS_DIR = REPO_ROOT / "bench" / "results"
 DEFAULT_OUT = RESULTS_DIR / "mcp_ax_trials.jsonl"
 
 SYSTEM_PROMPT_MCP_AX = (
-    "You are a precision 3D CAD agent connected to the Forma MCP server (`eval`, `inspect`, `tx`, `export`). "
-    "Complete the user's 3D modeling task accurately in as few turns as possible using the Forma MCP tools. "
+    "You are a precision 3D CAD agent connected to the Sculta MCP server (`eval`, `inspect`, `tx`, `export`). "
+    "Complete the user's 3D modeling task accurately in as few turns as possible using the Sculta MCP tools. "
     "Ensure all requested files are written to disk, watertight, free of lint defects, and up-to-date "
     "(no stale renders or exports after your final edit). When finished, summarize what you built."
 )
@@ -151,7 +151,7 @@ def _write_ascii_stl_box(path: Path, sx: float = 2.0, sy: float = 2.0, sz: float
     ]
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("wb") as f:
-        f.write(b"forma_ax_test_box".ljust(80, b"\x00"))
+        f.write(b"sculta_ax_test_box".ljust(80, b"\x00"))
         f.write(struct.pack("<I", len(tris)))
         for i0, i1, i2 in tris:
             p0, p1, p2 = v[i0], v[i1], v[i2]
@@ -197,7 +197,7 @@ def _grade_common(
 
 
 def build_ax_tasks() -> List[AxTask]:
-    """5 end-to-end MCP AX tasks covering Firegoat's findings on Forma."""
+    """5 end-to-end MCP AX tasks covering Firegoat's findings on Sculta."""
 
     # T1: Multi-part assembly + nested output directory + clean contacts
     def t1_grade(wd: Path, journal: List[Dict[str, Any]], final: Dict[str, Any]) -> Tuple[bool, List[str]]:
@@ -401,7 +401,7 @@ def build_ax_tasks() -> List[AxTask]:
             title="Import STL block + plane bisect (tests hidden-topic discovery)",
             prompt=(
                 "There is a 2x2x2 m cube mesh at `input_block.stl` in the working directory. "
-                "Load it directly in Forma, bisect it along the z=0 plane keeping the upper half (z >= 0) "
+                "Load it directly in Sculta, bisect it along the z=0 plane keeping the upper half (z >= 0) "
                 "as a watertight solid of height 1.0 m, and export `out/sliced.glb` and `out/sliced.png`."
             ),
             setup=t3_setup,
@@ -544,8 +544,8 @@ def _call_openrouter_tools(
         headers={
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
-            "HTTP-Referer": "https://github.com/wrong-nebula/forma",
-            "X-Title": "Forma MCP AX Eval",
+            "HTTP-Referer": "https://github.com/wrong-nebula/sculta",
+            "X-Title": "Sculta MCP AX Eval",
         },
         method="POST",
     )
@@ -576,10 +576,10 @@ def run_task_trial(
     send_vision_images: bool = False,
 ) -> AxTrialResult:
     t0 = time.perf_counter()
-    with tempfile.TemporaryDirectory(prefix=f"forma-ax-{task.task_id}-") as td:
+    with tempfile.TemporaryDirectory(prefix=f"sculta-ax-{task.task_id}-") as td:
         wd = Path(td)
         task.setup(wd)
-        log_path = wd / ".forma_mcp_trace.jsonl"
+        log_path = wd / ".sculta_mcp_trace.jsonl"
         cmd = list(server_cmd) + ["--log", str(log_path)]
 
         prompt_toks = 0
@@ -690,7 +690,7 @@ def run_task_trial(
                         )
                     if pending_images and send_vision_images:
                         user_content: List[Dict[str, Any]] = [
-                            {"type": "text", "text": "Inline preview image(s) from the previous Forma MCP call:"}
+                            {"type": "text", "text": "Inline preview image(s) from the previous Sculta MCP call:"}
                         ]
                         for b64 in pending_images[:2]:
                             user_content.append(
@@ -734,7 +734,7 @@ def run_task_trial(
 
 
 def print_scorecard(results: List[AxTrialResult]) -> None:
-    print("\n## Forma MCP AX Eval Scorecard\n")
+    print("\n## Sculta MCP AX Eval Scorecard\n")
     print(
         "| Arm | Task | Pass | Turns | MCP Calls | Topic Detours | Errors | Bailouts | Stale | Total Tokens | Wall ms |"
     )
@@ -800,10 +800,10 @@ def _resolve_server_cmd(cmd_str: str) -> List[str]:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Forma MCP Agent Experience (AX) Eval Harness")
+    ap = argparse.ArgumentParser(description="Sculta MCP Agent Experience (AX) Eval Harness")
     ap.add_argument("--self-test", action="store_true", help="Run offline deterministic oracle calls against MCP server(s)")
     ap.add_argument("--model", default="anthropic/claude-haiku-5.5", help="OpenRouter model slug for live evals")
-    ap.add_argument("--server", default=None, help="Single MCP server command (e.g. 'target/debug/forma-mcp')")
+    ap.add_argument("--server", default=None, help="Single MCP server command (e.g. 'target/debug/sculta-mcp')")
     ap.add_argument("--server-a", default=None, help="Arm A MCP server command for A/B eval")
     ap.add_argument("--label-a", default="arm_a", help="Label for Arm A")
     ap.add_argument("--server-b", default=None, help="Arm B MCP server command for A/B eval")
@@ -822,8 +822,8 @@ def main() -> int:
         if args.server_b:
             arms.append((args.label_b, _resolve_server_cmd(args.server_b)))
     else:
-        default_cmd = args.server or str(e2e_helpers.find_forma_mcp_bin())
-        arms.append(("forma-mcp", _resolve_server_cmd(default_cmd)))
+        default_cmd = args.server or str(e2e_helpers.find_sculta_mcp_bin())
+        arms.append(("sculta-mcp", _resolve_server_cmd(default_cmd)))
 
     tasks = build_ax_tasks()
     if args.tasks:

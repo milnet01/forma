@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Forma Wave 4 Marathon Long-Plateau Multi-Track Autoresearch Engine (Google Colab & Local).
+Sculta Wave 4 Marathon Long-Plateau Multi-Track Autoresearch Engine (Google Colab & Local).
 
 Designed for very long unattended marathon runs (`--max-minutes 1440` or `0` for unlimited,
 long plateau patience 50-60, high round caps 300-500, round-robin track interleaving so all
@@ -11,9 +11,9 @@ Orchestrates 3 tracks in round-robin slices (default `--schedule round-robin --s
 or sequentially (`--schedule sequential`), or individually via `--tracks 1,2,3`:
 
   Track 1 — Kernel Speed & Multi-Part Session Autoresearch (`--t1-plateau 60 --t1-max-rounds 500`)
-    - Benchmarks BOTH `cargo run --release -p forma-core --example perf_bench`
+    - Benchmarks BOTH `cargo run --release -p sculta-core --example perf_bench`
       (`TOTAL SUITE SCORE` ms) AND a stateful 10-part assembly session
-      (`forma eval --strict --scene --out ... --render ...`) measuring eval +
+      (`sculta eval --strict --scene --out ... --render ...`) measuring eval +
       observe + multi-part GLB/PNG export latency.
     - Enforces a strict byte-exact GLB & PNG determinism gate + invariant & volume parity.
     - Runs evolutionary parameter/threshold search across tunable kernel knobs
@@ -26,7 +26,7 @@ or sequentially (`--schedule sequential`), or individually via `--tracks 1,2,3`:
       0 invariant regressions, byte-identical GLB/PNG replay).
 
   Track 2 — Adversarial Geometry Soundness & Fuzz Autoresearch (`--t2-plateau 60 --t2-max-rounds 500`)
-    - Runs an evolutionary adversarial geometry stress suite via `forma eval --strict`:
+    - Runs an evolutionary adversarial geometry stress suite via `sculta eval --strict`:
       1. Balanced ±45 deg diagonal fins
       2. 3+ radial fin arrays
       3. Micro-scale 1e-4 m nested/overlapping parts
@@ -38,21 +38,21 @@ or sequentially (`--schedule sequential`), or individually via `--tracks 1,2,3`:
       to `counterexamples/`. When `OPENROUTER_API_KEY` is set, rotates across active
       counterexamples to propose targeted patches against `boolean.rs`, `invariants.rs`,
       `ops.rs`, and `remesh.rs`, verified against BOTH the counterexample bank AND
-      `cargo test --release -p forma-core`.
+      `cargo test --release -p sculta-core`.
 
   Track 3 — Agent-Pilot Token Efficiency & 1-Shot Accuracy Autoresearch (`--t3-plateau 50 --t3-max-rounds 300`)
-    - Offline deterministic token-budget & error-scent scoring: `forma spec` token count,
+    - Offline deterministic token-budget & error-scent scoring: `sculta spec` token count,
       progressive `--topic` tokens, `Scene::observe` multi-part verbosity, GBNF grammar
       size/rules/states, CLI/MCP latency, and an 8-case error-scent quality battery.
     - Online 1-shot accuracy hill-climbing (when `OPENROUTER_API_KEY` is set): evaluates
       `bench/eval_complex_abc.py` tasks and hill-climbs on `SPEC_PIPE` / error hints /
       progressive topics maximizing `1-shot WT=ok + IoU` per token, gated by
-      `cargo test --release -p forma-lang`.
+      `cargo test --release -p sculta-lang`.
 
 Usage:
   python3 bench/colab_autoresearch_w4.py --dry-run --tracks 1,2,3
   python3 bench/colab_autoresearch_w4.py --tracks 1,2,3 --max-minutes 1440 --schedule round-robin \
-      --slice-rounds 10 --resume --drive-dir /content/drive/MyDrive/forma_w4_autoresearch
+      --slice-rounds 10 --resume --drive-dir /content/drive/MyDrive/sculta_w4_autoresearch
 """
 from __future__ import annotations
 
@@ -83,8 +83,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 ROOT = Path(__file__).resolve().parent.parent
 TARGET_DIR = Path(os.environ.get("CARGO_TARGET_DIR") or (ROOT / "target"))
-FORMA_BIN = TARGET_DIR / "release" / "forma"
-FORMA_MCP_BIN = TARGET_DIR / "release" / "forma-mcp"
+SCULTA_BIN = TARGET_DIR / "release" / "sculta"
+SCULTA_MCP_BIN = TARGET_DIR / "release" / "sculta-mcp"
 DEFAULT_LOG_PATH = ROOT / "bench" / "results" / "w4_autoresearch_log.jsonl"
 DEFAULT_PATCHES_DIR = ROOT / "bench" / "results" / "w4_patches"
 
@@ -144,7 +144,7 @@ def get_openrouter_key(drive_dir: Optional[Path] = None) -> Optional[str]:
     candidates: List[Path] = []
     if drive_dir:
         candidates.extend([drive_dir / ".openrouter_key", drive_dir.parent / ".openrouter_key"])
-    candidates.append(Path("/content/drive/MyDrive/forma_w4_autoresearch/.openrouter_key"))
+    candidates.append(Path("/content/drive/MyDrive/sculta_w4_autoresearch/.openrouter_key"))
     for p in candidates:
         try:
             if p.exists():
@@ -204,10 +204,10 @@ class FileTransaction:
 # Build, Test & Perf Bench Runners
 # ---------------------------------------------------------------------------
 
-def build_forma(include_mcp: bool = False) -> Tuple[bool, str]:
-    pkgs = ["-p", "forma-cli"]
+def build_sculta(include_mcp: bool = False) -> Tuple[bool, str]:
+    pkgs = ["-p", "sculta-cli"]
     if include_mcp:
-        pkgs.extend(["-p", "forma-mcp"])
+        pkgs.extend(["-p", "sculta-mcp"])
     p = subprocess.run(
         ["cargo", "build", "--release", *pkgs],
         cwd=str(ROOT),
@@ -219,7 +219,7 @@ def build_forma(include_mcp: bool = False) -> Tuple[bool, str]:
     return (p.returncode == 0), p.stderr[-1500:]
 
 
-def run_rust_tests(package: str = "forma-core") -> Tuple[bool, str]:
+def run_rust_tests(package: str = "sculta-core") -> Tuple[bool, str]:
     p = subprocess.run(
         ["cargo", "test", "--release", "-p", package, "--", "--test-threads=1"],
         cwd=str(ROOT),
@@ -233,7 +233,7 @@ def run_rust_tests(package: str = "forma-core") -> Tuple[bool, str]:
 
 def run_perf_bench() -> Tuple[bool, Dict[str, float], str]:
     p = subprocess.run(
-        ["cargo", "run", "--release", "-p", "forma-core", "--example", "perf_bench"],
+        ["cargo", "run", "--release", "-p", "sculta-core", "--example", "perf_bench"],
         cwd=str(ROOT),
         env=cargo_env(),
         text=True,
@@ -433,8 +433,8 @@ def propose_llm_patch(
         headers={
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
-            "HTTP-Referer": "https://github.com/wrong-nebula/forma",
-            "X-Title": "forma-w4-autoresearch",
+            "HTTP-Referer": "https://github.com/wrong-nebula/sculta",
+            "X-Title": "sculta-w4-autoresearch",
         },
         method="POST",
     )
@@ -527,113 +527,113 @@ TRACK1_KNOBS: List[KernelKnob] = [
     # boolean.rs BVH & batch parameters
     KernelKnob(
         "tri_bvh_max_leaf",
-        "crates/forma-core/src/boolean.rs",
+        "crates/sculta-core/src/boolean.rs",
         r"(if count <= )(\d+)(\s*\{\s*\n\s*return node_idx;)",
         2, 16, True,
     ),
     KernelKnob(
         "pt_bvh_max_leaf",
-        "crates/forma-core/src/boolean.rs",
+        "crates/sculta-core/src/boolean.rs",
         r"(if count <= )(\d+)(\s*\{\s*\n\s*nodes\.push\(PtBvhNode)",
         4, 24, True,
     ),
     KernelKnob(
         "max_batch_tools",
-        "crates/forma-core/src/boolean.rs",
+        "crates/sculta-core/src/boolean.rs",
         r"(const MAX_BATCH_TOOLS:\s*usize\s*=\s*)(\d+)(;)",
         2, 12, True,
     ),
     KernelKnob(
         "max_batch_faces",
-        "crates/forma-core/src/boolean.rs",
+        "crates/sculta-core/src/boolean.rs",
         r"(const MAX_BATCH_FACES:\s*usize\s*=\s*)(\d+)(;)",
         96, 768, True,
     ),
     # uv.rs LSCM CG & packer knobs
     KernelKnob(
         "lscm_cg_max_iters_hi",
-        "crates/forma-core/src/uv.rs",
+        "crates/sculta-core/src/uv.rs",
         r"(let max_iters = \(nf_dof \* 3\)\.clamp\(\d+,\s*)(\d+)(\);)",
         160, 640, True,
     ),
     KernelKnob(
         "lscm_cg_max_iters_lo",
-        "crates/forma-core/src/uv.rs",
+        "crates/sculta-core/src/uv.rs",
         r"(let max_iters = \(nf_dof \* 3\)\.clamp\()(\d+)(,\s*\d+\);)",
         32, 120, True,
     ),
     KernelKnob(
         "uv_perm_trials",
-        "crates/forma-core/src/uv.rs",
+        "crates/sculta-core/src/uv.rs",
         r"(let perm_trials:\s*usize\s*=\s*)(\d+)(;)",
         6, 40, True,
     ),
     KernelKnob(
         "uv_split_fill_thresh",
-        "crates/forma-core/src/uv.rs",
+        "crates/sculta-core/src/uv.rs",
         r"(let split_fill_thresh:\s*f64\s*=\s*)([0-9.]+)(;)",
         0.68, 0.92, False,
     ),
     KernelKnob(
         "uv_split_gain_ratio",
-        "crates/forma-core/src/uv.rs",
+        "crates/sculta-core/src/uv.rs",
         r"(let split_gain_ratio:\s*f64\s*=\s*)([0-9.]+)(;)",
         0.84, 0.98, False,
     ),
     # remesh.rs Taubin & volume calibration knobs
     KernelKnob(
         "taubin_lambda",
-        "crates/forma-core/src/remesh.rs",
+        "crates/sculta-core/src/remesh.rs",
         r"(let taubin_lambda:\s*f64\s*=\s*)([0-9.]+)(;)",
         0.12, 0.48, False,
     ),
     KernelKnob(
         "taubin_mu",
-        "crates/forma-core/src/remesh.rs",
+        "crates/sculta-core/src/remesh.rs",
         r"(let taubin_mu:\s*f64\s*=\s*-)([0-9.]+)(;)",
         0.14, 0.52, False,
     ),
     KernelKnob(
         "taubin_passes",
-        "crates/forma-core/src/remesh.rs",
+        "crates/sculta-core/src/remesh.rs",
         r"(let taubin_passes:\s*usize\s*=\s*)(\d+)(;)",
         1, 3, True,
     ),
     KernelKnob(
         "vol_cal_gain",
-        "crates/forma-core/src/remesh.rs",
+        "crates/sculta-core/src/remesh.rs",
         r"(let vol_cal_gain:\s*f64\s*=\s*)([0-9.]+)(;)",
         0.75, 1.10, False,
     ),
     # ops.rs QEM decimation knobs
     KernelKnob(
         "qem_aabb_pad",
-        "crates/forma-core/src/ops.rs",
+        "crates/sculta-core/src/ops.rs",
         r"(let qem_aabb_pad:\s*f64\s*=\s*)([0-9.]+)(;)",
         0.08, 0.80, False,
     ),
     KernelKnob(
         "qem_len_pen",
-        "crates/forma-core/src/ops.rs",
+        "crates/sculta-core/src/ops.rs",
         r"(let len_pen = \(pu - pv\)\.len_sq\(\) \* )([0-9.eE-]+)(;)",
         1e-12, 1e-8, False, True,
     ),
     # render.rs edge angle threshold
     KernelKnob(
         "render_edge_cos_deg",
-        "crates/forma-core/src/render.rs",
+        "crates/sculta-core/src/render.rs",
         r"(let cos_thresh = )([0-9.]+)(f64\.to_radians\(\)\.cos\(\);)",
         18.0, 32.0, False,
     ),
 ]
 
 TRACK1_LLM_FILES = [
-    "crates/forma-core/src/boolean.rs",
-    "crates/forma-core/src/uv.rs",
-    "crates/forma-core/src/remesh.rs",
-    "crates/forma-core/src/ops.rs",
-    "crates/forma-core/src/render.rs",
-    "crates/forma-core/src/scene.rs",
+    "crates/sculta-core/src/boolean.rs",
+    "crates/sculta-core/src/uv.rs",
+    "crates/sculta-core/src/remesh.rs",
+    "crates/sculta-core/src/ops.rs",
+    "crates/sculta-core/src/render.rs",
+    "crates/sculta-core/src/scene.rs",
 ]
 
 
@@ -677,7 +677,7 @@ def eval_session_10_part(repeats: int = 2, check_determinism: bool = True) -> Tu
             t0 = time.perf_counter()
             r = subprocess.run(
                 [
-                    str(FORMA_BIN),
+                    str(SCULTA_BIN),
                     "eval",
                     "--strict",
                     "--scene",
@@ -715,7 +715,7 @@ def eval_session_10_part(repeats: int = 2, check_determinism: bool = True) -> Tu
             out_png2 = tdp / "session_10_replay.png"
             r2 = subprocess.run(
                 [
-                    str(FORMA_BIN),
+                    str(SCULTA_BIN),
                     "eval",
                     "--strict",
                     "--scene",
@@ -1040,7 +1040,7 @@ part = core | add(fins) | cut(cyl(0.22, 1.6, segs=20, z0=-0.2)) | unwrap({uv_ang
 def run_adversarial_case(case: AdversarialCase, timeout_s: float = 30.0) -> Dict[str, Any]:
     with tempfile.TemporaryDirectory() as td:
         out_glb = Path(td) / f"{case.case_id}.glb"
-        cmd = [str(FORMA_BIN), "eval", "--strict"]
+        cmd = [str(SCULTA_BIN), "eval", "--strict"]
         if case.expect_uv:
             cmd.extend(["--out", str(out_glb)])
         t0 = time.perf_counter()
@@ -1145,7 +1145,7 @@ def run_adversarial_case(case: AdversarialCase, timeout_s: float = 30.0) -> Dict
 
 
 def minimize_counterexample(case: AdversarialCase) -> AdversarialCase:
-    """Delta-minimize a failing Forma-Pipe script by dropping trailing pipe stages if still failing."""
+    """Delta-minimize a failing Sculta-Pipe script by dropping trailing pipe stages if still failing."""
     lines = [l for l in case.script.splitlines() if l.strip()]
     best_script = case.script
     # Try removing trailing `| op(...)` lines from the final statement
@@ -1195,10 +1195,10 @@ def save_counterexample(ce_dir: Path, case: AdversarialCase, result: Dict[str, A
     ce_dir.mkdir(parents=True, exist_ok=True)
     sig = sha256_bytes(case.script.encode())[:10]
     stem = f"{case.category}_{case.case_id}_{sig}"
-    forma_path = ce_dir / f"{stem}.forma"
+    sculta_path = ce_dir / f"{stem}.sculta"
     meta_path = ce_dir / f"{stem}.json"
-    if not forma_path.exists():
-        forma_path.write_text(case.script.rstrip() + "\n")
+    if not sculta_path.exists():
+        sculta_path.write_text(case.script.rstrip() + "\n")
     meta = {
         "case_id": case.case_id,
         "category": case.category,
@@ -1210,14 +1210,14 @@ def save_counterexample(ce_dir: Path, case: AdversarialCase, result: Dict[str, A
         "recorded_at": utc_now_iso(),
     }
     meta_path.write_text(json.dumps(meta, indent=2))
-    return forma_path
+    return sculta_path
 
 
 def load_counterexample_bank(ce_dir: Path) -> List[AdversarialCase]:
     if not ce_dir.exists():
         return []
     bank: List[AdversarialCase] = []
-    for fp in sorted(ce_dir.glob("*.forma")):
+    for fp in sorted(ce_dir.glob("*.sculta")):
         mp = fp.with_suffix(".json")
         meta = json.loads(mp.read_text()) if mp.exists() else {}
         bank.append(
@@ -1234,14 +1234,14 @@ def load_counterexample_bank(ce_dir: Path) -> List[AdversarialCase]:
 def pick_t2_target_file(category: str, error_msg: str) -> str:
     err_l = error_msg.lower()
     if "remesh" in err_l or "voxel" in err_l:
-        return "crates/forma-core/src/remesh.rs"
+        return "crates/sculta-core/src/remesh.rs"
     if "non-manifold" in err_l or "watertight" in err_l or "invariant" in err_l:
         if "boolean" in err_l or category in ("diagonal_45_fins", "radial_fin_arrays", "micro_scale_1e4", "curved_tool_csg"):
-            return "crates/forma-core/src/boolean.rs"
-        return "crates/forma-core/src/invariants.rs"
+            return "crates/sculta-core/src/boolean.rs"
+        return "crates/sculta-core/src/invariants.rs"
     if "bevel" in err_l or "shell" in err_l or "bisect" in err_l or "loft" in err_l:
-        return "crates/forma-core/src/ops.rs"
-    return "crates/forma-core/src/boolean.rs"
+        return "crates/sculta-core/src/ops.rs"
+    return "crates/sculta-core/src/boolean.rs"
 
 
 # ===========================================================================
@@ -1285,15 +1285,15 @@ ERROR_SCENT_BATTERY: List[Tuple[str, List[str], Optional[str], Tuple[str, ...]]]
 
 
 def probe_mcp_latency() -> Optional[float]:
-    """Measure forma-mcp JSON-RPC initialize + tools/list latency if binary exists."""
-    if not FORMA_MCP_BIN.exists():
+    """Measure sculta-mcp JSON-RPC initialize + tools/list latency if binary exists."""
+    if not SCULTA_MCP_BIN.exists():
         return None
     req1 = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "w4", "version": "1"}}})
     req2 = json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
     payload = req1 + "\n" + req2 + "\n"
     t0 = time.perf_counter()
     try:
-        r = subprocess.run([str(FORMA_MCP_BIN)], input=payload, text=True, capture_output=True, timeout=10)
+        r = subprocess.run([str(SCULTA_MCP_BIN)], input=payload, text=True, capture_output=True, timeout=10)
         ms = (time.perf_counter() - t0) * 1000.0
         if r.returncode == 0 and '"eval"' in r.stdout:
             return round(ms, 2)
@@ -1305,25 +1305,25 @@ def probe_mcp_latency() -> Optional[float]:
 def eval_track3_offline() -> Tuple[bool, Dict[str, Any]]:
     # 1. Main spec token count + latency
     t0 = time.perf_counter()
-    r_spec = subprocess.run([str(FORMA_BIN), "spec"], text=True, capture_output=True, timeout=15)
+    r_spec = subprocess.run([str(SCULTA_BIN), "spec"], text=True, capture_output=True, timeout=15)
     spec_ms = (time.perf_counter() - t0) * 1000.0
     if r_spec.returncode != 0:
-        return False, {"error": f"forma spec failed: {r_spec.stderr[:200]}"}
+        return False, {"error": f"sculta spec failed: {r_spec.stderr[:200]}"}
     spec_text = r_spec.stdout.strip()
     spec_tokens = count_tokens(spec_text)
 
     # 2. Progressive topic token counts
     topic_tokens: Dict[str, int] = {}
     for topic in ("deform", "curves", "uv", "remesh", "scene"):
-        rt = subprocess.run([str(FORMA_BIN), "spec", "--topic", topic], text=True, capture_output=True, timeout=15)
+        rt = subprocess.run([str(SCULTA_BIN), "spec", "--topic", topic], text=True, capture_output=True, timeout=15)
         if rt.returncode != 0:
-            return False, {"error": f"forma spec --topic {topic} failed: {rt.stderr[:160]}"}
+            return False, {"error": f"sculta spec --topic {topic} failed: {rt.stderr[:160]}"}
         topic_tokens[topic] = count_tokens(rt.stdout.strip())
 
     # 3. GBNF grammar size / rules / production states
-    r_gbnf = subprocess.run([str(FORMA_BIN), "spec", "--gbnf"], text=True, capture_output=True, timeout=15)
+    r_gbnf = subprocess.run([str(SCULTA_BIN), "spec", "--gbnf"], text=True, capture_output=True, timeout=15)
     if r_gbnf.returncode != 0:
-        return False, {"error": f"forma spec --gbnf failed: {r_gbnf.stderr[:160]}"}
+        return False, {"error": f"sculta spec --gbnf failed: {r_gbnf.stderr[:160]}"}
     gbnf_text = r_gbnf.stdout
     gbnf_rules = len(re.findall(r"^[a-zA-Z0-9_-]+\s*::=", gbnf_text, re.MULTILINE))
     gbnf_alts = gbnf_text.count(" | ") + gbnf_rules
@@ -1334,7 +1334,7 @@ def eval_track3_offline() -> Tuple[bool, Dict[str, Any]]:
     eval_ms_list: List[float] = []
     for name, code in TRACK3_OBSERVE_SCRIPTS:
         te0 = time.perf_counter()
-        reval = subprocess.run([str(FORMA_BIN), "eval", "--strict"], input=code, text=True, capture_output=True, timeout=20)
+        reval = subprocess.run([str(SCULTA_BIN), "eval", "--strict"], input=code, text=True, capture_output=True, timeout=20)
         ems = (time.perf_counter() - te0) * 1000.0
         if reval.returncode != 0 or "WT=ok" not in reval.stdout:
             return False, {"error": f"observe probe '{name}' failed: {reval.stderr[:180]}"}
@@ -1348,7 +1348,7 @@ def eval_track3_offline() -> Tuple[bool, Dict[str, Any]]:
     scent_details: Dict[str, Any] = {}
     for ename, cli_args, stdin_src, keywords in ERROR_SCENT_BATTERY:
         re_err = subprocess.run(
-            [str(FORMA_BIN), *cli_args],
+            [str(SCULTA_BIN), *cli_args],
             input=stdin_src,
             text=True,
             capture_output=True,
@@ -1400,16 +1400,16 @@ def eval_track3_offline() -> Tuple[bool, Dict[str, Any]]:
 
 
 def eval_track3_online_1shot(api_key: str, model: str, max_tasks: int = 5) -> Tuple[bool, Dict[str, Any]]:
-    """Evaluate 1-shot Forma-Pipe accuracy (WT=ok + IoU) per spec token on eval_complex_abc tasks."""
+    """Evaluate 1-shot Sculta-Pipe accuracy (WT=ok + IoU) per spec token on eval_complex_abc tasks."""
     sys.path.insert(0, str(ROOT / "bench"))
     try:
         import eval_complex_abc as abc_mod  # type: ignore
     except Exception as exc:
         return False, {"error": f"could not import eval_complex_abc: {exc}"}
 
-    r_spec = subprocess.run([str(FORMA_BIN), "spec"], text=True, capture_output=True, timeout=15)
+    r_spec = subprocess.run([str(SCULTA_BIN), "spec"], text=True, capture_output=True, timeout=15)
     if r_spec.returncode != 0:
-        return False, {"error": "forma spec failed"}
+        return False, {"error": "sculta spec failed"}
     spec_text = r_spec.stdout.strip()
     spec_tokens = count_tokens(spec_text)
 
@@ -1425,8 +1425,8 @@ def eval_track3_online_1shot(api_key: str, model: str, max_tasks: int = 5) -> Tu
             # Build reference mesh on the fly
             ref_glb = tdp / f"{task.id}_ref.glb"
             r_ref = subprocess.run(
-                [str(FORMA_BIN), "eval", "--strict", "--out", str(ref_glb)],
-                input=task.ref_forma,
+                [str(SCULTA_BIN), "eval", "--strict", "--out", str(ref_glb)],
+                input=task.ref_sculta,
                 text=True,
                 capture_output=True,
                 timeout=30,
@@ -1435,8 +1435,8 @@ def eval_track3_online_1shot(api_key: str, model: str, max_tasks: int = 5) -> Tu
                 continue
 
             sys_prompt = (
-                "You are an expert 3D CAD modeling agent using Forma-Pipe.\n"
-                "Output ONLY a single fenced ```forma code block that builds the requested watertight solid.\n\n"
+                "You are an expert 3D CAD modeling agent using Sculta-Pipe.\n"
+                "Output ONLY a single fenced ```sculta code block that builds the requested watertight solid.\n\n"
                 + spec_text
             )
             body = json.dumps(
@@ -1457,8 +1457,8 @@ def eval_track3_online_1shot(api_key: str, model: str, max_tasks: int = 5) -> Tu
                 headers={
                     "Authorization": f"Bearer {api_key}",
                     "Content-Type": "application/json",
-                    "HTTP-Referer": "https://github.com/wrong-nebula/forma",
-                    "X-Title": "forma-w4-track3",
+                    "HTTP-Referer": "https://github.com/wrong-nebula/sculta",
+                    "X-Title": "sculta-w4-track3",
                 },
                 method="POST",
             )
@@ -1472,12 +1472,12 @@ def eval_track3_online_1shot(api_key: str, model: str, max_tasks: int = 5) -> Tu
                 continue
 
             comp_tokens.append(count_tokens(reply))
-            m_code = re.search(r"```(?:forma|forma-pipe|pipe)?\s*\n(.*?)```", reply, re.DOTALL)
+            m_code = re.search(r"```(?:sculta|sculta-pipe|pipe)?\s*\n(.*?)```", reply, re.DOTALL)
             code = (m_code.group(1) if m_code else reply).strip()
 
             cand_glb = tdp / f"{task.id}_cand.glb"
             r_c = subprocess.run(
-                [str(FORMA_BIN), "eval", "--strict", "--out", str(cand_glb)],
+                [str(SCULTA_BIN), "eval", "--strict", "--out", str(cand_glb)],
                 input=code,
                 text=True,
                 capture_output=True,
@@ -1540,7 +1540,7 @@ class CheckpointManager:
         self.report_path = out_dir / "w4_report.md"
         self.chart_path = out_dir / "w4_progression.png"
         self.ce_dir = out_dir / "counterexamples"
-        self.tar_path = out_dir.parent / "forma_w4_winners.tar.gz"
+        self.tar_path = out_dir.parent / "sculta_w4_winners.tar.gz"
         self.log_rows: List[Dict[str, Any]] = []
         self.state: Dict[str, Any] = {
             "started_at": utc_now_iso(),
@@ -1643,7 +1643,7 @@ class CheckpointManager:
             "track1": self.state["track1"],
             "track2": {k: v for k, v in self.state["track2"].items() if k != "known_ce_sigs"},
             "track3": self.state["track3"],
-            "counterexample_count": len(list(self.ce_dir.glob("*.forma"))) if self.ce_dir.exists() else 0,
+            "counterexample_count": len(list(self.ce_dir.glob("*.sculta"))) if self.ce_dir.exists() else 0,
             "final_gate": self.state.get("final_gate", {}),
             "total_logged_rounds": len(self.log_rows),
         }
@@ -1651,7 +1651,7 @@ class CheckpointManager:
     def build_markdown_report(self) -> str:
         s = self.build_summary()
         lines = [
-            "# Forma Wave 4 Long-Plateau Autoresearch Report",
+            "# Sculta Wave 4 Long-Plateau Autoresearch Report",
             "",
             f"- **Started:** `{s['started_at']}`",
             f"- **Updated:** `{s['updated_at']}`",
@@ -1726,7 +1726,7 @@ class CheckpointManager:
         t3_rows = [r for r in self.log_rows if r.get("track") == 3]
 
         fig, axes = plt.subplots(1, 3, figsize=(16, 4.6), dpi=130)
-        fig.suptitle("Forma Wave 4 Long-Plateau Autoresearch Progression", fontsize=13, fontweight="bold")
+        fig.suptitle("Sculta Wave 4 Long-Plateau Autoresearch Progression", fontsize=13, fontweight="bold")
 
         # Track 1
         ax = axes[0]
@@ -1785,7 +1785,7 @@ class CheckpointManager:
     def write_tarball(self) -> Path:
         self.out_dir.mkdir(parents=True, exist_ok=True)
         with tarfile.open(self.tar_path, "w:gz") as tf:
-            tf.add(self.out_dir, arcname="forma_w4_out")
+            tf.add(self.out_dir, arcname="sculta_w4_out")
         return self.tar_path
 
     def mirror_to_drive(self) -> None:
@@ -1945,7 +1945,7 @@ def run_track1(
         reason = ""
         with FileTransaction([target_path]) as tx:
             target_path.write_text(new_src)
-            ok_b, err_b = build_forma()
+            ok_b, err_b = build_sculta()
             if not ok_b:
                 reason = f"compile err: {(err_b.splitlines()[-1] if err_b else 'build failed')[:100]}"
             else:
@@ -2126,7 +2126,7 @@ def run_track2(
             metrics_str = (
                 f"Active counterexample failures={active_failures}/{len(ce_bank)}, "
                 f"target failure: {top_case.case_id} ({top_case.category}) -> {top_fail.get('error')}\n"
-                f"Minimal failing Forma-Pipe script:\n{top_case.script}"
+                f"Minimal failing Sculta-Pipe script:\n{top_case.script}"
             )
             try:
                 hyp, new_src = propose_llm_patch(
@@ -2148,7 +2148,7 @@ def run_track2(
             if new_src:
                 with FileTransaction([target_path]) as tx:
                     target_path.write_text(new_src)
-                    ok_b, err_b = build_forma()
+                    ok_b, err_b = build_sculta()
                     if not ok_b:
                         reason = f"compile err: {(err_b.splitlines()[-1] if err_b else 'err')[:95]}"
                     else:
@@ -2159,14 +2159,14 @@ def run_track2(
                             and new_canon_res["failures"] <= best_snap["failures"]
                             and new_canon_res["panics"] == 0
                         ):
-                            ok_t, out_t = run_rust_tests("forma-core")
+                            ok_t, out_t = run_rust_tests("sculta-core")
                             if ok_t:
                                 kept = True
                                 tx.commit()
                                 reason = (
                                     f"KEEP CEGAR FIX! bank {active_failures}->{new_bank_res['failures']} | "
                                     f"canon {new_canon_res['passed']}/{new_canon_res['total']} | "
-                                    f"forma-core tests PASS ({hyp[:55]})"
+                                    f"sculta-core tests PASS ({hyp[:55]})"
                                 )
                                 active_failures = new_bank_res["failures"]
                                 best_snap = {k: v for k, v in new_canon_res.items() if k != "results"}
@@ -2175,7 +2175,7 @@ def run_track2(
                                 t2["plateau"] = 0
                                 ckpt.save_winning_patch(2, r_idx, label)
                             else:
-                                reason = f"forma-core test gate failed: {out_t.splitlines()[-1][:90]}"
+                                reason = f"sculta-core test gate failed: {out_t.splitlines()[-1][:90]}"
                         else:
                             reason = (
                                 f"fix did not strictly reduce failures "
@@ -2296,8 +2296,8 @@ def run_track3(
         return False
 
     t3_targets = [
-        "crates/forma-lang/src/lib.rs",
-        "crates/forma-lang/src/pipeline.rs",
+        "crates/sculta-lang/src/lib.rs",
+        "crates/sculta-lang/src/pipeline.rs",
     ]
     history: List[str] = list(t3.get("history", []))[-24:]
     slice_done = 0
@@ -2326,9 +2326,9 @@ def run_track3(
                 rel_file=rel_file,
                 src=target_path.read_text(),
                 objective=(
-                    "Improve Forma-Pipe SPEC_PIPE clarity/compactness, progressive spec_topic docs, "
+                    "Improve Sculta-Pipe SPEC_PIPE clarity/compactness, progressive spec_topic docs, "
                     "or actionable error-hint diagnostics to maximize 1-shot WT=ok + IoU per token "
-                    "while keeping SPEC_PIPE <= 620 o200k tokens and all `forma-lang` tests passing."
+                    "while keeping SPEC_PIPE <= 620 o200k tokens and all `sculta-lang` tests passing."
                 ),
                 metrics_summary=metrics_str,
                 history=history,
@@ -2353,13 +2353,13 @@ def run_track3(
         reason = ""
         with FileTransaction([target_path]) as tx:
             target_path.write_text(new_src)
-            ok_b, err_b = build_forma()
+            ok_b, err_b = build_sculta()
             if not ok_b:
                 reason = f"compile err: {(err_b.splitlines()[-1] if err_b else 'err')[:95]}"
             else:
-                ok_lt, out_lt = run_rust_tests("forma-lang")
+                ok_lt, out_lt = run_rust_tests("sculta-lang")
                 if not ok_lt:
-                    reason = f"forma-lang test fail: {(out_lt.splitlines()[-1] if out_lt else 'fail')[:95]}"
+                    reason = f"sculta-lang test fail: {(out_lt.splitlines()[-1] if out_lt else 'fail')[:95]}"
                 else:
                     ok_off, cand_off = eval_track3_offline()
                     if not ok_off:
@@ -2443,7 +2443,7 @@ def parse_tracks(spec: str) -> List[int]:
 
 def build_arg_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
-        description="Forma Wave 4 Marathon Long-Plateau Multi-Track Autoresearch Engine (Colab & Local).",
+        description="Sculta Wave 4 Marathon Long-Plateau Multi-Track Autoresearch Engine (Colab & Local).",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     ap.add_argument("--tracks", default="1,2,3", help="Comma-separated tracks to execute (subset of 1,2,3).")
@@ -2492,7 +2492,7 @@ def main() -> None:
     if args.out_dir:
         out_dir = Path(args.out_dir)
     elif Path("/content").exists():
-        out_dir = Path("/content/forma_w4_out")
+        out_dir = Path("/content/sculta_w4_out")
     else:
         out_dir = ROOT / "bench" / "results" / "w4_out"
 
@@ -2509,7 +2509,7 @@ def main() -> None:
 
     budget_str = "UNLIMITED" if args.max_minutes <= 0 else f"{args.max_minutes:.0f}m ({args.max_minutes/60.0:.1f}h)"
     print("======================================================================", flush=True)
-    print("  FORMA WAVE 4 MARATHON LONG-PLATEAU MULTI-TRACK AUTORESEARCH ENGINE", flush=True)
+    print("  SCULTA WAVE 4 MARATHON LONG-PLATEAU MULTI-TRACK AUTORESEARCH ENGINE", flush=True)
     print(
         f"  Tracks={tracks} | Schedule={args.schedule} (slice={args.slice_rounds}) | Budget={budget_str} "
         f"| CPUs={os.cpu_count()} | DryRun={args.dry_run}",
@@ -2530,8 +2530,8 @@ def main() -> None:
         print(f"[RESUME] {'Restored previous checkpoint state' if resumed else 'No existing checkpoint found; starting fresh'}", flush=True)
 
     # Initial release build
-    print("\n[BUILD] Building release `forma-cli`...", flush=True)
-    ok_b, err_b = build_forma(include_mcp=False)
+    print("\n[BUILD] Building release `sculta-cli`...", flush=True)
+    ok_b, err_b = build_sculta(include_mcp=False)
     if not ok_b:
         raise SystemExit(f"Initial release build failed:\n{err_b}")
 
@@ -2569,21 +2569,21 @@ def main() -> None:
         return
 
     # Final verification gate across crates
-    print("\n--- FINAL GATE: cargo test --release -p forma-core & forma-lang ---", flush=True)
-    ok_core, out_core = run_rust_tests("forma-core")
-    ok_lang, out_lang = run_rust_tests("forma-lang")
+    print("\n--- FINAL GATE: cargo test --release -p sculta-core & sculta-lang ---", flush=True)
+    ok_core, out_core = run_rust_tests("sculta-core")
+    ok_lang, out_lang = run_rust_tests("sculta-lang")
     ckpt.state["final_gate"] = {
-        "forma_core_tests": "PASS" if ok_core else "FAIL",
-        "forma_lang_tests": "PASS" if ok_lang else "FAIL",
+        "sculta_core_tests": "PASS" if ok_core else "FAIL",
+        "sculta_lang_tests": "PASS" if ok_lang else "FAIL",
         "total_elapsed_s": elapsed_s,
     }
     chart_p = ckpt.render_charts()
     ckpt.save_and_mirror(build_tar=True)
 
     print("\n======================================================================", flush=True)
-    print(f"  FORMA WAVE 4 AUTORESEARCH COMPLETE in {elapsed_s}s", flush=True)
-    print(f"  forma-core tests : {'PASS' if ok_core else 'FAIL'}", flush=True)
-    print(f"  forma-lang tests : {'PASS' if ok_lang else 'FAIL'}", flush=True)
+    print(f"  SCULTA WAVE 4 AUTORESEARCH COMPLETE in {elapsed_s}s", flush=True)
+    print(f"  sculta-core tests : {'PASS' if ok_core else 'FAIL'}", flush=True)
+    print(f"  sculta-lang tests : {'PASS' if ok_lang else 'FAIL'}", flush=True)
     print(f"  Report           : {ckpt.report_path}", flush=True)
     print(f"  Charts           : {chart_p or 'skipped (matplotlib not installed)'}", flush=True)
     print(f"  Tarball          : {ckpt.tar_path}", flush=True)
@@ -2592,9 +2592,9 @@ def main() -> None:
     print("======================================================================", flush=True)
     if not ok_core or not ok_lang:
         if not ok_core:
-            print("forma-core test output:\n" + out_core, flush=True)
+            print("sculta-core test output:\n" + out_core, flush=True)
         if not ok_lang:
-            print("forma-lang test output:\n" + out_lang, flush=True)
+            print("sculta-lang test output:\n" + out_lang, flush=True)
         sys.exit(1)
 
 

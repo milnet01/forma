@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8"/>
-<title>Forma v0.4.6 — Pure-Rust 3D Polyhedral Engine Built for AI Agents</title>
+<title>Sculta v0.4 — The 1.2 MB Pure-Rust 3D Engine Built for AI Agents</title>
 <style>
   :root { --bg:#0b1020; --panel:#131b30; --border:#24324d; --text:#f1f5f9; --muted:#94a3b8; --cyan:#38bdf8; --mint:#34d399; --gold:#fbbf24; }
   * { box-sizing:border-box; }
@@ -27,15 +27,15 @@
 </head>
 <body>
 <header>
-  <h1><span>FORMA</span> v0.4.6 — Watertight 3D Built for AI</h1>
-  <div class="sub">A ~1.7 MB native (~0.8 MB WASM) pure-Rust polyhedral modeling engine, Unix CLI, 723-token MCP server, GBNF grammar, and zero-GPU studio renderer — ~77×–89× faster and ~530× smaller than headless Blender.</div>
+  <h1><span>SCULTA</span> v0.4 — Watertight 3D Built for AI</h1>
+  <div class="sub">A clean-room, 1.2 MB pure-Rust B-rep modeling engine, Unix CLI, 789-token MCP server, GBNF grammar, and 20 KB pure-Rust studio renderer—89× faster and 800× smaller than headless Blender.</div>
   <div class="pills">
-    <div class="pill">~1.7 MB Native · ~0.8 MB WASM</div>
-    <div class="pill">16.9 ms Cold-Start GLB</div>
+    <div class="pill">1.2 MB Static Binary</div>
+    <div class="pill">14.7 ms Cold-Start GLB</div>
     <div class="pill">5.4 ms 5-Hole Batch Flange</div>
     <div class="pill">12/12 Models Beat bpy</div>
-    <div class="pill">723-Token MCP Schema</div>
-    <div class="pill">GLB · STEP · 3MF · STL · OBJ · BLEND · SVG · PNG</div>
+    <div class="pill">789-Token MCP Schema</div>
+    <div class="pill">GLB · STEP · 3MF · STL · OBJ · SVG · PNG</div>
   </div>
 </header>
 <main>
@@ -49,14 +49,14 @@
   | shell(0.12)</pre></div></div>
     <div class="card"><img src="../assets/launch/04_terracotta_mug.png" alt="Terracotta Mug"/><div class="meta"><h3>Terracotta Mug (Hollow Cup + Arc Handle)</h3><pre>mug = cyl(0.6,1.4,z0=0) | add(arc_tube(...))
   | cut(cyl(0.48,1.4,z0=0.14))</pre></div></div>
-    <div class="card"><img src="../assets/launch/05_forma_plaque.png" alt="Forma Plaque"/><div class="meta"><h3>Multi-Material Embossed Plaque (text3d + bevel)</h3><pre>plaque = box(3.6,1.2,0.25,z0=0) | bevel(vertical,0.14,3)
-  | add(text3d("FORMA", size=0.58, depth=0.12))</pre></div></div>
+    <div class="card"><img src="../assets/launch/05_sculta_plaque.png" alt="Sculta Plaque"/><div class="meta"><h3>Multi-Material Embossed Plaque (text3d + bevel)</h3><pre>plaque = box(3.6,1.2,0.25,z0=0) | bevel(vertical,0.14,3)
+  | add(text3d("SCULTA", size=0.58, depth=0.12))</pre></div></div>
     <div class="card"><img src="../assets/launch/06_beveled_enclosure.png" alt="Beveled Enclosure"/><div class="meta"><h3>Anodized Teal Beveled Enclosure (0.4 ms)</h3><pre>enc = box(2.4,1.6,1.0,z0=0) | bevel(vertical,0.15,3)
   | shell(0.15, open_top=true)</pre></div></div>
   </div>
   <h2>Empirical Benchmarks &amp; Autoresearch Progression</h2>
   <div class="charts">
-    <img src="../assets/launch/chart_blender_vs_forma_card.png" alt="Summary Card"/>
+    <img src="../assets/launch/chart_blender_vs_sculta_card.png" alt="Summary Card"/>
     <img src="../assets/launch/chart_hillclimb_speedup.png" alt="Hill-Climb Speedup"/>
     <img src="../assets/launch/chart_12model_pareto.png" alt="12-Model Pareto"/>
   </div>

@@ -17,7 +17,7 @@ export async function writeBlendFromGlbBytes(glbBytes, outPath) {
   const absOut = resolve(outPath);
   await mkdir(dirname(absOut), { recursive: true });
 
-  const tmpGlb = join(tmpdir(), `forma_blend_bridge_${process.pid}_${++seq}.glb`);
+  const tmpGlb = join(tmpdir(), `sculta_blend_bridge_${process.pid}_${++seq}.glb`);
   await writeFile(tmpGlb, glbBytes);
 
   const py =

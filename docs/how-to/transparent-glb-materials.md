@@ -1,12 +1,12 @@
 # Export transparent materials to GLB
 
-Use two white spheres and two opaque marker bars to compare alpha blending with light transmission. The spheres have the same geometry and roughness. The bars sit behind them in Forma's front view, so their colors and the gap between them show where the background contributes to the image.
+Use two white spheres and two opaque marker bars to compare alpha blending with light transmission. The spheres have the same geometry and roughness. The bars sit behind them in Sculta's front view, so their colors and the gap between them show where the background contributes to the image.
 
 From the repository root, run the bundled WASM CLI with Node.js.
 
 ```sh
-node bin/forma.mjs eval --strict --scene --out transparency.glb \
-  --render transparency-front.png --view front --size 720 <<'FORMA'
+node bin/sculta.mjs eval --strict --scene --out transparency.glb \
+  --render transparency-front.png --view front --size 720 <<'SCULTA'
 alpha_only = sphere(1, at=(-1.35, 0, 0))
   | mat("alpha_only", color=(1, 1, 1), alpha=0.25, transmission=0, roughness=0.2)
 
@@ -18,7 +18,7 @@ upper_marker = box(5.2, 0.25, 0.95, at=(0, 1.5, 0.5))
 
 lower_marker = box(5.2, 0.25, 0.95, at=(0, 1.5, -0.5))
   | mat("lower_marker", color=(0.95, 0.32, 0.08))
-FORMA
+SCULTA
 ```
 
 ## Check the exported materials
@@ -51,10 +51,10 @@ The GLB lists `KHR_materials_transmission` in `extensionsUsed`. For the right sp
 
 ## Compare the previews
 
-Open `transparency-front.png` to see Forma's software preview. The marker colors and the horizontal gap are visible through both spheres. Forma previews transmission-only materials using an alpha-blend approximation.
+Open `transparency-front.png` to see Sculta's software preview. The marker colors and the horizontal gap are visible through both spheres. Sculta previews transmission-only materials using an alpha-blend approximation.
 
 Open the same `transparency.glb` in the [Khronos glTF Sample Viewer](https://github.khronos.org/glTF-Sample-Viewer-Release/) using a WebGL 2 browser. Face the marker bars with the teal bar above the orange bar and the spheres in front.
 
-In the tested [Khronos Viewer build](https://github.com/KhronosGroup/glTF-Sample-Viewer-Release/commit/76cf7976126b9a42a88d6e9c77cec22f2a288a03), the marker colors were visible through both spheres with the default environment and a straight-on camera. The divider stayed sharper through the alpha sphere and appeared softer through the transmission sphere. Forma's front preview kept the divider distinct through both.
+In the tested [Khronos Viewer build](https://github.com/KhronosGroup/glTF-Sample-Viewer-Release/commit/76cf7976126b9a42a88d6e9c77cec22f2a288a03), the marker colors were visible through both spheres with the default environment and a straight-on camera. The divider stayed sharper through the alpha sphere and appeared softer through the transmission sphere. Sculta's front preview kept the divider distinct through both.
 
 These materials describe mesh surfaces. Alpha blends surface coverage, and `KHR_materials_transmission` describes light passing through a thin surface. Volumetric steam needs a renderer that can model scattering through a volume. [Khronos transmission extension](https://github.com/KhronosGroup/glTF/blob/main/extensions/2.0/Khronos/KHR_materials_transmission/README.md)

@@ -1,0 +1,18 @@
+[package]
+name = "sculta-mcp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "sculta-mcp"
+path = "src/main.rs"
+
+[dependencies]
+sculta-core = { path = "../sculta-core" }
+sculta-lang = { path = "../sculta-lang" }
+serde_json = "1.0"
+
+[lints]
+workspace = true

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic stdlib-only RAG knowledge base builder for forma-print.
+"""Deterministic stdlib-only RAG knowledge base builder for sculta-print.
 
 Reads:
   - research/corpus/software.jsonl
@@ -9,7 +9,7 @@ Reads:
   - research/schemas/rag_chunks.schema.json
 
 Builds:
-  - research/rag/forma_print_kb.sqlite (atomic <db>.tmp -> VACUUM -> integrity_check -> os.replace)
+  - research/rag/sculta_print_kb.sqlite (atomic <db>.tmp -> VACUUM -> integrity_check -> os.replace)
   - Optional research/rag/chunks.jsonl via --emit-chunks-jsonl
 """
 
@@ -29,7 +29,7 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RESEARCH_DIR = REPO_ROOT / "research"
-DEFAULT_DB_PATH = RESEARCH_DIR / "rag" / "forma_print_kb.sqlite"
+DEFAULT_DB_PATH = RESEARCH_DIR / "rag" / "sculta_print_kb.sqlite"
 DEFAULT_CHUNKS_JSONL_PATH = RESEARCH_DIR / "rag" / "chunks.jsonl"
 SCHEMA_PATH = RESEARCH_DIR / "schemas" / "rag_chunks.schema.json"
 
@@ -161,7 +161,7 @@ def infer_software_tech(rec: dict[str, Any]) -> list[str]:
                 rec.get("output_formats"),
                 rec.get("cli_or_api_flags"),
                 rec.get("three_mf_metadata_schema"),
-                rec.get("relevance_to_forma_print"),
+                rec.get("relevance_to_sculta_print"),
             ]
         )
     ).lower()
@@ -186,7 +186,7 @@ def infer_paper_tech(rec: dict[str, Any]) -> list[str]:
                 rec.get("title"),
                 rec.get("summary"),
                 rec.get("key_algorithm"),
-                rec.get("relevance_to_forma_print"),
+                rec.get("relevance_to_sculta_print"),
             ]
         )
     ).lower()
@@ -429,8 +429,8 @@ def chunk_software(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
         text_arch = (
             f"Software: {name} ({cat}).\n"
             f"3MF & Metadata Schema: {rec['three_mf_metadata_schema']}\n"
-            f"Architectural Lessons for forma-print: {rec['architectural_lessons_for_forma_print']}\n"
-            f"Relevance to forma-print: {rec['relevance_to_forma_print']}"
+            f"Architectural Lessons for sculta-print: {rec['architectural_lessons_for_sculta_print']}\n"
+            f"Relevance to sculta-print: {rec['relevance_to_sculta_print']}"
         )
         chunks.append(
             make_chunk(
@@ -508,7 +508,7 @@ def chunk_manufacturers(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
             f"Manufacturer: {name} (id={eid}, segment={segment}, technologies={', '.join(rec['technologies'])}).\n"
             f"Representative models: {', '.join(rec['representative_models'])}.\n"
             f"Availability notes: {rec['availability_notes']}\n"
-            f"Relevance to forma-print: {rec['relevance_to_forma_print']}"
+            f"Relevance to sculta-print: {rec['relevance_to_sculta_print']}"
         )
         chunks.append(
             make_chunk(
@@ -676,7 +676,7 @@ def chunk_papers(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
         text_alg = (
             f"Paper: {title} ({rec['year']}, category={cat}, id={rec['doi_or_arxiv_id']}).\n"
             f"Key Algorithm: {rec['key_algorithm']}\n"
-            f"Relevance to forma-print: {rec['relevance_to_forma_print']}"
+            f"Relevance to sculta-print: {rec['relevance_to_sculta_print']}"
         )
         chunks.append(
             make_chunk(
@@ -684,7 +684,7 @@ def chunk_papers(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 domain="paper",
                 entity_id=eid,
                 title=title,
-                section="Key Algorithm & Forma-Print Relevance",
+                section="Key Algorithm & Sculta-Print Relevance",
                 text=text_alg,
                 source_url=rec["url"],
                 metadata=dict(meta),
@@ -1025,7 +1025,7 @@ def build_database(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Build forma-print deterministic SQLite FTS5 + TF-IDF RAG DB.")
+    parser = argparse.ArgumentParser(description="Build sculta-print deterministic SQLite FTS5 + TF-IDF RAG DB.")
     parser.add_argument("--db", type=Path, default=DEFAULT_DB_PATH, help="Output SQLite DB path.")
     parser.add_argument(
         "--emit-chunks-jsonl",

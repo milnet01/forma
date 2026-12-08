@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://forma-print.local/schemas/papers.schema.json",
-  "title": "Forma-Print Academic Paper Record",
+  "$id": "https://sculta-print.local/schemas/papers.schema.json",
+  "title": "Sculta-Print Academic Paper Record",
   "description": "Schema for mesh optimization and 3D-modeling-for-3D-printing academic papers in research/corpus/papers.jsonl.",
   "type": "object",
   "additionalProperties": false,
@@ -16,7 +16,7 @@
     "url",
     "summary",
     "key_algorithm",
-    "relevance_to_forma_print",
+    "relevance_to_sculta_print",
     "source_verified"
   ],
   "properties": {
@@ -91,11 +91,11 @@
       "pattern": "\\S",
       "description": "Concrete algorithmic formulation (data structures, objective, geometric criteria)."
     },
-    "relevance_to_forma_print": {
+    "relevance_to_sculta_print": {
       "type": "string",
       "minLength": 20,
       "pattern": "\\S",
-      "description": "Engineering mapping to forma-print DFM checks, orientation, export, or Tier 2/3 ops."
+      "description": "Engineering mapping to sculta-print DFM checks, orientation, export, or Tier 2/3 ops."
     },
     "source_verified": {
       "type": "boolean",

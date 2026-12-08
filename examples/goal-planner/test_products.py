@@ -14,7 +14,7 @@ sys.path.insert(0, str(HERE.parent / "rigid-stack"))
 from stack import Client
 
 
-BOX = {"engine": "forma", "code": "part = box(1,2,0.5)", "output": "shape.glb"}
+BOX = {"engine": "sculta", "code": "part = box(1,2,0.5)", "output": "shape.glb"}
 CAMERA = ('\ncamera(fov=36) | frame(fill=0.62,az=32,el=25)\nenv("studio_3point")'
           '\nrender(engine="fast",res=(128,128),tone="agx")')
 STILL = {"engine": "jolteon", "code": 'import("${mesh}")' + CAMERA, "output": "still.png"}
@@ -52,7 +52,7 @@ class NativeGoals(unittest.TestCase):
 
     def test_all_nonempty_engine_subsets(self):
         seed = self.artifact(self.achieve(goals=["seed"], products={"seed": BOX}), "seed")
-        definitions = {"forma": BOX, "bonedry": TREE,
+        definitions = {"sculta": BOX, "bonedry": TREE,
                        "hullyeah": {"engine": "hullyeah", "code": 'asset = load("${original}") | fix_normals()',
                                     "output": "fixed.glb"},
                        "jolteon": {"engine": "jolteon", "code": 'part = box(1,2,0.5)' + CAMERA, "output": "still.png"}}
@@ -69,7 +69,7 @@ class NativeGoals(unittest.TestCase):
         variants = [dict(STILL, code='import("${photo_source}")' + CAMERA), STILL]
         products = {"poster": variants, "mesh": BOX, "unused": TREE}
         plan = self.achieve(goals=["poster"], products=products, plan_only=True)
-        self.assertEqual([(n["goal"], n["engine"]) for n in plan["plan"]], [("mesh", "forma"), ("poster", "jolteon")])
+        self.assertEqual([(n["goal"], n["engine"]) for n in plan["plan"]], [("mesh", "sculta"), ("poster", "jolteon")])
         self.assertEqual(plan["revision"], 0)
         built = self.achieve(goals=["poster"], products=products)
         self.assertEqual(built["ran"], ["mesh", "poster"])
@@ -78,7 +78,7 @@ class NativeGoals(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "cycle"):
             self.achieve(goals=["mesh"], products={"mesh": dict(BOX, code="${mesh}")})
         with self.assertRaisesRegex(ValueError, "nonempty file"):
-            self.achieve(goals=["broken"], products={"broken": {"engine": "forma", "calls":
+            self.achieve(goals=["broken"], products={"broken": {"engine": "sculta", "calls":
                          [{"tool": "inspect", "args": {"topic": "scene"}}], "output": "missing.glb"}})
         with self.assertRaisesRegex(ValueError, "PNG sizes"):
             self.achieve(goals=["bad_size"], products={"bad_size": dict(STILL, png_size=[64, 64])})
@@ -110,7 +110,7 @@ class NativeGoals(unittest.TestCase):
         result = self.achieve(goals=["inspect_clip"], products={"inspect_clip": {
             "engine": "hullyeah", "calls": [
                 {"tool": "eval", "args": {"code": 'asset = load("${animated}")'}}, {"tool": "inspect"}]}},
-            geometry=(recipe / "hinge.forma").read_text(), motion=(recipe / "hinge.bd").read_text())
+            geometry=(recipe / "hinge.sculta").read_text(), motion=(recipe / "hinge.bd").read_text())
         self.assertEqual(result["verified"]["samples_matching_motion_per_link"], 25)
         self.assertTrue(result["products"]["inspect_clip"]["text"])
 

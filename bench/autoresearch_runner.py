@@ -1,13 +1,13 @@
-"""Autonomous Karpathy-style Autoresearch Hill-Climber for `forma-core`.
+"""Autonomous Karpathy-style Autoresearch Hill-Climber for `sculta-core`.
 
 Continuously proposes targeted algorithmic optimizations to a chosen Rust kernel file
-(e.g. `crates/forma-core/src/boolean.rs`, `mesh.rs`, `render.rs`, `invariants.rs`),
+(e.g. `crates/sculta-core/src/boolean.rs`, `mesh.rs`, `render.rs`, `invariants.rs`),
 compiles in release mode, measures median latency via `perf_bench`, verifies strict
 invariants via `kernel_tests` + 11,000-op `fuzz_invariants` + byte-identical `.glb`
 determinism, and keeps ONLY verified speedups (>= 2% faster, 0 invariant regressions).
 
 Usage:
-  python3 bench/autoresearch_runner.py --target crates/forma-core/src/boolean.rs --iters 10 --model anthropic/claude-opus-5.5
+  python3 bench/autoresearch_runner.py --target crates/sculta-core/src/boolean.rs --iters 10 --model anthropic/claude-opus-5.5
   python3 bench/autoresearch_runner.py --dry-run   # Just measure baseline & verify all gates
 """
 from __future__ import annotations
@@ -25,8 +25,8 @@ from typing import Optional, Tuple
 from eval_baseline import load_api_key
 from eval_matrix import call_openrouter_level
 
-FORMA_ROOT = Path(__file__).resolve().parent.parent
-LOG_FILE = FORMA_ROOT / "bench/results/autoresearch_log.jsonl"
+SCULTA_ROOT = Path(__file__).resolve().parent.parent
+LOG_FILE = SCULTA_ROOT / "bench/results/autoresearch_log.jsonl"
 
 
 def cargo_env() -> dict:
@@ -39,8 +39,8 @@ def cargo_env() -> dict:
 
 def run_perf_bench() -> Tuple[bool, float, str]:
     p = subprocess.run(
-        ["cargo", "run", "--release", "--offline", "-p", "forma-core", "--example", "perf_bench"],
-        cwd=str(FORMA_ROOT),
+        ["cargo", "run", "--release", "--offline", "-p", "sculta-core", "--example", "perf_bench"],
+        cwd=str(SCULTA_ROOT),
         env=cargo_env(),
         text=True,
         capture_output=True,
@@ -56,8 +56,8 @@ def run_perf_bench() -> Tuple[bool, float, str]:
 
 def verify_all_rust_gates() -> Tuple[bool, str]:
     p = subprocess.run(
-        ["cargo", "test", "--release", "--offline", "-p", "forma-core", "--", "--test-threads=1"],
-        cwd=str(FORMA_ROOT),
+        ["cargo", "test", "--release", "--offline", "-p", "sculta-core", "--", "--test-threads=1"],
+        cwd=str(SCULTA_ROOT),
         env=cargo_env(),
         text=True,
         capture_output=True,
@@ -116,7 +116,7 @@ def propose_patch(
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--target", default="crates/forma-core/src/boolean.rs")
+    ap.add_argument("--target", default="crates/sculta-core/src/boolean.rs")
     ap.add_argument("--iters", type=int, default=5)
     ap.add_argument("--model", default="anthropic/claude-opus-5.5")
     ap.add_argument("--min-gain-pct", type=float, default=2.0)
@@ -135,7 +135,7 @@ def main() -> None:
         return
 
     api_key = load_api_key()
-    target_path = FORMA_ROOT / args.target
+    target_path = SCULTA_ROOT / args.target
     backup_path = target_path.with_suffix(target_path.suffix + ".ar_bak")
     history = []
 
