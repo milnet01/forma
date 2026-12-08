@@ -938,6 +938,27 @@ fn detect_cylinders(
     (cylinders, claimed)
 }
 
+fn face_surface_point(mesh: &PolyMesh, fi: usize, centroid: Vec3, tolerance: f64) -> Vec3 {
+    let mut largest = None;
+    let mut largest_area_sq = 0.0;
+    for [a, b, c] in mesh.triangulate_face(fi) {
+        let (a, b, c) = (mesh.verts[a], mesh.verts[b], mesh.verts[c]);
+        let area_sq = (b - a).cross(c - a).len_sq();
+        if !area_sq.is_finite() || area_sq <= 0.0 {
+            continue;
+        }
+        let closest = crate::spatial::closest_pt_on_tri(centroid, a, b, c);
+        if (centroid - closest).len_sq() <= tolerance * tolerance {
+            return centroid;
+        }
+        if area_sq > largest_area_sq {
+            largest_area_sq = area_sq;
+            largest = Some((a + b + c) / 3.0);
+        }
+    }
+    largest.unwrap_or(centroid)
+}
+
 fn detect_symmetry(
     mesh: &PolyMesh,
     face_valid: &[bool],
@@ -1371,9 +1392,18 @@ pub fn extract_features(mesh: &PolyMesh) -> MeshFeatures {
     });
     planes.truncate(16);
 
-    let symmetry = detect_symmetry(mesh, &face_valid, &face_a, &face_c, &bb, diag);
+    let surface_c: Vec<Vec3> = (0..nf)
+        .map(|fi| {
+            if face_valid[fi] && mesh.faces[fi].verts.len() > 3 {
+                face_surface_point(mesh, fi, face_c[fi], (diag * 1e-9).max(1e-12))
+            } else {
+                face_c[fi]
+            }
+        })
+        .collect();
+    let symmetry = detect_symmetry(mesh, &face_valid, &face_a, &surface_c, &bb, diag);
     let wall_thickness =
-        estimate_wall_thickness(mesh, &face_valid, &face_n, &face_a, &face_c, total_area, diag);
+        estimate_wall_thickness(mesh, &face_valid, &face_n, &face_a, &surface_c, total_area, diag);
 
     MeshFeatures {
         bbox_min: bb.min.to_array(),

@@ -316,17 +316,43 @@ fn inset_and_bevel_preserve_materials_and_weld_syncs_uvs() {
     assert_eq!(bev.materials.len(), 1);
     assert!(bev.faces.iter().all(|f| f.mat_id == 0));
 
-    // weld_and_clean must keep f.uvs.len() == f.verts.len() when collapsing coincident vertices
-    let mut m = make_box(1.0, 1.0, 1.0, 1);
-    let dup = m.add_vert(m.verts[m.faces[0].verts[0]]);
-    m.faces[0].verts.push(dup);
-    m.faces[0].uvs = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.0, 0.0]]
-        .into_iter()
+    let mut m = b.clone();
+    m.faces[0].uvs = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    m.faces[0].colors = vec![
+        [1.0, 0.0, 0.0, 1.0],
+        [0.0, 1.0, 0.0, 1.0],
+        [0.0, 0.0, 1.0, 1.0],
+        [1.0, 1.0, 0.0, 1.0],
+    ];
+    let expected = m.faces[0].clone();
+    let positions: Vec<_> = expected
+        .verts
+        .iter()
+        .map(|&i| m.verts[i].to_array())
         .collect();
+    let dup = m.add_vert(m.verts[expected.verts[0]]);
+    m.faces[0].verts.push(dup);
+    m.faces[0].uvs.push([0.25, 0.75]);
+    m.faces[0].colors.push([1.0, 0.0, 1.0, 0.5]);
     m.weld_and_clean(1e-6);
-    assert_eq!(m.faces[0].uvs.len(), m.faces[0].verts.len());
+    let face = &m.faces[0];
+    assert_eq!(face.uvs, expected.uvs);
+    assert_eq!(face.colors, expected.colors);
+    assert_eq!(face.tags, expected.tags);
+    assert_eq!(face.lineage, expected.lineage);
+    assert_eq!(face.op_id, expected.op_id);
+    assert_eq!(face.mat_id, expected.mat_id);
+    assert_eq!(face.surface, expected.surface);
+    assert_eq!(
+        face.verts
+            .iter()
+            .map(|&i| m.verts[i].to_array())
+            .collect::<Vec<_>>(),
+        positions
+    );
+    assert_eq!(m.materials[0].name, "copper");
+    assert_eq!(m.materials[0].color, [0.8, 0.45, 0.25, 1.0]);
 }
-
 #[test]
 fn remove_part_keeps_last_modified_on_remaining_part_and_step_triangulates_nonplanar_quads() {
     use sculta_core::export::write_step_bytes_with_unit;

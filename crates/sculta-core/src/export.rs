@@ -276,7 +276,9 @@ fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64) -> Vec<PackedGlbP
                     } else {
                         triplanar_uv(v, proj_n)
                     };
-                    Some(uv)
+                    // glTF's V axis points down; Sculta's unwrap is V-up, so flip it here
+                    // (without this every UV triangle arrives mirrored in Blender and other glTF tools).
+                    Some([uv[0], 1.0 - uv[1]])
                 } else {
                     None
                 };

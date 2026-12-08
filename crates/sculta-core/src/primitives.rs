@@ -256,8 +256,8 @@ pub fn make_torus(major_r: f64, minor_r: f64, major_segs: usize, minor_segs: usi
     if !major_r.is_finite() || !minor_r.is_finite() || major_r <= 1e-9 || minor_r <= 1e-9 {
         return PolyMesh::new();
     }
-    let major_segs = major_segs.clamp(6, 96);
-    let minor_segs = minor_segs.clamp(4, 48);
+    let major_segs = major_segs.clamp(3, 96);
+    let minor_segs = minor_segs.clamp(3, 48);
     let mut m = PolyMesh::new();
     let mut rings = Vec::with_capacity(major_segs);
     for i in 0..major_segs {
@@ -308,7 +308,7 @@ pub fn make_revolve(profile: &[(f64, f64)], segs: usize, op_id: u32) -> Result<P
             "revolve: profile point {i} ({r}, {z}) has a negative radius; radii must be >= 0 (the profile is (r, z) on one side of the axis)"
         ));
     }
-    let segs = segs.clamp(6, 128);
+    let segs = segs.clamp(3, 128);
     // Clean consecutive duplicates and build explicit list starting/ending at r=0 if needed
     let mut pts: Vec<(f64, f64)> = Vec::new();
     for &(r, z) in profile {
@@ -693,7 +693,7 @@ pub fn make_pipe(r_out: f64, r_in: f64, height: f64, segs: usize, op_id: u32) ->
     if height <= 1e-6 {
         return Err("pipe height must be positive".into());
     }
-    let segs = segs.clamp(6, 128);
+    let segs = segs.clamp(3, 128);
     let hz = height * 0.5;
     let mut m = PolyMesh::new();
     let mut ob = Vec::with_capacity(segs);
@@ -1163,6 +1163,16 @@ pub fn make_sheet(
     Ok(m)
 }
 
+/// Rings per pitch that `make_thread` keeps for the trapezoid profile.
+pub const THREAD_RINGS_PER_PITCH: usize = 8;
+/// Upper bound on thread rings (256 turns at full resolution; 2048 x 96 segs < 200k verts).
+pub const THREAD_MAX_RINGS: usize = 2048;
+
+/// Number of z rings `make_thread` uses: 8 per pitch, at least 8, at most `THREAD_MAX_RINGS`.
+pub fn thread_ring_count(turns: f64) -> usize {
+    ((turns * THREAD_RINGS_PER_PITCH as f64).ceil() as usize).clamp(8, THREAD_MAX_RINGS)
+}
+
 /// Watertight 3D-printable helical screw thread shaft aligned with Z (z in [0, pitch * turns]).
 /// Uses smooth trapezoidal V-thread radial displacement with clean entry/exit runout tapers.
 pub fn make_thread(
@@ -1188,8 +1198,8 @@ pub fn make_thread(
     }
     let segs = segs_per_turn.clamp(12, 96);
     let height = pitch * turns;
-    let rings_per_pitch = 8usize;
-    let n_rings = ((turns * rings_per_pitch as f64).ceil() as usize).clamp(8, 128);
+    // Keep 8 rings per pitch for any length (the old cap of 128 rings aliased the helix past 16 turns).
+    let n_rings = thread_ring_count(turns);
     let depth = r_major - r_minor;
 
     let mut m = PolyMesh::new();

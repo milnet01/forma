@@ -1,8 +1,8 @@
 //! UV projection after modelling ends (spec §4.3 `project`).
 //!
-//! Coordinates are model units divided by `tile`. `v` is negated relative to the spec's
-//! formulas because glTF puts `v = 0` at the top of a picture: negating it keeps pictures
-//! upright on walls. Spans, and so real-world scale (INV-4), are unchanged.
+//! Coordinates are model units divided by `tile`, with `v` up as in the spec's formulas.
+//! Core's glTF export writes `1 - v`, because glTF puts `v = 0` at the top of a picture,
+//! so pictures stay upright on walls. Spans, and so real-world scale (INV-4), are unchanged.
 
 use crate::texset::{Axis, MaterialTex, Projection};
 use sculta_core::math::Vec3;
@@ -82,7 +82,7 @@ fn box_uv(p: Vec3, n: Vec3, tile: f64) -> [f32; 2] {
     } else {
         (-q.x * n.y.signum(), q.z)
     };
-    [u as f32, (-v) as f32]
+    [u as f32, v as f32]
 }
 
 /// Basis `(e1, e2, axis)` for the cylinder axis, right-handed.
@@ -123,7 +123,7 @@ fn cylinder_uvs(corners: &[Vec3], n: Vec3, center: Vec3, axis: Axis, tile: f64) 
             } else {
                 theta
             };
-            [(theta * dist / tile) as f32, (-h / tile) as f32]
+            [(theta * dist / tile) as f32, (h / tile) as f32]
         })
         .collect()
 }

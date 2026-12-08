@@ -807,60 +807,18 @@ impl PolyMesh {
         }
     }
 
-    /// Weld duplicate vertices within `tol` using a deterministic O(N log N) X-sorted spatial sweep
-    /// (zero HashMaps, zero per-cell heap allocations), drop degenerate faces, and compact vertices.
+    /// Weld vertices within `tol` using a deterministic X-sorted sweep with a lazy Y/Z index,
+    /// drop degenerate faces, and compact vertices.
     pub fn weld_and_clean(&mut self, tol: f64) {
         let nv = self.verts.len();
         if nv == 0 {
             return;
         }
-        let tol_sq = tol * tol;
-        // Inline `x` into sort key so 99% of sort comparisons avoid indirect `verts[idx]` cache misses.
-        let mut order: Vec<(f64, u32)> = self
-            .verts
-            .iter()
-            .enumerate()
-            .map(|(i, v)| (v.x, i as u32))
-            .collect();
-        let verts = &self.verts;
-        order.sort_unstable_by(|&(ax, ai), &(bx, bi)| {
-            ax.total_cmp(&bx).then_with(|| {
-                let va = verts[ai as usize];
-                let vb = verts[bi as usize];
-                va.y.total_cmp(&vb.y)
-                    .then_with(|| va.z.total_cmp(&vb.z))
-                    .then_with(|| ai.cmp(&bi))
-            })
-        });
-
-        let mut remap: Vec<usize> = vec![0; nv];
-        let mut new_verts: Vec<Vec3> = Vec::with_capacity(nv);
-        // `new_verts` is emitted in non-decreasing X order, so scanning backwards stops as soon as `p.x - q.x > tol`.
-        for &(_, orig_u32) in &order {
-            let orig_i = orig_u32 as usize;
-            let p = verts[orig_i];
-            let mut found = None;
-            let mut k = new_verts.len();
-            while k > 0 {
-                k -= 1;
-                let q = new_verts[k];
-                if p.x - q.x > tol {
-                    break;
-                }
-                if (p - q).len_sq() <= tol_sq {
-                    found = Some(k);
-                    break;
-                }
-            }
-            if let Some(ni) = found {
-                remap[orig_i] = ni;
-            } else {
-                let ni = new_verts.len();
-                new_verts.push(p);
-                remap[orig_i] = ni;
-            }
-        }
-
+        let WeldRemap {
+            verts: new_verts,
+            remap,
+            ..
+        } = weld_remap(&self.verts, tol);
         self.verts = new_verts;
         let mut clean_faces: Vec<Face> = Vec::with_capacity(self.faces.len());
         for mut f in self.faces.drain(..) {
@@ -986,9 +944,182 @@ impl PolyMesh {
     }
 }
 
+struct WeldRemap {
+    verts: Vec<Vec3>,
+    remap: Vec<usize>,
+    #[cfg(test)]
+    index_attempts: usize,
+    #[cfg(test)]
+    indexed_at: Option<usize>,
+}
+
+// Long enough that ordinary sweeps never pay the index's hashing cost.
+const WELD_SCAN_WINDOW: usize = 2048;
+
+struct WeldIndex {
+    h: f64,
+    heads: HashMap<(i64, i64), usize>,
+    prev: Vec<usize>,
+    last_x: f64,
+}
+
+impl WeldIndex {
+    fn new(verts: &[Vec3], tol: f64, reps: &[Vec3]) -> Option<Self> {
+        let h = 4.0 * tol;
+        if !tol.is_finite() || tol <= 0.0 || !(tol * tol).is_normal() || !h.is_finite() {
+            return None;
+        }
+        // Four-tolerance cells retain rounded matches; bounded quotients limit division error to 2^-13.
+        let limit = (1u64 << 40) as f64;
+        if !verts.iter().all(|p| {
+            let y = p.y / h;
+            let z = p.z / h;
+            p.is_finite() && y.is_finite() && z.is_finite() && y.abs() <= limit && z.abs() <= limit
+        }) {
+            return None;
+        }
+        let mut index = Self {
+            h,
+            heads: HashMap::with_capacity(reps.len()),
+            prev: Vec::with_capacity(reps.len()),
+            last_x: reps.last().map_or(f64::NEG_INFINITY, |p| p.x),
+        };
+        for (i, &p) in reps.iter().enumerate() {
+            index.insert(p, i);
+        }
+        Some(index)
+    }
+
+    fn key(&self, p: Vec3) -> (i64, i64) {
+        ((p.y / self.h).floor() as i64, (p.z / self.h).floor() as i64)
+    }
+
+    fn insert(&mut self, p: Vec3, i: usize) {
+        debug_assert_eq!(self.prev.len(), i);
+        let previous = self.heads.insert(self.key(p), i).unwrap_or(usize::MAX);
+        self.prev.push(previous);
+        self.last_x = p.x;
+    }
+
+    fn find(&self, p: Vec3, reps: &[Vec3], tol: f64, tol_sq: f64) -> Option<usize> {
+        if p.x - self.last_x > tol {
+            return None;
+        }
+        let (y, z) = self.key(p);
+        let mut found: Option<usize> = None;
+        for dy in -1..=1 {
+            for dz in -1..=1 {
+                let mut k = self
+                    .heads
+                    .get(&(y + dy, z + dz))
+                    .copied()
+                    .unwrap_or(usize::MAX);
+                while k != usize::MAX {
+                    let q = reps[k];
+                    if p.x - q.x > tol {
+                        break;
+                    }
+                    if (p - q).len_sq() <= tol_sq {
+                        // The latest emitted representative wins, not the first bucket visited.
+                        found = Some(found.map_or(k, |best| best.max(k)));
+                        break;
+                    }
+                    k = self.prev[k];
+                }
+            }
+        }
+        found
+    }
+}
+
+fn weld_remap(verts: &[Vec3], tol: f64) -> WeldRemap {
+    let nv = verts.len();
+    let tol_sq = tol * tol;
+    // Inline `x` into sort key so 99% of sort comparisons avoid indirect `verts[idx]` cache misses.
+    let mut order: Vec<(f64, u32)> = verts
+        .iter()
+        .enumerate()
+        .map(|(i, v)| (v.x, i as u32))
+        .collect();
+    order.sort_unstable_by(|&(ax, ai), &(bx, bi)| {
+        ax.total_cmp(&bx).then_with(|| {
+            let va = verts[ai as usize];
+            let vb = verts[bi as usize];
+            va.y.total_cmp(&vb.y)
+                .then_with(|| va.z.total_cmp(&vb.z))
+                .then_with(|| ai.cmp(&bi))
+        })
+    });
+
+    let mut remap: Vec<usize> = vec![0; nv];
+    let mut new_verts: Vec<Vec3> = Vec::with_capacity(nv);
+    let mut index: Option<WeldIndex> = None;
+    let mut may_index = true;
+    #[cfg(test)]
+    let mut index_attempts = 0;
+    #[cfg(test)]
+    let mut indexed_at = None;
+    for &(_, orig_u32) in &order {
+        let orig_i = orig_u32 as usize;
+        let p = verts[orig_i];
+        let mut found = None;
+        if let Some(index) = &index {
+            found = index.find(p, &new_verts, tol, tol_sq);
+        } else {
+            let start = new_verts.len();
+            let mut k = start;
+            while k > 0 {
+                k -= 1;
+                let q = new_verts[k];
+                if p.x - q.x > tol {
+                    break;
+                }
+                if (p - q).len_sq() <= tol_sq {
+                    found = Some(k);
+                    break;
+                }
+            }
+            if found.is_none() && may_index && start - k >= WELD_SCAN_WINDOW {
+                may_index = false;
+                #[cfg(test)]
+                {
+                    index_attempts += 1;
+                }
+                index = WeldIndex::new(verts, tol, &new_verts);
+                if index.is_some() {
+                    #[cfg(test)]
+                    {
+                        indexed_at = Some(new_verts.len());
+                    }
+                }
+            }
+        }
+        if let Some(ni) = found {
+            remap[orig_i] = ni;
+        } else {
+            let ni = new_verts.len();
+            new_verts.push(p);
+            if let Some(index) = &mut index {
+                index.insert(p, ni);
+            }
+            remap[orig_i] = ni;
+        }
+    }
+    WeldRemap {
+        verts: new_verts,
+        remap,
+        #[cfg(test)]
+        index_attempts,
+        #[cfg(test)]
+        indexed_at,
+    }
+}
 fn point_in_tri_2d(p: (f64, f64), a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> bool {
     let s1 = (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0);
     let s2 = (c.0 - b.0) * (p.1 - b.1) - (c.1 - b.1) * (p.0 - b.0);
     let s3 = (a.0 - c.0) * (p.1 - c.1) - (a.1 - c.1) * (p.0 - c.0);
     s1 >= -1e-12 && s2 >= -1e-12 && s3 >= -1e-12
 }
+
+#[cfg(test)]
+mod weld_tests;

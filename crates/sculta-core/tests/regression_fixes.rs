@@ -571,3 +571,78 @@ fn remeshing_a_distant_box_preserves_its_volume_and_winding() {
     mesh.flip_winding();
     assert!((mesh.signed_volume() + 1.0).abs() < 1e-9);
 }
+
+/// A 2 x 4 x 6 box whose KHR_mesh_quantization positions sit in 8-byte strides; the node
+/// transform maps the integer or normalized grid back to metres (gltfpack and
+/// gltf-transform `quantize` both write this layout).
+fn quantized_box_glb(component_type: u32, normalized: bool, corner: [f64; 2]) -> Vec<u8> {
+    let faces: [[u16; 3]; 12] = [[0,2,1],[1,2,3],[4,5,6],[5,7,6],[0,1,4],[1,5,4],[2,6,3],[3,6,7],[0,4,2],[2,4,6],[1,3,5],[3,7,5]];
+    let mut bin: Vec<u8> = Vec::new();
+    for x in corner { for y in corner { for z in corner {
+        for c in [x, y, z] {
+            match component_type {
+                5120 => bin.push(c as i8 as u8),
+                5121 => bin.push(c as u8),
+                5122 => bin.extend_from_slice(&(c as i16).to_le_bytes()),
+                _ => bin.extend_from_slice(&(c as u16).to_le_bytes()),
+            }
+        }
+        bin.resize(bin.len().next_multiple_of(4), 0);
+    }}}
+    let stride = bin.len() / 8;
+    let istart = bin.len();
+    for f in faces { for i in f { bin.extend_from_slice(&i.to_le_bytes()); } }
+    // The node scale maps the decoded span onto (2, 4, 6) metres, centred on the origin.
+    let unit = match (normalized, component_type) {
+        (false, _) => 1.0,
+        (true, 5120) => 127.0,
+        (true, 5121) => 255.0,
+        (true, 5122) => 32767.0,
+        (true, _) => 65535.0,
+    };
+    let span = (corner[1] - corner[0]) / unit;
+    let mid = 0.5 * (corner[0] + corner[1]) / unit;
+    let scale = [2.0 / span, 4.0 / span, 6.0 / span];
+    let j = serde_json::json!({"asset":{"version":"2.0"},
+        "extensionsUsed":["KHR_mesh_quantization"],"extensionsRequired":["KHR_mesh_quantization"],
+        "scene":0,"scenes":[{"nodes":[0]}],
+        "nodes":[{"mesh":0,"scale":scale,"translation":[-mid*scale[0],-mid*scale[1],-mid*scale[2]]}],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1}]}],
+        "accessors":[
+            {"bufferView":0,"componentType":component_type,"normalized":normalized,"count":8,"type":"VEC3",
+             "min":[corner[0], corner[0], corner[0]],"max":[corner[1], corner[1], corner[1]]},
+            {"bufferView":1,"componentType":5123,"count":36,"type":"SCALAR"}],
+        "bufferViews":[
+            {"buffer":0,"byteOffset":0,"byteLength":istart,"byteStride":stride,"target":34962},
+            {"buffer":0,"byteOffset":istart,"byteLength":72,"target":34963}],
+        "buffers":[{"byteLength":bin.len()}]});
+    let mut js = j.to_string().into_bytes();
+    while js.len() % 4 != 0 { js.push(b' '); }
+    while bin.len() % 4 != 0 { bin.push(0); }
+    let mut out = Vec::new();
+    for v in [0x4654_6C67u32, 2, (12 + 8 + js.len() + 8 + bin.len()) as u32, js.len() as u32, 0x4E4F_534A] { out.extend_from_slice(&v.to_le_bytes()); }
+    out.extend_from_slice(&js);
+    for v in [bin.len() as u32, 0x004E_4942] { out.extend_from_slice(&v.to_le_bytes()); }
+    out.extend_from_slice(&bin);
+    out
+}
+
+#[test]
+fn glb_import_reads_quantized_positions() {
+    for (ctype, normalized, corner) in [
+        (5123, false, [0.0, 65535.0]),  // gltfpack: unsigned short
+        (5122, true, [-32767.0, 32767.0]), // gltf-transform: normalized short
+        (5120, true, [-127.0, 127.0]),  // normalized byte
+        (5121, false, [0.0, 255.0]),    // unsigned byte
+    ] {
+        let glb = quantized_box_glb(ctype, normalized, corner);
+        let mesh = read_glb_bytes(&glb)
+            .unwrap_or_else(|e| panic!("componentType {ctype} normalized={normalized}: {e}"));
+        let inv = sculta_core::invariants::MeshInvariants::compute(&mesh);
+        // glTF Y-up (2, 4, 6) becomes Sculta Z-up (2, 6, 4).
+        for (got, want) in inv.size.iter().zip([2.0, 6.0, 4.0]) {
+            assert!((got - want).abs() < 1e-9, "componentType {ctype}: size {:?}", inv.size);
+        }
+        assert!(inv.watertight && (inv.volume - 48.0).abs() < 1e-9, "componentType {ctype}: {inv:?}");
+    }
+}

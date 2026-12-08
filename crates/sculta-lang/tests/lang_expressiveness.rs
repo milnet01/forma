@@ -693,3 +693,55 @@ fn test_sphere_rings_low_poly() {
     assert!(sculta_lang::SPEC_PIPE.contains("cone(r0,r1,h,segs=32)"));
     assert!(sculta_lang::SPEC_PIPE.contains("sphere(r,segs=32,rings=)"));
 }
+
+#[test]
+fn test_low_poly_torus_revolve_pipe() {
+    // torus rings= sets the tube's cross-section, so a faceted ring is one call.
+    let (s, obs) = eval_strict("ring = torus(2, 0.5, segs=6, rings=4)");
+    assert!(obs.warnings.is_empty(), "unexpected warnings: {:?}", obs.warnings);
+    let m = s.get_part("ring").unwrap();
+    assert_eq!(m.verts.len(), 6 * 4);
+    assert_eq!(m.faces.len(), 6 * 4);
+    let inv = MeshInvariants::compute(m);
+    assert!(inv.watertight && inv.non_manifold_edges == 0 && inv.boundary_edges == 0);
+
+    // Without rings= the default is unchanged: max(segs/2, 12) tube segments.
+    let (s, _) = eval_strict("ring = torus(2, 0.5, segs=8)");
+    assert_eq!(s.get_part("ring").unwrap().verts.len(), 8 * 12);
+
+    // The floor for torus, revolve and pipe is now 3 (as for cyl and cone), not 6.
+    let (s, obs) = eval_strict("ring = torus(2, 0.5, segs=3, rings=3)");
+    assert!(obs.warnings.is_empty(), "unexpected warnings: {:?}", obs.warnings);
+    assert_eq!(s.get_part("ring").unwrap().faces.len(), 9);
+    let (s, obs) = eval_strict("cup = revolve([(0, 0), (1, 0), (1, 1), (0, 1)], segs=5)");
+    assert!(obs.warnings.is_empty(), "unexpected warnings: {:?}", obs.warnings);
+    let m = s.get_part("cup").unwrap();
+    let inv = MeshInvariants::compute(m);
+    assert!(inv.watertight && inv.non_manifold_edges == 0 && inv.boundary_edges == 0);
+    // Five-sided: the rim ring has exactly 5 vertices at z = 1.
+    assert_eq!(m.verts.iter().filter(|v| (v.z - 1.0).abs() < 1e-9 && v.x.hypot(v.y) > 0.5).count(), 5);
+    let (s, obs) = eval_strict("ring2 = revolve([(2, 0), (2.5, 0), (2.5, 0.3), (2, 0.3)], segs=3)");
+    assert!(obs.warnings.is_empty(), "unexpected warnings: {:?}", obs.warnings);
+    let inv = MeshInvariants::compute(s.get_part("ring2").unwrap());
+    assert!(inv.watertight && inv.non_manifold_edges == 0 && inv.boundary_edges == 0 && inv.volume > 0.0);
+    let (s, obs) = eval_strict("p = pipe(1, 0.6, 2, segs=3)");
+    assert!(obs.warnings.is_empty(), "unexpected warnings: {:?}", obs.warnings);
+    let m = s.get_part("p").unwrap();
+    assert_eq!(m.verts.len(), 4 * 3);
+    let inv = MeshInvariants::compute(m);
+    assert!(inv.watertight && inv.non_manifold_edges == 0 && inv.boundary_edges == 0 && inv.volume > 0.0);
+
+    // Below the floor, counts are clamped with a warning.
+    let (s, obs) = eval_strict("ring = torus(2, 0.5, segs=6, rings=2)");
+    assert!(obs.warnings.iter().any(|w| w.contains("torus: rings=2 clamped to 3")), "{:?}", obs.warnings);
+    assert_eq!(s.get_part("ring").unwrap().faces.len(), 6 * 3);
+    let (_, obs) = eval_strict("cup = revolve([(0, 0), (1, 0), (1, 1), (0, 1)], segs=2)");
+    assert!(obs.warnings.iter().any(|w| w.contains("revolve: segs=2 clamped to 3")), "{:?}", obs.warnings);
+
+    // Non-integer rings are rejected like other counts.
+    let mut s2 = Scene::new();
+    assert!(eval_script(&mut s2, Dialect::Pipe, "ring = torus(2, 0.5, rings=3.5)").is_err());
+
+    // The core spec advertises the facet controls on torus.
+    assert!(sculta_lang::SPEC_PIPE.contains("torus(R,r,segs=32,rings=)"));
+}

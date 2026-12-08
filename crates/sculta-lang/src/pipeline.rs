@@ -662,7 +662,7 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
         "cyl" | "cylinder" | "prism" => &["r", "radius", "h", "height", "len", "length", "segs", "segments", "sides", "axis", "rot", "rotate", "at", "center", "z0"],
         "cone" | "frustum" => &["r0", "r_bot", "r_bottom", "r1", "r_top", "h", "height", "segs", "segments", "axis", "rot", "rotate", "at", "center", "z0"],
         "sphere" => &["r", "radius", "segs", "segments", "rings", "rot", "rotate", "at", "center", "z0"],
-        "torus" => &["R", "major", "r", "minor", "segs", "segments", "rot", "rotate", "at", "center", "z0"],
+        "torus" => &["R", "major", "r", "minor", "segs", "segments", "rings", "rot", "rotate", "at", "center", "z0"],
         "revolve" => &["profile", "points", "pts", "segs", "segments", "rot", "rotate", "at", "center", "z0"],
         "arc_tube" => &["center", "at", "rx", "r_x", "rz", "r_z", "start", "start_deg", "a0", "end", "end_deg", "a1", "r", "tube_r", "radius", "segs", "segments", "arc_segs", "rot", "rotate", "z0"],
         "tube" => &["points", "pts", "r", "radius", "segs", "segments", "closed", "rot", "rotate", "at", "center", "z0"],
@@ -2086,8 +2086,18 @@ impl<'a> Parser<'a> {
                     return Err(format!("{ctx}: torus requires positive major and minor radii (R={maj}, r={min})"));
                 }
                 let segs = whole_count(get_num_any(2, &["segs", "segments"], Some(32.0))?, &ctx)?;
-                warn_if_clamped(self.scene, "torus", "segs", segs, 6, 96);
-                sculta_core::primitives::make_torus(maj, min, segs, (segs / 2).max(12), op_id)
+                warn_if_clamped(self.scene, "torus", "segs", segs, 3, 96);
+                // rings= sets the tube's cross-section segments explicitly, so a
+                // low-poly ring (e.g. segs=8, rings=4) is possible; the default keeps at least 12.
+                let rings = match kw.get("rings") {
+                    Some(v) => {
+                        let n = whole_count(v.as_num(&ctx)?, &ctx)?;
+                        warn_if_clamped(self.scene, "torus", "rings", n, 3, 48);
+                        n
+                    }
+                    None => (segs / 2).max(12),
+                };
+                sculta_core::primitives::make_torus(maj, min, segs, rings, op_id)
             }
             "revolve" => {
                 let prof_val = kw
@@ -2098,7 +2108,7 @@ impl<'a> Parser<'a> {
                     .ok_or(format!("{ctx}: missing profile list"))?;
                 let prof = prof_val.as_vec2_list(&ctx)?;
                 let segs = whole_count(get_num_any(1, &["segs", "segments"], Some(32.0))?, &ctx)?;
-                warn_if_clamped(self.scene, "revolve", "segs", segs, 6, 128);
+                warn_if_clamped(self.scene, "revolve", "segs", segs, 3, 128);
                 sculta_core::primitives::make_revolve(&prof, segs, op_id).map_err(|e| format!("{ctx}: {e}"))?
             }
             "arc_tube" => {
@@ -2160,7 +2170,7 @@ impl<'a> Parser<'a> {
                 let r_in = get_num_any(1, &["r_in", "ri", "inner"], None)?;
                 let h = get_num_any(2, &["h", "height", "len", "length"], None)?;
                 let segs = whole_count(get_num_any(3, &["segs", "segments"], Some(32.0))?, &ctx)?;
-                warn_if_clamped(self.scene, "pipe", "segs", segs, 6, 128);
+                warn_if_clamped(self.scene, "pipe", "segs", segs, 3, 128);
                 let mut m = sculta_core::primitives::make_pipe(r_out, r_in, h, segs, op_id)
                     .map_err(|e| format!("{ctx}: {e}"))?;
                 orient_along_axis(&mut m, kw.get("axis").or_else(|| pos.get(4)), &ctx)?;
@@ -2233,6 +2243,13 @@ impl<'a> Parser<'a> {
                 let turns = get_num_any(3, &["turns", "n"], Some(4.0))?;
                 let segs = whole_count(get_num_any(4, &["segs", "segments"], Some(28.0))?, &ctx)?;
                 warn_if_clamped(self.scene, "thread", "segs", segs, 12, 96);
+                if turns.is_finite() && turns * sculta_core::primitives::THREAD_RINGS_PER_PITCH as f64 > sculta_core::primitives::THREAD_MAX_RINGS as f64 {
+                    let per = sculta_core::primitives::THREAD_MAX_RINGS as f64 / turns;
+                    self.scene.push_warning(format!(
+                        "thread: turns={turns} exceeds full resolution ({} turns); only {per:.1} rings per pitch, the profile is under-sampled: stack shorter thread() segments",
+                        sculta_core::primitives::THREAD_MAX_RINGS / sculta_core::primitives::THREAD_RINGS_PER_PITCH
+                    ));
+                }
                 sculta_core::primitives::make_thread(r_min, r_maj, pitch, turns, segs, op_id)
                     .map_err(|e| format!("{ctx}: {e}"))?
             }

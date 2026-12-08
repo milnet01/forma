@@ -1378,7 +1378,63 @@ fn seal_micro_tri_holes(mesh: &mut PolyMesh) -> bool {
             added = true;
         }
     }
-    added
+    // Second pass: resolve 4-edge pinched sliver boundary cycles `(m -> b -> a -> c -> m)`
+    // where a single boundary triangle `[b, a, c]` owns both `(b -> a)` and `(a -> c)` and vertex
+    // `m` sits within sliver tolerance along corner `a`'s two naked edges (caused when one seam side
+    // split edge `(a, b)` at `m` after `(a, m)` saturated on an adjacent sheet). Morphing corner
+    // `a` -> `m` produces `[b, m, c]`, closing all 4 boundary half-edges whenever winding matches.
+    let mut morphed = false;
+    for i0 in 0..b_edges.len() {
+        if used[i0] {
+            continue;
+        }
+        let (b, a, fi) = b_edges[i0];
+        let Some(i1) = (0..b_edges.len()).find(|&k| {
+            !used[k] && b_edges[k].0 == a && b_edges[k].2 == fi && b_edges[k].1 != b
+        }) else {
+            continue;
+        };
+        let c = b_edges[i1].1;
+        let Some(i2) = (0..b_edges.len()).find(|&k| !used[k] && b_edges[k].0 == c && b_edges[k].1 != a && b_edges[k].1 != b) else {
+            continue;
+        };
+        let m = b_edges[i2].1;
+        let Some(i3) = (0..b_edges.len()).find(|&k| !used[k] && b_edges[k].0 == m && b_edges[k].1 == b) else {
+            continue;
+        };
+        let f = &mesh.faces[fi as usize];
+        if f.verts.len() != 3 {
+            continue;
+        }
+        let pa = mesh.verts[a];
+        let pb = mesh.verts[b];
+        let pc = mesh.verts[c];
+        let pm = mesh.verts[m];
+        let max_ab = (pb - pa).len().max((pm - pa).len()).max((pm - pb).len()).max(1e-12);
+        let max_ac = (pc - pa).len().max((pm - pa).len()).max((pm - pc).len()).max(1e-12);
+        let h_ab = (pb - pa).cross(pm - pa).len() / max_ab;
+        let h_ac = (pc - pa).cross(pm - pa).len() / max_ac;
+        if h_ab >= 2e-4 || h_ac >= 2e-4 {
+            continue;
+        }
+        let n_old = (pa - pb).cross(pc - pb);
+        let n_new = (pm - pb).cross(pc - pb);
+        let old_sq = n_old.len_sq();
+        let new_sq = n_new.len_sq();
+        if old_sq < 1e-24 || new_sq < 1e-24 || n_new.dot(n_old) <= 1e-6 * old_sq.min(new_sq) {
+            continue;
+        }
+        let face = &mut mesh.faces[fi as usize];
+        if let Some(pos) = face.verts.iter().position(|&v| v == a) {
+            face.verts[pos] = m;
+            used[i0] = true;
+            used[i1] = true;
+            used[i2] = true;
+            used[i3] = true;
+            morphed = true;
+        }
+    }
+    added || morphed
 }
 
 /// On a closed undirected 2-manifold (`NM == 0 && B == 0`), flip any isolated triangle whose 3

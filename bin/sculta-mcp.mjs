@@ -202,6 +202,7 @@ function assertInsideRoots(p, what) {
   ) {
     return;
   }
+  if (ROOTS.dirs.length === 0) throw new Error(`${what} '${p}' refused: no --root folder could be resolved`);
   throw new Error(`${what} '${p}' is outside the allowed --root folder(s): ${ROOTS.dirs.join(", ")}`);
 }
 

@@ -3,8 +3,30 @@ use sculta_core::export::export_mesh_bytes_with_unit;
 use sculta_core::features::extract_features;
 use sculta_core::import::import_mesh_bytes;
 use sculta_core::math::Vec3;
-use sculta_core::primitives::{make_box, make_cylinder, make_pipe, make_sphere, make_torus};
+use sculta_core::primitives::{make_box, make_cylinder, make_extrude_2d, make_pipe, make_sphere, make_torus};
 use sculta_core::{Scene, Unit};
+
+#[test]
+fn concave_extrusion_detects_only_actual_symmetry() {
+    let mut outline = [(0., 0.), (6., 0.), (6., 4.), (5., 4.), (5., 1.), (1., 1.), (1., 4.), (0., 4.)];
+    for _ in 0..outline.len() {
+        let mesh = make_extrude_2d(&outline, 0., 0.5, 1).unwrap();
+        assert_eq!(extract_features(&mesh).symmetry, [true, false, true]);
+        outline.rotate_left(1);
+    }
+    let asymmetric = [(0., 0.), (6., 0.), (6., 4.), (5.5, 4.), (5.5, 1.), (1., 1.), (1., 4.), (0., 4.)];
+    let mesh = make_extrude_2d(&asymmetric, 0., 0.5, 1).unwrap();
+    assert_eq!(extract_features(&mesh).symmetry, [false, false, true]);
+}
+
+#[test]
+fn concave_extrusion_measures_thickness_on_its_surface() {
+    let outline = [(0., 0.), (6., 0.), (6., 4.), (5., 4.), (5., 1.), (1., 1.), (1., 4.), (0., 4.)];
+    let mesh = make_extrude_2d(&outline, 0., 0.5, 1).unwrap();
+    let features = extract_features(&mesh);
+    let thickness = features.wall_thickness.expect("expected wall thickness");
+    assert!((thickness.min - 0.5).abs() < 1e-3, "wall_min={}", thickness.min);
+}
 
 #[test]
 fn box_planes_symmetry_and_wall_thickness() {

@@ -224,6 +224,111 @@ pub(crate) fn pt_in_poly_2d(p: (f64, f64), poly: &[(f64, f64)]) -> bool {
 
 pub(crate) type HoleLoop2d = (Vec<(f64, f64)>, Vec<usize>);
 
+/// Whether `p` lies on the open segment `a`-`b` (not at its ends), within a scale-relative tolerance.
+fn pt_on_open_seg_2d(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> bool {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let len2 = dx * dx + dy * dy;
+    if len2 <= 1e-24 {
+        return false;
+    }
+    let len = len2.sqrt();
+    let tol = 1e-9 * len.max(1.0);
+    if cross2d(a, b, p).abs() / len > tol {
+        return false;
+    }
+    let t = ((p.0 - a.0) * dx + (p.1 - a.1) * dy) / len2;
+    let end_eps = tol / len;
+    t > end_eps && t < 1.0 - end_eps
+}
+
+/// Whether the direction from loop vertex `a` (between `prev` and `next`) toward `b` points into
+/// the region on the loop's left (the material side of a CCW outer loop or a CW hole loop).
+fn locally_inside_2d(prev: (f64, f64), a: (f64, f64), next: (f64, f64), b: (f64, f64)) -> bool {
+    if cross2d(prev, a, next) > 0.0 {
+        cross2d(a, next, b) > 0.0 && cross2d(prev, a, b) > 0.0
+    } else {
+        cross2d(a, next, b) > 0.0 || cross2d(prev, a, b) > 0.0
+    }
+}
+
+/// Index of the vertex of `stitched` to bridge hole vertex `h_pts[h_start]` to.
+///
+/// Prefers the closest vertex (penalising ones to the left) whose bridge provably stays inside the
+/// region: it crosses no edge, passes through no vertex of the stitched loop, this hole or any hole
+/// still to be stitched, and its midpoint lies inside `outer` and outside every hole (#184: a bridge
+/// that ran through its own hole produced overlapping triangles). If no such bridge exists (degenerate
+/// input) it falls back to plain edge-crossing visibility, as before.
+fn choose_hole_bridge(
+    stitched: &[(f64, f64)],
+    h_pts: &[(f64, f64)],
+    h_start: usize,
+    pending: &[&[(f64, f64)]],
+    outer: &[(f64, f64)],
+    all_holes: &[&[(f64, f64)]],
+) -> usize {
+    let hp = h_pts[h_start];
+    let sn = stitched.len();
+    let hn = h_pts.len();
+    let same = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs() < 1e-10 && (a.1 - b.1).abs() < 1e-10;
+    for strict in [true, false] {
+        let mut best: Option<(usize, f64)> = None;
+        for oi in 0..sn {
+            let op = stitched[oi];
+            let dx = op.0 - hp.0;
+            let dy = op.1 - hp.1;
+            let mut blocked = (0..sn).any(|ei| {
+                let en = (ei + 1) % sn;
+                ei != oi && en != oi && segs_properly_intersect(hp, op, stitched[ei], stitched[en])
+            }) || (0..hn).any(|ei| {
+                let en = (ei + 1) % hn;
+                ei != h_start && en != h_start && segs_properly_intersect(hp, op, h_pts[ei], h_pts[en])
+            });
+            if !blocked && strict {
+                // Enter each end through its material-side wedge: a vertex already used by an
+                // earlier bridge appears twice, and only one copy faces this hole.
+                let (sp, sn_) = (stitched[(oi + sn - 1) % sn], stitched[(oi + 1) % sn]);
+                let (hp_prev, hp_next) = (h_pts[(h_start + hn - 1) % hn], h_pts[(h_start + 1) % hn]);
+                if !locally_inside_2d(sp, op, sn_, hp) || !locally_inside_2d(hp_prev, hp, hp_next, op) {
+                    blocked = true;
+                }
+            }
+            if !blocked && strict {
+                let loops = [stitched, h_pts].into_iter().chain(pending.iter().copied());
+                for lp in loops {
+                    let n = lp.len();
+                    for i in 0..n {
+                        let (e0, e1) = (lp[i], lp[(i + 1) % n]);
+                        if segs_properly_intersect(hp, op, e0, e1)
+                            || (!same(e0, hp) && !same(e0, op) && pt_on_open_seg_2d(e0, hp, op))
+                        {
+                            blocked = true;
+                            break;
+                        }
+                    }
+                    if blocked {
+                        break;
+                    }
+                }
+                let mid = ((hp.0 + op.0) * 0.5, (hp.1 + op.1) * 0.5);
+                if !blocked && (!pt_in_poly_2d(mid, outer) || all_holes.iter().any(|h| pt_in_poly_2d(mid, h))) {
+                    blocked = true;
+                }
+            }
+            if !blocked {
+                let penalty = if dx < -1e-9 { 10.0 } else { 1.0 };
+                let score = (dx * dx + dy * dy) * penalty;
+                if best.is_none_or(|(_, b)| score < b) {
+                    best = Some((oi, score));
+                }
+            }
+        }
+        if let Some((oi, _)) = best {
+            return oi;
+        }
+    }
+    0
+}
+
 /// Triangulate a CCW 2D outer polygon with zero or more CW inner holes, returning
 /// triangle index triples using the caller's mesh vertex indices.
 pub(crate) fn triangulate_polygon_with_holes_2d(
@@ -252,50 +357,15 @@ pub(crate) fn triangulate_polygon_with_holes_2d(
         .collect();
     hole_order.sort_by(|a, b| b.2.total_cmp(&a.2));
 
+    let all_holes: Vec<&[(f64, f64)]> = holes.iter().map(|(p, _)| p.as_slice()).collect();
+    let mut pending: Vec<usize> = hole_order.iter().map(|h| h.0).collect();
     for (hi, h_start, _) in hole_order {
+        pending.retain(|&p| p != hi);
         let (h_pts, h_idx) = &holes[hi];
-        let hp = h_pts[h_start];
-        let mut best_oi = 0usize;
-        let mut best_score = f64::INFINITY;
+        let pend: Vec<&[(f64, f64)]> = pending.iter().map(|&p| holes[p].0.as_slice()).collect();
+        let best_oi = choose_hole_bridge(&stitched_pts, h_pts, h_start, &pend, outer_pts, &all_holes);
         let sn = stitched_pts.len();
         let hn = h_pts.len();
-        for oi in 0..sn {
-            let op = stitched_pts[oi];
-            let dx = op.0 - hp.0;
-            let dy = op.1 - hp.1;
-            let dist2 = dx * dx + dy * dy;
-            let mut blocked = false;
-            for ei in 0..sn {
-                let en = (ei + 1) % sn;
-                if ei == oi || en == oi {
-                    continue;
-                }
-                if segs_properly_intersect(hp, op, stitched_pts[ei], stitched_pts[en]) {
-                    blocked = true;
-                    break;
-                }
-            }
-            if !blocked {
-                for ei in 0..hn {
-                    let en = (ei + 1) % hn;
-                    if ei == h_start || en == h_start {
-                        continue;
-                    }
-                    if segs_properly_intersect(hp, op, h_pts[ei], h_pts[en]) {
-                        blocked = true;
-                        break;
-                    }
-                }
-            }
-            if !blocked {
-                let penalty = if dx < -1e-9 { 10.0 } else { 1.0 };
-                let score = dist2 * penalty;
-                if score < best_score {
-                    best_score = score;
-                    best_oi = oi;
-                }
-            }
-        }
         let mut new_pts = Vec::with_capacity(sn + hn + 2);
         let mut new_idx = Vec::with_capacity(sn + hn + 2);
         for i in 0..=best_oi {
@@ -406,51 +476,16 @@ pub fn make_extrude_2d_with_holes(
     let mut stitched_top: Vec<usize> = top_loops[0].clone();
     let mut stitched_bot: Vec<usize> = bot_loops[0].clone();
 
+    let all_holes: Vec<&[(f64, f64)]> = holes.iter().map(Vec::as_slice).collect();
+    let mut pending: Vec<usize> = hole_order.iter().map(|h| h.0).collect();
     for (hi, h_start, _) in hole_order {
+        pending.retain(|&p| p != hi);
         let h_pts = &holes[hi];
         let h_top = &top_loops[hi + 1];
         let h_bot = &bot_loops[hi + 1];
-        let hp = h_pts[h_start];
-
-        // Pick closest mutually visible vertex on stitched_pts (preferring x >= hp.0)
-        let mut best_oi = 0usize;
-        let mut best_score = f64::INFINITY;
+        let pend: Vec<&[(f64, f64)]> = pending.iter().map(|&p| holes[p].as_slice()).collect();
+        let best_oi = choose_hole_bridge(&stitched_pts, h_pts, h_start, &pend, &outer, &all_holes);
         let sn = stitched_pts.len();
-        for oi in 0..sn {
-            let op = stitched_pts[oi];
-            let dx = op.0 - hp.0;
-            let dy = op.1 - hp.1;
-            let dist2 = dx * dx + dy * dy;
-            // Check visibility against all edges of stitched_pts and current hole
-            let mut blocked = false;
-            for ei in 0..sn {
-                let en = (ei + 1) % sn;
-                if ei == oi || en == oi { continue; }
-                if segs_properly_intersect(hp, op, stitched_pts[ei], stitched_pts[en]) {
-                    blocked = true;
-                    break;
-                }
-            }
-            if !blocked {
-                let hn = h_pts.len();
-                for ei in 0..hn {
-                    let en = (ei + 1) % hn;
-                    if ei == h_start || en == h_start { continue; }
-                    if segs_properly_intersect(hp, op, h_pts[ei], h_pts[en]) {
-                        blocked = true;
-                        break;
-                    }
-                }
-            }
-            if !blocked {
-                let penalty = if dx < -1e-9 { 10.0 } else { 1.0 };
-                let score = dist2 * penalty;
-                if score < best_score {
-                    best_score = score;
-                    best_oi = oi;
-                }
-            }
-        }
 
         // Splice hole loop (starting at h_start) into stitched polygon at best_oi
         let hn = h_pts.len();

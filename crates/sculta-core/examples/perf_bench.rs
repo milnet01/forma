@@ -13,7 +13,8 @@ use sculta_core::math::Vec3;
 use sculta_core::ops::{bevel_edges, extrude_faces, inset_faces, shell_solid, subsurf_catmull_clark};
 use sculta_core::primitives::{make_arc_tube, make_box, make_cylinder, make_revolve, make_sphere};
 use sculta_core::selector::{EdgeSelector, FaceSelector};
-use sculta_core::Scene;
+use sculta_core::{Face, PolyMesh, Scene};
+use std::hint::black_box;
 use std::time::Instant;
 
 fn bench_us<F: FnMut()>(iters: usize, mut f: F) -> f64 {
@@ -29,6 +30,129 @@ fn bench_us<F: FnMut()>(iters: usize, mut f: F) -> f64 {
     times[times.len() / 2]
 }
 
+fn dense_plate(n: usize) -> PolyMesh {
+    let mut mesh = PolyMesh::new();
+    for side in 0..2 {
+        for y in 0..=n {
+            for z in 0..=n {
+                mesh.verts.push(Vec3::new(
+                    side as f64 * 0.05,
+                    y as f64 / n as f64,
+                    z as f64 / n as f64,
+                ));
+            }
+        }
+    }
+    let layer = (n + 1) * (n + 1);
+    let index = |y: usize, z: usize| y * (n + 1) + z;
+    for y in 0..n {
+        for z in 0..n {
+            let (a, b, c, d) = (
+                index(y, z),
+                index(y + 1, z),
+                index(y + 1, z + 1),
+                index(y, z + 1),
+            );
+            let bottom = mesh.alloc_lineage();
+            let top = mesh.alloc_lineage();
+            mesh.faces.push(Face::new(vec![a, d, c, b], bottom, 0));
+            mesh.faces.push(Face::new(
+                vec![layer + a, layer + b, layer + c, layer + d],
+                top,
+                0,
+            ));
+        }
+    }
+    let ring: Vec<_> = (0..n)
+        .map(|y| index(y, 0))
+        .chain((0..n).map(|z| index(n, z)))
+        .chain((1..=n).rev().map(|y| index(y, n)))
+        .chain((1..=n).rev().map(|z| index(0, z)))
+        .collect();
+    for i in 0..ring.len() {
+        let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+        let side = mesh.alloc_lineage();
+        mesh.faces
+            .push(Face::new(vec![a, b, layer + b, layer + a], side, 0));
+    }
+    mesh
+}
+
+fn bench_mesh(name: &str, input: &PolyMesh, mut operation: impl FnMut(PolyMesh) -> PolyMesh) {
+    let mut times = Vec::new();
+    let mut expected = None;
+    for iteration in 0..6 {
+        let mesh = input.clone();
+        let start = Instant::now();
+        let output = black_box(operation(black_box(mesh)));
+        let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+        if iteration > 0 {
+            times.push(elapsed);
+        }
+        let inv = MeshInvariants::compute(&output);
+        assert!(inv.is_valid_solid(), "{name}: {inv:?}");
+        let bytes = serde_json::to_vec(&output).unwrap();
+        let fingerprint = bytes.iter().fold(0xcbf29ce484222325u64, |hash, byte| {
+            (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
+        });
+        if let Some(previous) = expected {
+            assert_eq!(fingerprint, previous, "{name}: nondeterministic output");
+        }
+        expected = Some(fingerprint);
+    }
+    times.sort_by(f64::total_cmp);
+    println!(
+        "  {name:24} median={:.4}ms min={:.4}ms max={:.4}ms input_V={} input_F={} hash={:016x}",
+        times[times.len() / 2],
+        times[0],
+        times[times.len() - 1],
+        input.verts.len(),
+        input.faces.len(),
+        expected.unwrap()
+    );
+}
+
+fn bench_welding() {
+    println!("\n=== WELD AND DENSE BOOLEAN LATENCY (5-run median, setup/validation excluded) ===");
+    let weld = |mut mesh: PolyMesh| {
+        mesh.weld_and_clean(1e-6);
+        mesh
+    };
+    for n in [16, 32, 64, 128] {
+        let plate = dense_plate(n);
+        bench_mesh(&format!("weld_plate_{n}"), &plate, weld);
+        let mut rotated = plate;
+        for point in &mut rotated.verts {
+            *point = Vec3::new(point.y, point.z, point.x);
+        }
+        bench_mesh(&format!("weld_rotated_{n}"), &rotated, weld);
+    }
+    let mut duplicated = dense_plate(64);
+    let positions = std::mem::take(&mut duplicated.verts);
+    for face in &mut duplicated.faces {
+        for index in &mut face.verts {
+            let point = positions[*index];
+            *index = duplicated.verts.len();
+            duplicated.verts.push(point);
+        }
+    }
+    bench_mesh("weld_duplicate_corners", &duplicated, weld);
+    bench_mesh("weld_box", &make_box(2.0, 2.0, 2.0, 1), weld);
+    bench_mesh("weld_cylinder", &make_cylinder(0.6, 2.0, 32, 1), weld);
+    bench_mesh("weld_sphere", &make_sphere(1.0, 32, 16, 1), weld);
+    let mut tool = make_cylinder(0.1, 0.2, 32, 2);
+    tool.rotate_deg(0.0, 90.0, 0.0);
+    tool.translate(Vec3::new(0.025, 0.5, 0.5));
+    for n in [16, 32, 64] {
+        bench_mesh(
+            &format!("boolean_dense_plate_{n}"),
+            &dense_plate(n),
+            |mesh| {
+                sculta_core::boolean::boolean_op(&mesh, &tool, BoolOp::Difference, None, 3).unwrap()
+            },
+        );
+    }
+}
 fn main() {
     let mut total_suite_ms = 0.0;
 
@@ -212,4 +336,5 @@ fn main() {
         s
     });
     println!("  (flange_plate 5-hole batch CSG speedup: {:.2}x vs sequential)", flange_seq / batch_flange);
+    bench_welding();
 }

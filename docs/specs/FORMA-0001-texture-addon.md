@@ -151,9 +151,9 @@ new UVs.
   - `box`: each face takes the axis nearest its normal. With (x, y, z) the
     model coordinates divided by `tile`, ±X faces get u = ±y, v = z; ±Y
     faces get u = ∓x, v = z; ±Z faces get u = x, v = y. Walls keep v
-    upward, as `contribute/forma-ue.md` §4.2 does. The written v is then
-    negated, in every mode, because glTF puts v = 0 at the top of a
-    picture; spans are unchanged.
+    upward, as `contribute/forma-ue.md` §4.2 does. Core's glTF export
+    then writes 1 − v, in every mode, because glTF puts v = 0 at the top
+    of a picture; spans are unchanged.
   - `cylinder`: around `axis` (default `z`, through the part's bounding-box
     centre). u is the angle around the axis in radians times the
     vertex's distance from the axis, divided by `tile`; v is height divided

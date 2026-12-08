@@ -633,14 +633,24 @@ fn read_glb_geometry(
             let pos_acc_off = usize::try_from(pos_acc.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0))
                 .map_err(|_| "GLB POSITION accessor offset overflow")?;
             let pos_off = pos_bv_off.checked_add(pos_acc_off).ok_or("GLB POSITION offset overflow")?;
-            let pos_stride = usize::try_from(pos_bv.get("byteStride").and_then(|v| v.as_u64()).unwrap_or(12))
+            // KHR_mesh_quantization stores positions as (normalized) 8- or 16-bit integers.
+            let pos_ctype = pos_acc.get("componentType").and_then(|v| v.as_u64()).unwrap_or(5126);
+            let pos_normalized = pos_acc.get("normalized").and_then(|v| v.as_bool()).unwrap_or(false);
+            let pos_comp = match pos_ctype {
+                5126 => 4usize,
+                5122 | 5123 => 2,
+                5120 | 5121 => 1,
+                other => return Err(format!("GLB unsupported POSITION componentType {other}")),
+            };
+            let pos_elem = 3 * pos_comp;
+            let pos_stride = usize::try_from(pos_bv.get("byteStride").and_then(|v| v.as_u64()).unwrap_or(pos_elem as u64))
                 .map_err(|_| "GLB POSITION stride overflow")?;
             let pos_end = pos_count
                 .checked_sub(1)
                 .and_then(|last| last.checked_mul(pos_stride))
                 .and_then(|span| pos_off.checked_add(span))
-                .and_then(|end| end.checked_add(12));
-            if pos_stride < 12 || pos_count == 0 || pos_end.is_none_or(|end| end > bin.len()) {
+                .and_then(|end| end.checked_add(pos_elem));
+            if pos_stride < pos_elem || pos_count == 0 || pos_end.is_none_or(|end| end > bin.len()) {
                 return Err("GLB POSITION buffer slice out of bounds".into());
             }
             if pos_count > MAX_IMPORT_FACES * 3 {
@@ -658,9 +668,18 @@ fn read_glb_geometry(
             let mut prim_bb = Aabb::empty();
             for i in 0..pos_count {
                 let p_off = pos_off + i * pos_stride;
-                let x = f32::from_le_bytes([bin[p_off], bin[p_off + 1], bin[p_off + 2], bin[p_off + 3]]) as f64;
-                let y = f32::from_le_bytes([bin[p_off + 4], bin[p_off + 5], bin[p_off + 6], bin[p_off + 7]]) as f64;
-                let z = f32::from_le_bytes([bin[p_off + 8], bin[p_off + 9], bin[p_off + 10], bin[p_off + 11]]) as f64;
+                let [x, y, z] = [0, 1, 2].map(|k| {
+                    let raw = &bin[p_off + k * pos_comp..];
+                    // Normalized integers decode per the glTF 2.0 accessor rules.
+                    let (value, max) = match pos_ctype {
+                        5120 => (f64::from(raw[0] as i8), 127.0),
+                        5121 => (f64::from(raw[0]), 255.0),
+                        5122 => (f64::from(i16::from_le_bytes([raw[0], raw[1]])), 32767.0),
+                        5123 => (f64::from(u16::from_le_bytes([raw[0], raw[1]])), 65535.0),
+                        _ => return f64::from(f32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]])),
+                    };
+                    if pos_normalized { (value / max).max(-1.0) } else { value }
+                });
                 if !x.is_finite() || !y.is_finite() || !z.is_finite() {
                     return Err("GLB contains non-finite vertex".into());
                 }

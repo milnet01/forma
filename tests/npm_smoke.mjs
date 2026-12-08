@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync, mkdtempSync, readFileSync, statSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync, readFileSync, statSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -51,6 +51,33 @@ section(flange, 0.0)
     const bytes = await exportMesh(flangeCode, fmt, { strict: true });
     assert.ok(bytes instanceof Uint8Array && bytes.length > 100, `export ${fmt} non-empty`);
   }
+  const weldedPlate = "p=box(2,2,0.4) | subsurf(4,crease=true) | cut(cyl(0.3,1,segs=32))";
+  const welded = await evalPipe(weldedPlate, { strict: true });
+  const weldedInv = welded.parts.p;
+  assert.equal(welded.ok, true, welded.text);
+  assert.equal(weldedInv.watertight, true);
+  assert.equal(weldedInv.non_manifold_edges, 0);
+  assert.equal(weldedInv.non_manifold_verts, 0);
+  assert.equal(weldedInv.boundary_edges, 0);
+  assert.equal(weldedInv.genus, 1);
+  assert.ok(weldedInv.volume > 0, welded.text);
+  assert.deepEqual(
+    await exportMesh(weldedPlate, "glb", { strict: true }),
+    await exportMesh(weldedPlate, "glb", { strict: true }),
+    "welded boolean exports must remain deterministic"
+  );
+  const nativeWeldCli = join(ROOT, "target", "release", process.platform === "win32" ? "sculta.exe" : "sculta");
+  if (existsSync(nativeWeldCli)) {
+    const native = JSON.parse(execFileSync(nativeWeldCli, ["eval", "--strict", "--json"], {
+      input: weldedPlate, encoding: "utf8",
+    }));
+    assert.equal(native.ok, true);
+    for (const key of ["verts", "faces", "genus", "watertight", "non_manifold_edges", "non_manifold_verts", "boundary_edges"]) {
+      assert.equal(weldedInv[key], native.parts.p[key], `native/WASM welded plate ${key}`);
+    }
+    assert.ok(Math.abs(weldedInv.volume - native.parts.p.volume) < 1e-9);
+  }
+
   const png = await renderPng(flangeCode, 256, { strict: true });
   assert.equal(png[0], 0x89);
   assert.equal(png[1], 0x50); // PNG signature
@@ -153,11 +180,13 @@ section(flange, 0.0)
   es.free();
 
   // Browser Response + WebAssembly.Instance loading paths
-  const fakeRes = new Response(wasmBytes, { headers: { "content-type": "application/wasm" } });
-  const resEngine = await loadEdgeSculta(fakeRes, { fresh: true });
-  const rs = resEngine.createSession();
-  assert.equal(rs.eval("a = box(1,1,1)", { strict: true }).ok, true);
-  rs.free();
+  for (const contentType of ["application/wasm", "application/wasm; charset=utf-8", "Application/Wasm"]) {
+    const response = new Response(wasmBytes, { headers: { "content-type": contentType } });
+    const resEngine = await loadEdgeSculta(response, { fresh: true });
+    const rs = resEngine.createSession();
+    assert.equal(rs.eval("a = box(1,1,1)", { strict: true }).ok, true, contentType);
+    rs.free();
+  }
 
   const rawInstance = new WebAssembly.Instance(wasmModule, {});
   const instEngine = await loadSculta(rawInstance, { fresh: true });
@@ -766,13 +795,19 @@ section(flange, 0.0)
   const blendReqs = [
     { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "eval", arguments: { code: "r = box(1,1,1)" } } },
     { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "export", arguments: { path: rootDir + "/deep/../../newdir/b.blend" } } },
+    // root/link/.. is tmp on disk, though it reads as root on paper.
+    { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "export", arguments: { path: rootDir + "/link/../escape.stl" } } },
   ];
   const blendRun = spawnSync(process.execPath, [join(ROOT, "bin", "sculta-mcp.mjs"), "--root", rootDir], {
     input: blendReqs.map((r) => JSON.stringify(r)).join("\n") + "\n",
     env: { ...process.env, BLENDER_BIN: fakeBlender },
     encoding: "utf-8",
   });
-  const blendText = JSON.parse(blendRun.stdout.trim().split("\n")[1]).result.content[0].text;
+  const [, blendResp, escapeResp] = blendRun.stdout.trim().split("\n").map((l) => JSON.parse(l));
+  const blendText = blendResp.result.content[0].text;
+  const escapeText = escapeResp.result.content[0].text;
+  assert.ok(escapeText.includes("outside the allowed --root"), escapeText);
+  assert.equal(existsSync(join(tmp, "escape.stl")), false, escapeText);
   assert.equal(existsSync(join(tmp, "newdir")), false, `.blend export left the root: ${blendText}`);
   assert.ok(existsSync(join(rootDir, "x", "newdir", "b.blend")), blendText);
   // The bridge passes paths as arguments, never inside the Python code, and its temp .glb sits
