@@ -124,6 +124,11 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   missing --root and on a SCULTA_MCP_ROOT naming no folder, refuses ".."
   after a missing folder, and an unresolvable root allows nothing
   (tests/npm_smoke.mjs step 7).
+  Review fixes 2026-12-08: bin/blend-bridge.mjs saved a .blend at
+  path.resolve(out), which collapses ".." after a symlinked folder on
+  paper, so it could save outside the root (upstream bug, retrodb); it
+  now resolves the folder on disk. Windows drive-relative paths (D:foo)
+  are refused. Reviewed by the retrodb and demoreel sessions.
   **Layman:** Makes the npm version of the Sculta server refuse a blank or missing project folder instead of silently running with no limit.
   Kind: security.
   Source: review-2026-12-08.

@@ -4,9 +4,9 @@
  */
 
 import { execFile } from "node:child_process";
-import { mkdir, unlink, writeFile } from "node:fs/promises";
+import { mkdir, realpath, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
@@ -14,8 +14,10 @@ let seq = 0;
 
 /** Convert `.glb` bytes into a `.blend` file using a local Blender executable. */
 export async function writeBlendFromGlbBytes(glbBytes, outPath) {
-  const absOut = resolve(outPath);
-  await mkdir(dirname(absOut), { recursive: true });
+  // Resolve the folder on disk, as the --root check does: path.resolve would collapse a ".."
+  // after a symlinked folder on paper and save somewhere else.
+  await mkdir(dirname(outPath), { recursive: true });
+  const absOut = join(await realpath(dirname(outPath)), basename(outPath));
 
   const tmpGlb = join(tmpdir(), `sculta_blend_bridge_${process.pid}_${++seq}.glb`);
   await writeFile(tmpGlb, glbBytes);

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync, mkdtempSync, readFileSync, statSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -691,7 +691,7 @@ section(flange, 0.0)
   const rootReqs = [
     { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "eval", arguments: { code: "r = box(1,1,1)", out: [join(rootDir, "in.stl"), join(outsideDir, "out.stl")] } } },
     { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "export", arguments: { path: join(rootDir, "link", "via-link.stl") } } },
-    { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "export", arguments: { path: join(rootDir, "..", "outside", "dotdot.stl") } } },
+    { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "export", arguments: { path: rootDir + "/../outside/dotdot.stl" } } },
     { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "eval", arguments: { code: `l = load("${join(outsideDir, "t.obj")}")` } } },
     { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "export", arguments: { path: join(rootDir, "dangling.stl") } } },
     { jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "export", arguments: { paths: [join(rootDir, "nested", "ok.glb")] } } },
@@ -724,24 +724,23 @@ section(flange, 0.0)
   console.log("PASS 6/6: MCP --root confinement (writes, symlinks, dangling symlinks, '..', load())");
 
   // 7. --root values the native server refuses with exit 2: a blank, a bare flag, a missing
-  // folder, a path through a missing folder, and a SCULTA_MCP_ROOT that names no folder.
-  // Each used to start the server with no limit at all.
-  mkdirSync(join(tmp, "a", "b"), { recursive: true });
+  // folder, and a SCULTA_MCP_ROOT that names no folder. Each used to start the server with
+  // no limit at all.
   const badRoots = [
-    [["--root", ""], {}],
-    [["--root="], {}],
-    [["--root"], {}],
-    [["--root", join(tmp, "no-such-folder")], {}],
-    [["--root", tmp + "/missing/../a/b"], {}],
-    [[], { SCULTA_MCP_ROOT: ":" }],
+    [["--root", ""], {}, "--root '' is not a folder"],
+    [["--root="], {}, "--root '' is not a folder"],
+    [["--root"], {}, "--root needs a folder"],
+    [["--root", join(tmp, "no-such-folder")], {}, "no-such-folder' is not a folder"],
+    [[], { SCULTA_MCP_ROOT: ":" }, "--root '' is not a folder"],
   ];
-  for (const [args, env] of badRoots) {
+  for (const [args, env, message] of badRoots) {
     const run = spawnSync(process.execPath, [join(ROOT, "bin", "sculta-mcp.mjs"), ...args], {
       input: "",
       env: { ...process.env, ...env },
       encoding: "utf-8",
     });
     assert.equal(run.status, 2, `bad root ${JSON.stringify([args, env])} must exit 2, got ${run.status}: ${run.stderr}`);
+    assert.ok(run.stderr.includes(message), `bad root ${JSON.stringify([args, env])}: ${run.stderr}`);
   }
   // A ".." after a missing folder is refused, not collapsed on paper (it would skip a symlink).
   const dotdotReq = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "export", arguments: { path: rootDir + "/missing/../x.stl" } } };
@@ -751,7 +750,30 @@ section(flange, 0.0)
   });
   const dotdotText = JSON.parse(dotdotRun.stdout.trim()).result.content[0].text;
   assert.ok(dotdotText.includes("outside the allowed --root"), dotdotText);
-  console.log("PASS 7/7: MCP --root refuses blank, missing and unresolvable roots (exit 2) and '..' after a missing folder");
+  // A .blend goes where the root check said it would: root/deep links to root/x/y/z, so
+  // root/deep/../../newdir is root/x/newdir on disk, not tmp/newdir as read on paper.
+  // A stand-in Blender writes the file named in save_as_mainfile.
+  mkdirSync(join(rootDir, "x", "y", "z"), { recursive: true });
+  symlinkSync(join(rootDir, "x", "y", "z"), join(rootDir, "deep"));
+  const fakeBlender = join(tmp, "fake-blender.cjs");
+  writeFileSync(
+    fakeBlender,
+    "#!/usr/bin/env node\nconst m = process.argv.at(-1).match(/save_as_mainfile\\(filepath=(\".*\")\\)/);\nrequire(\"fs\").writeFileSync(JSON.parse(m[1]), \"BLEND\");\n",
+    { mode: 0o755 }
+  );
+  const blendReqs = [
+    { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "eval", arguments: { code: "r = box(1,1,1)" } } },
+    { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "export", arguments: { path: rootDir + "/deep/../../newdir/b.blend" } } },
+  ];
+  const blendRun = spawnSync(process.execPath, [join(ROOT, "bin", "sculta-mcp.mjs"), "--root", rootDir], {
+    input: blendReqs.map((r) => JSON.stringify(r)).join("\n") + "\n",
+    env: { ...process.env, BLENDER_BIN: fakeBlender },
+    encoding: "utf-8",
+  });
+  const blendText = JSON.parse(blendRun.stdout.trim().split("\n")[1]).result.content[0].text;
+  assert.equal(existsSync(join(tmp, "newdir")), false, `.blend export left the root: ${blendText}`);
+  assert.ok(existsSync(join(rootDir, "x", "newdir", "b.blend")), blendText);
+  console.log("PASS 7/7: MCP --root refuses blank and missing roots (exit 2), '..' after a missing folder, and a .blend written outside the root");
 } finally {
   rmSync(tmp, { recursive: true, force: true });
 }

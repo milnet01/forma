@@ -131,8 +131,13 @@ const MAX_LINK_HOPS = 40;
  * link, or a ".." after a missing folder: collapsing that on paper would skip any symlink
  * before it, so the caller refuses it rather than guess. Uses realpath(3), not Node's
  * JS realpath, which collapses ".." before looking at the disk.
+ *
+ * A path is checked, then opened again by name, so a symlink swapped inside a root between
+ * the two can escape. Exploiting that needs a second writer inside the root.
  */
 function realPath(p, hops = 0) {
+  // A drive-relative path ("D:foo" on Windows) is relative to that drive's own folder, not ours.
+  if (!isAbsolute(p) && parse(p).root !== "") return null;
   const abs = isAbsolute(p) ? p : process.cwd() + sep + p;
   // Split by hand: path.join and path.resolve would collapse ".." on paper.
   const top = parse(abs).root;
@@ -162,7 +167,14 @@ function realPath(p, hops = 0) {
       } catch {
         return null;
       }
-      const next = isAbsolute(target) ? target : top + [...parts.slice(0, -1), target].join(sep);
+      if (!isAbsolute(target) && parse(target).root !== "") return null;
+      // A rooted target with no drive (\foo on Windows) stays on the link's drive.
+      const noDrive = sep === "\\" && /^[\\/](?![\\/])/.test(target);
+      const next = !isAbsolute(target)
+        ? top + [...parts.slice(0, -1), target].join(sep)
+        : noDrive
+          ? top.replace(/[\\/]+$/, "") + target
+          : target;
       return realPath([next, ...tail].join(sep), hops + 1);
     }
     if (parts.length === 0 || parts[parts.length - 1] === "..") return null;
