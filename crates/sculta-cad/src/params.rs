@@ -14,7 +14,7 @@
 //! Plain assignments without annotations (`wall = 3.0`) still extract cleanly with sensible
 //! automatic bounds so every numeric parameter is immediately inspectable and overridable.
 
-use crate::{CadError, Result};
+use crate::{CadError, Result, Roots};
 use sculta_core::Scene;
 use sculta_lang::{eval_script, Dialect};
 use serde::{Deserialize, Serialize};
@@ -213,9 +213,21 @@ pub fn eval_with_params(
     enforce_bounds: bool,
     strict_manifold: bool,
 ) -> Result<ParamEvalResult> {
+    eval_with_params_in(script, overrides, enforce_bounds, strict_manifold, &Roots::default())
+}
+
+/// [`eval_with_params`] with the script's `load()`/`import()` reads limited to `roots`.
+pub fn eval_with_params_in(
+    script: &str,
+    overrides: &BTreeMap<String, f64>,
+    enforce_bounds: bool,
+    strict_manifold: bool,
+    roots: &Roots,
+) -> Result<ParamEvalResult> {
     let (schema, rewritten_script) = apply_param_overrides(script, overrides, enforce_bounds)?;
     let mut scene = Scene::new();
     scene.strict_manifold = strict_manifold;
+    roots.apply_to_scene(&mut scene);
     eval_script(&mut scene, Dialect::Pipe, &rewritten_script).map_err(CadError::Lang)?;
     if scene.part_names().is_empty() {
         return Err(CadError::InvalidGeometry(

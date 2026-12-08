@@ -6,6 +6,7 @@ pub mod fits;
 pub mod mcp;
 pub mod nurbs;
 pub mod params;
+pub mod roots;
 pub mod spatial;
 pub mod step_import;
 
@@ -19,9 +20,11 @@ pub use fits::{
 };
 pub use nurbs::{NurbsSurface, NurbsTessOptions};
 pub use params::{
-    apply_param_overrides, diff_params, eval_with_params, extract_params, ParamDelta,
+    apply_param_overrides, diff_params, eval_with_params, eval_with_params_in, extract_params,
+    ParamDelta,
     ParamEvalResult, ParamSchema, ParamSpec,
 };
+pub use roots::Roots;
 pub use spatial::{
     probe_mesh_surface, probe_scene_surface, verify_anchors, AnchorCheckResult, AnchorStatus,
     NamedAnchor, ProbedSurfaceKind, SurfaceProbeResult,
@@ -54,6 +57,8 @@ pub enum CadError {
     Scene(#[from] sculta_core::SceneError),
     #[error("sculta-lang evaluation error: {0}")]
     Lang(String),
+    #[error("{0}")]
+    OutsideRoot(String),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -68,17 +73,27 @@ pub enum LoadedCadInput {
 
 /// Load a `.sculta`, `.step`/`.stp`, `.glb`, `.obj`, or `.stl` file from disk.
 pub fn load_cad_path(path: &Path) -> Result<LoadedCadInput> {
+    load_cad_path_in(path, &Roots::default())
+}
+
+/// [`load_cad_path`] with a `.sculta` script's `load()` reads limited to `roots`.
+/// The caller checks `path` itself.
+fn load_cad_path_in(path: &Path, roots: &Roots) -> Result<LoadedCadInput> {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
     let bytes = std::fs::read(path)?;
-    load_cad_bytes(&bytes, &ext)
+    load_cad_bytes_in(&bytes, &ext, roots)
 }
 
 /// Load geometry from raw bytes given a file extension (or inline Sculta-Pipe script when `ext == "sculta"`).
 pub fn load_cad_bytes(bytes: &[u8], ext: &str) -> Result<LoadedCadInput> {
+    load_cad_bytes_in(bytes, ext, &Roots::default())
+}
+
+fn load_cad_bytes_in(bytes: &[u8], ext: &str, roots: &Roots) -> Result<LoadedCadInput> {
     match ext.trim_start_matches('.').to_ascii_lowercase().as_str() {
         "step" | "stp" => {
             let text = std::str::from_utf8(bytes)
@@ -93,7 +108,7 @@ pub fn load_cad_bytes(bytes: &[u8], ext: &str) -> Result<LoadedCadInput> {
         "sculta" | "" => {
             let src = std::str::from_utf8(bytes)
                 .map_err(|e| CadError::Lang(format!("non-UTF8 Sculta script: {e}")))?;
-            eval_sculta_scene(src)
+            eval_sculta_scene(src, roots)
         }
         other => Err(CadError::InvalidOption(format!(
             "unsupported input extension '.{other}' (supported: .sculta, .step, .stp, .glb, .obj, .stl)"
@@ -103,6 +118,12 @@ pub fn load_cad_bytes(bytes: &[u8], ext: &str) -> Result<LoadedCadInput> {
 
 /// Load either a file path on disk or an inline Sculta-Pipe script string (for MCP tools).
 pub fn load_cad_path_or_inline(input: &str) -> Result<LoadedCadInput> {
+    load_cad_path_or_inline_in(input, &Roots::default())
+}
+
+/// [`load_cad_path_or_inline`] limited to `roots`: a path outside them is refused, and a
+/// script's `load()` reads only inside them.
+pub fn load_cad_path_or_inline_in(input: &str, roots: &Roots) -> Result<LoadedCadInput> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
         return Err(CadError::InvalidGeometry("empty input".into()));
@@ -110,19 +131,21 @@ pub fn load_cad_path_or_inline(input: &str) -> Result<LoadedCadInput> {
     if !trimmed.contains('\n') {
         let p = Path::new(trimmed);
         if p.exists() && p.is_file() {
-            return load_cad_path(p);
+            roots.check(p, "input path").map_err(CadError::OutsideRoot)?;
+            return load_cad_path_in(p, roots);
         }
     }
     if trimmed.starts_with("ISO-10303-21;") {
         let imported = import_step_bytes(trimmed.as_bytes())?;
         return Ok(LoadedCadInput::Scene(imported.scene));
     }
-    eval_sculta_scene(trimmed)
+    eval_sculta_scene(trimmed, roots)
 }
 
-fn eval_sculta_scene(script: &str) -> Result<LoadedCadInput> {
+fn eval_sculta_scene(script: &str, roots: &Roots) -> Result<LoadedCadInput> {
     let mut scene = Scene::new();
     scene.strict_manifold = false;
+    roots.apply_to_scene(&mut scene);
     eval_script(&mut scene, Dialect::Pipe, script).map_err(CadError::Lang)?;
     if scene.part_names().is_empty() {
         return Err(CadError::InvalidGeometry(

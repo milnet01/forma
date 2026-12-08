@@ -61,3 +61,5 @@ Add alongside `sculta-mcp` when doing mechanical CAD / STEP import / CNC DFM wor
 ```
 
 Exposes 6 focused tools: `cad_inspect_step`, `cad_import_step`, `cad_cnc_check`, `cad_iso_fit`, `cad_params`, and `cad_probe`.
+
+Add `"--root", "/path/to/project"` to `args` (repeatable) to limit file access to those folders: every `input` path, every `out` path, and every `load()`/`import()` in a script must resolve inside one, after symlinks. Without `--root`, the tools can read and write any file the user can.
