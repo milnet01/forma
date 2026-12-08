@@ -111,7 +111,7 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: refactor.
   Source: review-2026-12-08.
 
-- 📋 [FORMA-0008] **Give the npm sculta-mcp the same --root checks as the native one.**
+- ✅ [FORMA-0008] **Give the npm sculta-mcp the same --root checks as the native one.**
   bin/sculta-mcp.mjs (npm "sculta-mcp" and "sculta-3d-mcp") has its own
   --root parser and resolver. It drops --root "", --root=, a bare --root
   and SCULTA_MCP_ROOT=":" silently, so it runs with no limit; it accepts
@@ -120,6 +120,10 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   missing folder, and a root that cannot be resolved allows nothing.
   Upstream code; our installs use the native binary (retrodb review of
   FORMA-0007, 2026-12-08).
+  Shipped 2026-12-08: bin/sculta-mcp.mjs exits 2 on a blank, bare or
+  missing --root and on a SCULTA_MCP_ROOT naming no folder, refuses ".."
+  after a missing folder, and an unresolvable root allows nothing
+  (tests/npm_smoke.mjs step 7).
   **Layman:** Makes the npm version of the Sculta server refuse a blank or missing project folder instead of silently running with no limit.
   Kind: security.
   Source: review-2026-12-08.

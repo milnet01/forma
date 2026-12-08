@@ -6,9 +6,9 @@
  * named `view`, single-part `inspect(part=...)`, staleness tracking, and `--log`/`SCULTA_MCP_LOG`.
  */
 
-import { lstatSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
+import { lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { appendFile, mkdir, readFile, stat, writeFile } from "node:fs/promises";
-import { delimiter, dirname, extname, resolve, sep } from "node:path";
+import { delimiter, dirname, extname, isAbsolute, join, parse, sep } from "node:path";
 import { performance } from "node:perf_hooks";
 import { createInterface } from "node:readline";
 import { loadSculta } from "../lib/index.mjs";
@@ -90,69 +90,106 @@ function buildToolsSchema(specPipe) {
   ];
 }
 
+/**
+ * Read `--root DIR` (repeatable) and `SCULTA_MCP_ROOT=DIR[:DIR]`, as the native server does.
+ * An empty value would allow the whole working folder and a typo would allow nothing while
+ * looking set, so each one must name an existing folder or this throws. An unset or empty
+ * SCULTA_MCP_ROOT adds nothing.
+ */
 function parseRoots(argv, envRoot) {
-  const roots = [];
+  const raw = [];
   for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === "--root" && i + 1 < argv.length) {
-      roots.push(argv[++i]);
+    if (argv[i] === "--root") {
+      if (i + 1 >= argv.length) throw new Error("--root needs a folder");
+      raw.push(argv[++i]);
     } else if (argv[i].startsWith("--root=")) {
-      roots.push(argv[i].slice("--root=".length));
+      raw.push(argv[i].slice("--root=".length));
     }
   }
-  if (typeof envRoot === "string") roots.push(...envRoot.split(delimiter));
-  return roots.map((r) => r.trim()).filter(Boolean).map(canonicalPath);
+  if (typeof envRoot === "string" && envRoot !== "") raw.push(...envRoot.split(delimiter));
+  const dirs = raw.map((r) => {
+    const dir = r.trim();
+    let isDir = false;
+    try {
+      isDir = dir !== "" && statSync(dir).isDirectory();
+    } catch {
+      // Missing or unreadable: refused below.
+    }
+    if (!isDir) throw new Error(`--root '${dir}' is not a folder`);
+    return dir;
+  });
+  // A root that cannot be resolved is dropped; the limit stays, so it allows nothing.
+  return { limited: dirs.length > 0, dirs: dirs.map((d) => realPath(d)).filter((d) => d !== null) };
 }
 
-/** Resolve symlinks (including dangling links) on the path and its ancestors so a link cannot point outside a root. */
-function canonicalPath(p) {
-  let abs = resolve(p);
-  for (let hop = 0; hop < 40; hop++) {
-    let cur = abs;
-    const tail = [];
-    let followed = null;
-    while (true) {
-      try {
-        const base = realpathSync(cur);
-        return tail.length ? resolve(base, ...tail) : base;
-      } catch {
-        // Not directly resolvable: check if `cur` itself is a dangling symlink before walking up.
-      }
-      try {
-        if (lstatSync(cur).isSymbolicLink()) {
-          const target = readlinkSync(cur);
-          followed = resolve(dirname(cur), target, ...tail);
-          break;
-        }
-      } catch {
-        // Path does not exist yet; walk up to parent.
-      }
-      const parent = dirname(cur);
-      if (parent === cur) {
-        return tail.length ? resolve(cur, ...tail) : cur;
-      }
-      tail.unshift(cur.slice(parent.length).replace(/^[\\/]+/, ""));
-      cur = parent;
+/** Most symlinks followed while resolving one path, as Linux's own limit. */
+const MAX_LINK_HOPS = 40;
+
+/**
+ * Where `p` really points: symlinks (dangling ones too) resolved on the nearest existing
+ * ancestor, then the missing tail appended. Returns null for a symlink loop, an unreadable
+ * link, or a ".." after a missing folder: collapsing that on paper would skip any symlink
+ * before it, so the caller refuses it rather than guess. Uses realpath(3), not Node's
+ * JS realpath, which collapses ".." before looking at the disk.
+ */
+function realPath(p, hops = 0) {
+  const abs = isAbsolute(p) ? p : process.cwd() + sep + p;
+  // Split by hand: path.join and path.resolve would collapse ".." on paper.
+  const top = parse(abs).root;
+  const parts = abs
+    .slice(top.length)
+    .split(sep === "\\" ? /[\\/]/ : "/")
+    .filter((s) => s !== "" && s !== ".");
+  const tail = [];
+  for (;;) {
+    const cur = top + parts.join(sep);
+    try {
+      return join(realpathSync.native(cur), ...tail);
+    } catch {
+      // Not resolvable as it stands: a dangling link, or a part that does not exist yet.
     }
-    if (followed !== null) {
-      abs = followed;
-    } else {
-      break;
+    let isLink = false;
+    try {
+      isLink = lstatSync(cur).isSymbolicLink();
+    } catch {
+      // Does not exist yet.
     }
+    if (isLink) {
+      if (hops >= MAX_LINK_HOPS) return null;
+      let target;
+      try {
+        target = readlinkSync(cur);
+      } catch {
+        return null;
+      }
+      const next = isAbsolute(target) ? target : top + [...parts.slice(0, -1), target].join(sep);
+      return realPath([next, ...tail].join(sep), hops + 1);
+    }
+    if (parts.length === 0 || parts[parts.length - 1] === "..") return null;
+    tail.unshift(parts.pop());
   }
-  throw new Error(`path '${p}' exceeds symlink resolution limit`);
 }
 
-// Opt-in file-access roots (`--root DIR`, repeatable, or `SCULTA_MCP_ROOT=DIR[:DIR]`).
-// Empty = unrestricted (previous behaviour).
-const ROOTS = parseRoots(process.argv.slice(2), process.env.SCULTA_MCP_ROOT);
+// Opt-in file-access roots. None given = unrestricted (previous behaviour).
+let ROOTS;
+try {
+  ROOTS = parseRoots(process.argv.slice(2), process.env.SCULTA_MCP_ROOT);
+} catch (err) {
+  process.stderr.write(`ERR: ${err.message}\n`);
+  process.exit(2);
+}
 
 function assertInsideRoots(p, what) {
-  if (ROOTS.length === 0) return;
-  const real = canonicalPath(p);
-  if (ROOTS.some((root) => real === root || real.startsWith(root.endsWith(sep) ? root : root + sep))) {
+  if (!ROOTS.limited) return;
+  const real = realPath(p);
+  if (
+    real !== null &&
+    ROOTS.dirs.some((root) => real === root || real.startsWith(root.endsWith(sep) ? root : root + sep))
+  ) {
     return;
   }
-  throw new Error(`${what} '${p}' is outside the allowed --root folder(s): ${ROOTS.join(", ")}`);
+  const list = ROOTS.dirs.length ? ROOTS.dirs.join(", ") : "(none could be resolved)";
+  throw new Error(`${what} '${p}' is outside the allowed --root folder(s): ${list}`);
 }
 
 function parseLogPath(argv, envLog) {

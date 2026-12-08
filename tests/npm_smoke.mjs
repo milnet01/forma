@@ -722,6 +722,36 @@ section(flange, 0.0)
   assert.equal(rootResponses[5].result.isError, true); // scene empty after refused eval, but path accepted
   assert.ok(rootResponses[5].result.content[0].text.includes("no parts"), rootResponses[5].result.content[0].text);
   console.log("PASS 6/6: MCP --root confinement (writes, symlinks, dangling symlinks, '..', load())");
+
+  // 7. --root values the native server refuses with exit 2: a blank, a bare flag, a missing
+  // folder, a path through a missing folder, and a SCULTA_MCP_ROOT that names no folder.
+  // Each used to start the server with no limit at all.
+  mkdirSync(join(tmp, "a", "b"), { recursive: true });
+  const badRoots = [
+    [["--root", ""], {}],
+    [["--root="], {}],
+    [["--root"], {}],
+    [["--root", join(tmp, "no-such-folder")], {}],
+    [["--root", tmp + "/missing/../a/b"], {}],
+    [[], { SCULTA_MCP_ROOT: ":" }],
+  ];
+  for (const [args, env] of badRoots) {
+    const run = spawnSync(process.execPath, [join(ROOT, "bin", "sculta-mcp.mjs"), ...args], {
+      input: "",
+      env: { ...process.env, ...env },
+      encoding: "utf-8",
+    });
+    assert.equal(run.status, 2, `bad root ${JSON.stringify([args, env])} must exit 2, got ${run.status}: ${run.stderr}`);
+  }
+  // A ".." after a missing folder is refused, not collapsed on paper (it would skip a symlink).
+  const dotdotReq = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "export", arguments: { path: rootDir + "/missing/../x.stl" } } };
+  const dotdotRun = spawnSync(process.execPath, [join(ROOT, "bin", "sculta-mcp.mjs"), "--root", rootDir], {
+    input: JSON.stringify(dotdotReq) + "\n",
+    encoding: "utf-8",
+  });
+  const dotdotText = JSON.parse(dotdotRun.stdout.trim()).result.content[0].text;
+  assert.ok(dotdotText.includes("outside the allowed --root"), dotdotText);
+  console.log("PASS 7/7: MCP --root refuses blank, missing and unresolvable roots (exit 2) and '..' after a missing folder");
 } finally {
   rmSync(tmp, { recursive: true, force: true });
 }

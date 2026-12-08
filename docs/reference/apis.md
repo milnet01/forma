@@ -11,7 +11,7 @@ Exact interface contracts verified against `wrong-nebula/sculta` `v0.4.6` (`crat
 - **Server identity**: `{ "name": "sculta-mcp", "version": "0.4.6" }`.
 - **Supported methods**: `initialize`, `ping`, `tools/list`, `tools/call`.
 - **Token budget**: The contributor ceiling is fewer than 800 `o200k` tokens across all four tool definitions.
-- **File-access roots (opt-in)**: start either server with `--root DIR` (repeatable) or `SCULTA_MCP_ROOT=DIR[:DIR]` to confine `eval.out`, `export.path`/`paths`, and `load()`/`import()` files to those folders. Symlinks (including dangling links) are resolved and `..` is collapsed before the check. The native (Rust) `sculta-mcp` also refuses a `..` after a missing folder, and stops with exit code 2 on a root that is empty or not an existing folder; the npm `sculta-mcp` does not check either yet. A request with any path outside the roots is refused whole, before anything is written. Without a root the servers keep their unrestricted behaviour. Recommended whenever an agent can be steered by untrusted content.
+- **File-access roots (opt-in)**: start either server with `--root DIR` (repeatable) or `SCULTA_MCP_ROOT=DIR[:DIR]` to confine `eval.out`, `export.path`/`paths`, and `load()`/`import()` files to those folders. Symlinks (including dangling links) are resolved and `..` is collapsed before the check. Both servers also refuse a `..` after a missing folder, and stop with exit code 2 on a root that is empty or not an existing folder. A request with any path outside the roots is refused whole, before anything is written. Without a root the servers keep their unrestricted behaviour. Recommended whenever an agent can be steered by untrusted content.
 
 ### MCP tools
 
