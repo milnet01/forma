@@ -20,7 +20,7 @@ use std::time::Instant;
 /// Empty = unrestricted (previous behaviour).
 static ROOTS: OnceLock<Roots> = OnceLock::new();
 
-fn parse_roots_from<I, S>(args: I, env_root: Option<String>) -> Roots
+fn parse_roots_from<I, S>(args: I, env_root: Option<String>) -> Result<Roots, String>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
@@ -30,23 +30,22 @@ where
     while let Some(arg) = iter.next() {
         let s = arg.as_ref();
         if s == "--root" {
-            if let Some(val) = iter.next() {
-                raw.push(val.as_ref().to_string());
-            }
+            let val = iter.next().ok_or("--root needs a folder")?;
+            raw.push(val.as_ref().to_string());
         } else if let Some(rest) = s.strip_prefix("--root=") {
             raw.push(rest.to_string());
         }
     }
-    if let Some(env) = env_root {
+    // An unset or empty SCULTA_MCP_ROOT adds nothing; any other value is checked
+    // part by part, so ":" or a typo cannot pass for a limit.
+    if let Some(env) = env_root.filter(|e| !e.is_empty()) {
         raw.extend(std::env::split_paths(&env).map(|p| p.to_string_lossy().into_owned()));
     }
-    let dirs: Vec<PathBuf> = raw
+    let dirs = raw
         .iter()
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .collect();
-    Roots::new(&dirs)
+        .map(|s| sculta_core::roots::parse_root_dir(s.trim()))
+        .collect::<Result<Vec<PathBuf>, String>>()?;
+    Ok(Roots::new(&dirs))
 }
 
 fn check_inside_roots(roots: &Roots, p: &str, what: &str) -> Result<(), String> {
@@ -536,8 +535,10 @@ fn handle_tool_call_result(scene: &mut Scene, name: &str, args: &Value) -> Resul
                 "reset" => {
                     // A fresh scene keeps the --root limit on load()/import().
                     let roots = scene.fs_import_roots().to_vec();
+                    let allow = scene.allow_fs_import;
                     *scene = Scene::new();
                     scene.set_fs_import_roots(roots);
+                    scene.allow_fs_import = allow;
                     "OK scene reset".into()
                 }
                 _ => {
@@ -723,7 +724,11 @@ fn frame_from_bytes(raw: Vec<u8>, too_long: bool) -> io::Result<Frame> {
 
 fn main() {
     let log_path = parse_log_path_from(std::env::args().skip(1), std::env::var("SCULTA_MCP_LOG").ok());
-    let roots = parse_roots_from(std::env::args().skip(1), std::env::var("SCULTA_MCP_ROOT").ok());
+    let roots = parse_roots_from(std::env::args().skip(1), std::env::var("SCULTA_MCP_ROOT").ok())
+        .unwrap_or_else(|e| {
+            eprintln!("ERR: {e}");
+            std::process::exit(2);
+        });
     let mut scene = Scene::new();
     roots.apply_to_scene(&mut scene);
     let _ = ROOTS.set(roots);
@@ -867,7 +872,7 @@ mod tests {
         let outside = base.join("outside");
         std::fs::create_dir_all(&root).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
-        let roots = parse_roots_from(["--root", root.to_str().unwrap()], None);
+        let roots = parse_roots_from(["--root", root.to_str().unwrap()], None).unwrap();
         assert_eq!(roots.dirs().len(), 1);
         let inside = root.join("nested").join("a.stl");
         assert!(check_inside_roots(&roots, inside.to_str().unwrap(), "output path").is_ok());
@@ -925,8 +930,21 @@ mod tests {
         assert!(!inside_after_reset.is_error, "inside load() after tx reset must succeed: {}", inside_after_reset.text);
 
         assert!(check_inside_roots(&Roots::default(), abs_out.to_str().unwrap(), "output path").is_ok());
-        assert!(parse_roots_from(Vec::<String>::new(), None).is_empty());
+        assert!(parse_roots_from(Vec::<String>::new(), None).unwrap().is_empty());
+        assert!(parse_roots_from(Vec::<String>::new(), Some(String::new())).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn an_empty_or_missing_root_is_refused() {
+        let missing = std::env::temp_dir().join("sculta_mcp_no_such_root");
+        let missing = missing.to_str().unwrap();
+        assert!(parse_roots_from(["--root", ""], None).is_err());
+        assert!(parse_roots_from(["--root=  "], None).is_err());
+        assert!(parse_roots_from(["--root"], None).is_err());
+        assert!(parse_roots_from(["--root", missing], None).is_err());
+        assert!(parse_roots_from(Vec::<String>::new(), Some(":".into())).is_err());
+        assert!(parse_roots_from(Vec::<String>::new(), Some(missing.into())).is_err());
     }
 
     #[test]
