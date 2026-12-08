@@ -84,11 +84,12 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: chore.
   Source: user-2026-12-07.
 
-- 📋 [FORMA-0006] **Offer the tx reset --root fix upstream.**
+- ✅ [FORMA-0006] **Offer the tx reset --root fix upstream.**
   Upstream's merged PR #273 rebuilds the scene on tx reset without its
   fs_import_roots, so after a reset load() reads any file again. Fixed in
   the fork by the FORMA-0005 merge, with a test. Offer upstream as one
   small PR with that test, once the user says yes.
+  Shipped 2026-12-08: offered as wrong-nebula/sculta#346.
   **Layman:** Sends the fix that keeps the project-folder limit after a scene reset to the original Sculta project.
   Kind: security.
   Source: review-2026-12-08.
@@ -130,6 +131,9 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   paper, so it could save outside the root (upstream bug, retrodb); it
   now resolves the folder on disk. Windows drive-relative paths (D:foo)
   are refused. Reviewed by the retrodb and demoreel sessions.
+  The ".." fix (realPath and the bridge) is offered upstream as
+  wrong-nebula/sculta#347: on upstream main, root/link/../x.stl, with
+  link pointing outside the root, was written outside it.
   **Layman:** Makes the npm version of the Sculta server refuse a blank or missing project folder instead of silently running with no limit.
   Kind: security.
   Source: review-2026-12-08.
