@@ -7,11 +7,20 @@ use crate::mesh::PolyMesh;
 
 const MAX_CURVE_SUBDIV_DEPTH: u8 = 5;
 
+// A font file can describe glyphs far more complex than any real lettering, and the
+// containment pass and ear clipping slow down faster than linearly with points, so a
+// hostile font could stall a call for hours. Real glyphs stay well under these.
+const MAX_GLYPH_POINTS: usize = 2_048;
+const MAX_GLYPH_CONTOURS: usize = 128;
+const MAX_TEXT_POINTS: usize = 32_768;
+
 struct GlyphOutlineCollector {
     contours: Vec<Vec<(f64, f64)>>,
     current: Vec<(f64, f64)>,
     last: (f64, f64),
     tol: f64,
+    /// Every point offered, kept or not, so a glyph over the cap is seen as one.
+    points: usize,
 }
 
 impl GlyphOutlineCollector {
@@ -21,6 +30,15 @@ impl GlyphOutlineCollector {
             current: Vec::new(),
             last: (0.0, 0.0),
             tol,
+            points: 0,
+        }
+    }
+
+    /// Past the cap, points are counted but not stored, so memory stays bounded.
+    fn push_point(&mut self, p: (f64, f64)) {
+        self.points += 1;
+        if self.points <= MAX_GLYPH_POINTS {
+            self.current.push(p);
         }
     }
 
@@ -42,7 +60,7 @@ impl GlyphOutlineCollector {
         let dy = p1.1 - my;
         if depth >= MAX_CURVE_SUBDIV_DEPTH || (dx * dx + dy * dy) <= (2.0 * self.tol) * (2.0 * self.tol)
         {
-            self.current.push(p2);
+            self.push_point(p2);
             return;
         }
         let p01 = (0.5 * (p0.0 + p1.0), 0.5 * (p0.1 + p1.1));
@@ -64,7 +82,7 @@ impl GlyphOutlineCollector {
         let d2 = point_to_line_dist_sq(p2, p0, p3);
         let tol_sq = self.tol * self.tol;
         if depth >= MAX_CURVE_SUBDIV_DEPTH || d1.max(d2) <= tol_sq {
-            self.current.push(p3);
+            self.push_point(p3);
             return;
         }
         let p01 = (0.5 * (p0.0 + p1.0), 0.5 * (p0.1 + p1.1));
@@ -82,13 +100,13 @@ impl ttf_parser::OutlineBuilder for GlyphOutlineCollector {
     fn move_to(&mut self, x: f32, y: f32) {
         self.finish_current();
         let p = (f64::from(x), f64::from(y));
-        self.current.push(p);
+        self.push_point(p);
         self.last = p;
     }
 
     fn line_to(&mut self, x: f32, y: f32) {
         let p = (f64::from(x), f64::from(y));
-        self.current.push(p);
+        self.push_point(p);
         self.last = p;
     }
 
@@ -339,6 +357,7 @@ pub fn make_text_3d_with_font(
     let mut out = PolyMesh::new();
     let mut cursor_x = 0.0_f64;
     let mut prev_gid: Option<ttf_parser::GlyphId> = None;
+    let mut text_points = 0usize;
 
     for (idx, &ch) in chars.iter().enumerate() {
         let gid_opt = glyph_ids[idx];
@@ -351,6 +370,19 @@ pub fn make_text_3d_with_font(
                 let mut collector = GlyphOutlineCollector::new(tol);
                 if face.outline_glyph(gid, &mut collector).is_some() {
                     collector.finish_current();
+                    text_points += collector.points;
+                    if collector.points > MAX_GLYPH_POINTS
+                        || collector.contours.len() > MAX_GLYPH_CONTOURS
+                    {
+                        return Err(format!(
+                            "text3d: glyph '{ch}' is too complex (over {MAX_GLYPH_POINTS} outline points or {MAX_GLYPH_CONTOURS} contours)"
+                        ));
+                    }
+                    if text_points > MAX_TEXT_POINTS {
+                        return Err(format!(
+                            "text3d: text is too complex for this font (over {MAX_TEXT_POINTS} outline points)"
+                        ));
+                    }
                     let contours: Vec<Vec<(f64, f64)>> = collector
                         .contours
                         .iter()

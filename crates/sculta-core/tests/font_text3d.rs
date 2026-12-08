@@ -509,3 +509,23 @@ fn scene_load_asset_bytes_stays_inside_the_import_roots() {
     assert!(err.contains("outside the allowed --root"), "{err}");
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn custom_font_glyph_over_the_point_cap_fails_fast() {
+    // One glyph whose bottom edge is thousands of tiny curves: a real font never
+    // needs this, and extruding it would stall the call.
+    let mut contour: Vec<TtfPt> = vec![(0, 0, true), (0, 1000, true), (24_000, 1000, true)];
+    let mut x: i16 = 24_000;
+    while x > 0 {
+        contour.push((x, 0, true));
+        contour.push((x - 2, -20, false));
+        x -= 4;
+    }
+    let font = build_minimal_ttf(&[SimpleGlyphSpec {
+        ch: 'Z',
+        advance: 24_000,
+        contours: vec![contour],
+    }]);
+    let err = make_text_3d_with_font("Z", 0.5, 0.1, &font, 1).expect_err("over the cap");
+    assert!(err.contains("too complex"), "{err}");
+}
