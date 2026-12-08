@@ -834,7 +834,7 @@ section(flange, 0.0)
   const failGlb = JSON.parse(readFileSync(fakeBlender + ".json", "utf-8")).args.at(-2);
   assert.notEqual(dirname(failGlb), dirname(glbArg), "each run gets a new temp folder");
   assert.equal(existsSync(dirname(failGlb)), false, "temp folder left behind after a failed run");
-  console.log("PASS 7/7: MCP --root refuses blank and missing roots (exit 2), '..' after a missing folder, and a .blend written outside the root");
+  console.log("PASS 7/7: MCP --root refuses blank and missing roots (exit 2), '..' after a missing folder or a symlink, and a .blend written outside the root");
 } finally {
   rmSync(tmp, { recursive: true, force: true });
 }

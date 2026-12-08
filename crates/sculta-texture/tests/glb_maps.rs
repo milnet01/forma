@@ -103,6 +103,41 @@ fn front_face_tangent_points_right_with_bitangent_up() {
 }
 
 #[test]
+fn front_face_uvs_are_spec_v_flipped_once_by_core() {
+    // Spec §4.3: the model's -Y face gets u = x, v = z. Core's glTF export writes 1 - v, and
+    // the add-on must not flip again. The export frame's y is the model's z.
+    let (_, glb) = run_ok(&request(
+        r#"a = box(1,1,1) | mat("stone")"#,
+        all_maps(),
+        scratch("uv-flip").join("a.glb"),
+    ));
+    let mut checked = 0;
+    for (_, p) in primitives_of(&glb, materials_named(&glb, "stone")[0]) {
+        let pos = attr(&glb, &p, "POSITION", 3);
+        let nrm = attr(&glb, &p, "NORMAL", 3);
+        let uv = attr(&glb, &p, "TEXCOORD_0", 2);
+        for v in 0..nrm.len() / 3 {
+            if nrm[3 * v + 2] > 0.99 {
+                let (x, z) = (pos[3 * v], pos[3 * v + 1]);
+                assert!(
+                    (uv[2 * v] - x).abs() < 1e-5,
+                    "u should be x = {x}, got {}",
+                    uv[2 * v]
+                );
+                assert!(
+                    (uv[2 * v + 1] - (1.0 - z)).abs() < 1e-5,
+                    "v should be 1 - z = {}, got {}",
+                    1.0 - z,
+                    uv[2 * v + 1]
+                );
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 0, "no front-face vertices found");
+}
+
+#[test]
 fn normal_mapped_primitives_carry_unit_orthogonal_tangents() {
     let (_, glb) = run_ok(&request(
         r#"a = box(1,1,1) | mat("stone")"#,
