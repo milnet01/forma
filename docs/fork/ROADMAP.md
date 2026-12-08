@@ -1,6 +1,6 @@
 <!-- ants-roadmap-format: 1 -->
 <!-- Generated from the Ants Terminal roadmap store. Edit it with roadmap_log; hand edits are discarded by the next write. -->
-<!-- ants-roadmap-id-high-water: FORMA=5 -->
+<!-- ants-roadmap-id-high-water: FORMA=6 -->
 # Forma (fork) — Roadmap
 
 Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.md`.
@@ -43,19 +43,20 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: implement.
   Source: planned.
 
-- 📋 [FORMA-0004] **Limit forma-cad's file reads to a project folder.**
-  forma-cad has no --root option, so it reads any file on the machine
+- 📋 [FORMA-0004] **Limit sculta-cad's file reads to a project folder.**
+  sculta-cad has no --root option, so it reads any file on the machine
   in three places: script load()/import() (scenes are built with
   Scene::new()), and the MCP "input" argument, read by
   load_step_bytes_arg (STEP files) and load_script_text_arg (script
-  files) in crates/forma-cad/src/mcp.rs. Add --root and check all three:
-  one root becomes core's fs_import_root, as in FORMA-0002; the two
-  "input" readers check the path against the roots. Add a test.
+  files) in crates/sculta-cad/src/mcp.rs. Add --root and check all
+  three: the roots become core's fs_import_roots, as sculta-mcp sets
+  them; the two "input" readers check the path against the roots. Add a
+  test.
   **Layman:** Stops the CAD tool from pulling model files from anywhere on the computer into a scene.
   Kind: security.
   Source: user-2026-12-07.
 
-- 📋 [FORMA-0005] **Merge upstream's Forma-to-Sculta rename into the fork.**
+- ✅ [FORMA-0005] **Merge upstream's Forma-to-Sculta rename into the fork.**
   Upstream wrong-nebula/forma is now wrong-nebula/sculta: every crate
   and binary is renamed (forma-mcp is now sculta-mcp), the npm package
   is now sculta-3d, and a large hardening commit (97141a4) came with it.
@@ -63,6 +64,21 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   installed binaries in ~/.local/bin, the user-scope MCP servers other
   projects use, and the fork's upstream remote, which still points at
   wrong-nebula/forma.
+  Shipped 2026-12-08: merged upstream at badf9ba (includes PR #273 with
+  the FORMA-0002 limit). forma-texture is now sculta-texture; tx reset
+  keeps the --root limit (new test). sculta, sculta-mcp and
+  sculta-texture are installed in ~/.local/bin with user-scope MCP
+  servers sculta and sculta-texture; the forma* ones stay until the
+  Forma-using projects confirm. Reviewed by the claude-config session.
   **Layman:** Brings the fork up to date with the original project's new name, Sculta, and updates the tools your other projects use.
   Kind: chore.
   Source: user-2026-12-07.
+
+- 📋 [FORMA-0006] **Offer the tx reset --root fix upstream.**
+  Upstream's merged PR #273 rebuilds the scene on tx reset without its
+  fs_import_roots, so after a reset load() reads any file again. Fixed in
+  the fork by the FORMA-0005 merge, with a test. Offer upstream as one
+  small PR with that test, once the user says yes.
+  **Layman:** Sends the fix that keeps the project-folder limit after a scene reset to the original Sculta project.
+  Kind: security.
+  Source: review-2026-12-08.
