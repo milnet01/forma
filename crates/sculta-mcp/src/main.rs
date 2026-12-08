@@ -996,6 +996,13 @@ mod tests {
             &json!({ "code": format!("p = load({:?})", outside_obj.to_string_lossy()) }),
         );
         assert!(after_reset.is_error, "outside load() after tx reset must fail: {}", after_reset.text);
+        assert!(after_reset.text.contains("outside the allowed --root"), "{}", after_reset.text);
+        let inside_after_reset = handle_tool_call(
+            &mut scene,
+            "eval",
+            &json!({ "code": format!("p = load({:?})", inside_obj.to_string_lossy()) }),
+        );
+        assert!(!inside_after_reset.is_error, "inside load() after tx reset must succeed: {}", inside_after_reset.text);
 
         assert!(check_inside_roots(&[], abs_out.to_str().unwrap(), "output path").is_ok());
         assert!(parse_roots_from(Vec::<String>::new(), None).is_empty());

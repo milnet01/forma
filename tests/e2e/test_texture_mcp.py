@@ -1,7 +1,7 @@
-"""INV-11 and an end-to-end call for forma-texture's MCP server (spec FORMA-0001).
+"""INV-11 and an end-to-end call for sculta-texture's MCP server (spec FORMA-0001).
 
 Run: python3 tests/e2e/test_texture_mcp.py (or pytest). Needs tiktoken and a built
-forma-texture (FORMA_TEXTURE_BIN, else target/release, else target/debug).
+sculta-texture (SCULTA_TEXTURE_BIN, else target/release, else target/debug).
 """
 
 from __future__ import annotations
@@ -20,19 +20,19 @@ if str(E2E_DIR) not in sys.path:
 
 import helpers as h  # noqa: E402
 
-FIXTURES = h.REPO_ROOT / "crates" / "forma-texture" / "tests" / "fixtures"
+FIXTURES = h.REPO_ROOT / "crates" / "sculta-texture" / "tests" / "fixtures"
 TOOLS_LIST_BUDGET = 400
 
 
 def find_bin() -> pathlib.Path:
     for cand in (
-        os.environ.get("FORMA_TEXTURE_BIN"),
-        h.REPO_ROOT / "target" / "release" / "forma-texture",
-        h.REPO_ROOT / "target" / "debug" / "forma-texture",
+        os.environ.get("SCULTA_TEXTURE_BIN"),
+        h.REPO_ROOT / "target" / "release" / "sculta-texture",
+        h.REPO_ROOT / "target" / "debug" / "sculta-texture",
     ):
         if cand and pathlib.Path(cand).is_file():
             return pathlib.Path(cand)
-    raise h.SkipNotBuilt("forma-texture is not built (cargo build -p forma-texture)")
+    raise h.SkipNotBuilt("sculta-texture is not built (cargo build -p sculta-texture)")
 
 
 def test_tools_list_fits_the_token_budget() -> None:
@@ -47,11 +47,11 @@ def test_tools_list_fits_the_token_budget() -> None:
 def test_spec_fits_the_token_budget() -> None:
     proc = h.run_cmd([str(find_bin()), "spec"])
     tokens = h.count_o200k_tokens(proc.stdout)
-    assert tokens <= TOOLS_LIST_BUDGET, f"'forma-texture spec' is {tokens} o200k tokens (budget {TOOLS_LIST_BUDGET})"
+    assert tokens <= TOOLS_LIST_BUDGET, f"'sculta-texture spec' is {tokens} o200k tokens (budget {TOOLS_LIST_BUDGET})"
 
 
 def test_texture_eval_writes_glb_and_returns_preview() -> None:
-    work = pathlib.Path(tempfile.mkdtemp(prefix="forma-texture-e2e-", dir=h.REPO_ROOT / "target"))
+    work = pathlib.Path(tempfile.mkdtemp(prefix="sculta-texture-e2e-", dir=h.REPO_ROOT / "target"))
     try:
         shutil.copy(FIXTURES / "base.png", work / "base.png")
         with h.McpClient([find_bin(), "--mcp", "--root", str(work)], cwd=work) as c:
