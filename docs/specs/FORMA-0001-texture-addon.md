@@ -299,10 +299,10 @@ whole script. `tools/list` stays at or below 400 o200k tokens (INV-11).
   output write must resolve, after following symlinks on the nearest existing
   ancestor and collapsing `..`, inside a root. Otherwise the call is refused
   before anything is written. The script file and the texture-set file count as image reads. The
-  script's own `load()` reads are limited through core: with one root the
-  add-on sets `Scene::fs_import_root` to it, and with several it sets
-  `allow_fs_import` to false. Without `--root` there is no limit, matching
-  core `sculta-mcp`.
+  script's own `load()` reads are limited through core's
+  `Scene::set_fs_import_roots` to the same roots. An empty `--root` or one that
+  is not an existing folder is a usage error (exit 2). Without `--root` there
+  is no limit, matching core `sculta-mcp`.
   *Test:* `crates/sculta-texture/tests/roots.rs` covers `../x.png`, an absolute
   path outside the root and a symlink pointing out, for both a texture path
   and an `out` path, and a script `load("../x.obj")`. A mixed request with one good and one bad `out` leaves

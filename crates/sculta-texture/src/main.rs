@@ -77,9 +77,14 @@ fn parse_roots(args: &[String]) -> Result<Roots, Failure> {
         if flag != "--root" {
             return Err(Failure::usage(format!("unknown option '{}'", args[i])));
         }
-        raw.push(PathBuf::from(take_value(args, &mut i, inline, flag)?));
+        raw.push(root_dir(take_value(args, &mut i, inline, flag)?)?);
     }
     Ok(Roots::new(&raw))
+}
+
+/// One `--root` value: an existing folder, or a usage error (exit 2).
+fn root_dir(dir: &str) -> Result<PathBuf, Failure> {
+    sculta_texture::roots::parse_root_dir(dir).map_err(Failure::usage)
 }
 
 fn split(arg: &str) -> (&str, Option<&str>) {
@@ -137,7 +142,7 @@ fn eval(args: &[String]) -> Result<String, Failure> {
                 })?;
                 size = n.clamp(SIZE_RANGE.0, SIZE_RANGE.1);
             }
-            "--root" => roots_raw.push(PathBuf::from(take_value(args, &mut i, inline, flag)?)),
+            "--root" => roots_raw.push(root_dir(take_value(args, &mut i, inline, flag)?)?),
             f if f.starts_with('-') && f != "-" => {
                 return Err(Failure::usage(format!("unknown option '{f}'")))
             }

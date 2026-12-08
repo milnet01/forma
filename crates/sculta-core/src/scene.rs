@@ -391,12 +391,8 @@ impl Scene {
                 ));
             }
         }
-        for root in extra_roots {
-            if let Ok(canon_root) = std::fs::canonicalize(root) {
-                if canon_file.starts_with(&canon_root) {
-                    return Ok(canon_file);
-                }
-            }
+        if crate::roots::Roots::new(extra_roots).contains(&canon_file) {
+            return Ok(canon_file);
         }
         let list: Vec<String> = self
             .fs_import_root

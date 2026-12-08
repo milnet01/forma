@@ -93,7 +93,7 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: security.
   Source: review-2026-12-08.
 
-- 📋 [FORMA-0007] **Use one path checker for every --root limit.**
+- ✅ [FORMA-0007] **Use one path checker for every --root limit.**
   Three checkers test paths against --root, each with its own rules:
   sculta-mcp's canonical_path, the roots.rs module copied into
   sculta-texture and sculta-cad, and core's Scene::resolve_import_path.
@@ -103,6 +103,10 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Also give sculta-texture --mcp and eval the exit-2 check sculta-cad
   has: refuse an empty --root= and a --root that is not an existing
   folder (games-88 review, 2026-12-08).
+  Shipped 2026-12-08: sculta-core's roots module is the one checker;
+  sculta-mcp, sculta-cad, sculta-texture and core's import check use it.
+  sculta-texture refuses a bad --root with exit 2 (tests/errors.rs); with
+  several roots its load() now reads inside them instead of being off.
   **Layman:** Makes the project-folder limit work the same way in every Sculta tool, so a fix in one place fixes them all.
   Kind: refactor.
   Source: review-2026-12-08.

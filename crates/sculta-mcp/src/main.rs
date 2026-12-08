@@ -7,7 +7,7 @@
 //!   4. `export`  — Export `.glb`, `.step`, `.3mf`, `.stl`, `.obj`, `.svg`, `.blend` (via Blender bridge), or 4-view `.png`
 
 use sculta_core::invariants::DisplayVolume;
-use sculta_core::{Scene, SceneError};
+use sculta_core::{Roots, Scene, SceneError};
 use sculta_lang::{eval_script, spec_topic, Dialect, SPEC_PIPE};
 use serde_json::{json, Value};
 use std::fs::OpenOptions;
@@ -18,83 +18,9 @@ use std::time::Instant;
 
 /// Opt-in file-access roots (`--root DIR`, repeatable, or `SCULTA_MCP_ROOT=DIR[:DIR]`).
 /// Empty = unrestricted (previous behaviour).
-static ROOTS: OnceLock<Vec<PathBuf>> = OnceLock::new();
+static ROOTS: OnceLock<Roots> = OnceLock::new();
 
-const MAX_SYMLINK_HOPS: usize = 40;
-
-/// Resolve symlinks (including dangling links) on the path and its ancestors so neither
-/// existing nor newly-created files can escape `--root`.
-fn canonical_path(p: &Path) -> Result<PathBuf, String> {
-    let mut abs = if p.is_absolute() {
-        p.to_path_buf()
-    } else {
-        std::env::current_dir().unwrap_or_default().join(p)
-    };
-    for _ in 0..MAX_SYMLINK_HOPS {
-        let mut cur = abs.as_path();
-        let mut tail: Vec<std::ffi::OsString> = Vec::new();
-        let next = loop {
-            if let Ok(real) = std::fs::canonicalize(cur) {
-                let mut out = real;
-                for part in tail.iter().rev() {
-                    out.push(part);
-                }
-                return Ok(normalize_lexically(&out));
-            }
-            if let Ok(meta) = std::fs::symlink_metadata(cur) {
-                if meta.file_type().is_symlink() {
-                    let target = std::fs::read_link(cur)
-                        .map_err(|e| format!("ERR: cannot read symlink '{}': {e}", cur.display()))?;
-                    let mut next = if target.is_absolute() {
-                        target
-                    } else {
-                        cur.parent().unwrap_or_else(|| Path::new("")).join(target)
-                    };
-                    for part in tail.iter().rev() {
-                        next.push(part);
-                    }
-                    break normalize_lexically(&next);
-                }
-            }
-            match (cur.parent(), cur.components().next_back()) {
-                (Some(parent), Some(std::path::Component::Normal(name))) => {
-                    tail.push(name.to_os_string());
-                    cur = parent;
-                }
-                (Some(parent), Some(std::path::Component::ParentDir)) => {
-                    tail.push(std::ffi::OsString::from(".."));
-                    cur = parent;
-                }
-                (Some(parent), Some(std::path::Component::CurDir)) => {
-                    cur = parent;
-                }
-                _ => return Ok(normalize_lexically(&abs)),
-            }
-        };
-        abs = next;
-    }
-    Err(format!(
-        "ERR: path '{}' exceeds symlink resolution limit",
-        p.display()
-    ))
-}
-
-/// Collapse `.` and `..` that remain in the not-yet-existing tail of a path.
-fn normalize_lexically(p: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for comp in p.components() {
-        match comp {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                out.pop();
-            }
-            other => out.push(other.as_os_str()),
-        }
-    }
-    out
-}
-
-fn parse_roots_from<I, S>(args: I, env_root: Option<String>) -> Vec<PathBuf>
+fn parse_roots_from<I, S>(args: I, env_root: Option<String>) -> Roots
 where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
@@ -114,30 +40,24 @@ where
     if let Some(env) = env_root {
         raw.extend(std::env::split_paths(&env).map(|p| p.to_string_lossy().into_owned()));
     }
-    raw.iter()
+    let dirs: Vec<PathBuf> = raw
+        .iter()
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
-        .map(|s| canonical_path(Path::new(s)).unwrap_or_else(|_| normalize_lexically(Path::new(s))))
-        .collect()
+        .map(PathBuf::from)
+        .collect();
+    Roots::new(&dirs)
 }
 
-fn check_inside_roots(roots: &[PathBuf], p: &str, what: &str) -> Result<(), String> {
-    if roots.is_empty() {
-        return Ok(());
-    }
-    let real = canonical_path(Path::new(p))?;
-    if roots.iter().any(|root| real.starts_with(root)) {
-        return Ok(());
-    }
-    let list: Vec<String> = roots.iter().map(|r| r.display().to_string()).collect();
-    Err(format!(
-        "ERR: {what} '{p}' is outside the allowed --root folder(s): {}",
-        list.join(", ")
-    ))
+fn check_inside_roots(roots: &Roots, p: &str, what: &str) -> Result<(), String> {
+    roots
+        .check(Path::new(p), what)
+        .map_err(|e| format!("ERR: {e}"))
 }
 
 fn check_out_paths(paths: &[String]) -> Result<(), String> {
-    let roots = ROOTS.get().map(Vec::as_slice).unwrap_or(&[]);
+    let none = Roots::default();
+    let roots = ROOTS.get().unwrap_or(&none);
     for p in paths {
         check_inside_roots(roots, p, "output path")?;
     }
@@ -804,11 +724,11 @@ fn frame_from_bytes(raw: Vec<u8>, too_long: bool) -> io::Result<Frame> {
 fn main() {
     let log_path = parse_log_path_from(std::env::args().skip(1), std::env::var("SCULTA_MCP_LOG").ok());
     let roots = parse_roots_from(std::env::args().skip(1), std::env::var("SCULTA_MCP_ROOT").ok());
-    let _ = ROOTS.set(roots.clone());
+    let mut scene = Scene::new();
+    roots.apply_to_scene(&mut scene);
+    let _ = ROOTS.set(roots);
     let stdin = io::stdin();
     let stdout = io::stdout();
-    let mut scene = Scene::new();
-    scene.set_fs_import_roots(roots);
     let mut rec_seq: u64 = 0;
 
     loop {
@@ -948,7 +868,7 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
         let roots = parse_roots_from(["--root", root.to_str().unwrap()], None);
-        assert_eq!(roots.len(), 1);
+        assert_eq!(roots.dirs().len(), 1);
         let inside = root.join("nested").join("a.stl");
         assert!(check_inside_roots(&roots, inside.to_str().unwrap(), "output path").is_ok());
         let dotdot = root.join("..").join("outside").join("b.stl");
@@ -973,7 +893,7 @@ mod tests {
         std::fs::write(&inside_obj, obj).unwrap();
         std::fs::write(&outside_obj, obj).unwrap();
         let mut scene = Scene::new();
-        scene.set_fs_import_roots(roots);
+        roots.apply_to_scene(&mut scene);
         let blocked = handle_tool_call(
             &mut scene,
             "eval",
@@ -1004,7 +924,7 @@ mod tests {
         );
         assert!(!inside_after_reset.is_error, "inside load() after tx reset must succeed: {}", inside_after_reset.text);
 
-        assert!(check_inside_roots(&[], abs_out.to_str().unwrap(), "output path").is_ok());
+        assert!(check_inside_roots(&Roots::default(), abs_out.to_str().unwrap(), "output path").is_ok());
         assert!(parse_roots_from(Vec::<String>::new(), None).is_empty());
         let _ = std::fs::remove_dir_all(&base);
     }

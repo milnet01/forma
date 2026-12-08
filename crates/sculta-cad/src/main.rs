@@ -11,7 +11,7 @@ use sculta_cad::{
 };
 use serde_json::json;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process;
 
 enum ExitCode {
@@ -138,12 +138,7 @@ fn parse_mcp_roots(args: &[String]) -> std::result::Result<Roots, CliErr> {
                 args[i]
             )));
         };
-        // An empty value would allow the whole working folder; a typo would allow
-        // nothing while looking set.
-        if dir.is_empty() || !Path::new(dir).is_dir() {
-            return Err(CliErr::usage(format!("--root '{dir}' is not a folder")));
-        }
-        raw.push(PathBuf::from(dir));
+        raw.push(sculta_core::roots::parse_root_dir(dir).map_err(CliErr::usage)?);
         i += 1;
     }
     Ok(Roots::new(&raw))

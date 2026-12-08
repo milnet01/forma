@@ -138,6 +138,30 @@ fn an_mcp_argument_of_the_wrong_type_is_refused() {
 }
 
 #[test]
+fn an_empty_or_missing_root_is_a_usage_error() {
+    let dir = scratch("err-root");
+    let missing = dir.join("no-such-folder");
+    let missing = missing.to_str().expect("utf-8 path");
+    for o in [
+        eval(&dir, "a = box(1,1,1)", "{}", &["--root="]),
+        eval(&dir, "a = box(1,1,1)", "{}", &["--root", missing]),
+        Command::new(env!("CARGO_BIN_EXE_sculta-texture"))
+            .args(["--mcp", "--root="])
+            .stdin(Stdio::null())
+            .output()
+            .expect("runs"),
+        Command::new(env!("CARGO_BIN_EXE_sculta-texture"))
+            .args(["--mcp", "--root", missing])
+            .stdin(Stdio::null())
+            .output()
+            .expect("runs"),
+    ] {
+        assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
+        assert!(stderr(&o).contains("is not a folder"), "{}", stderr(&o));
+    }
+}
+
+#[test]
 fn a_strict_failure_exits_3() {
     let dir = scratch("err-strict");
     let o = eval(&dir, "a = box(1,1,1) | cut(box(2,2,2))", "{}", &[]);

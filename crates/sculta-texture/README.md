@@ -72,8 +72,8 @@ check fails, it prints `ERR: ...` and writes nothing.
 - Strict checks are on by default: a model that is not watertight stops the
   call with exit code 3. `--no-strict` turns them off.
 - `--root DIR` (repeatable) refuses any file read or written outside those
-  folders. The script's own `load()` is limited to the one root; with
-  several roots, `load()` from disk is switched off.
+  folders, the script's own `load()` included. `DIR` must be an existing
+  folder.
 - Exit codes: 0 success, 1 error, 2 usage, 3 strict check failed.
 
 `sculta-texture spec` prints a one-screen reference.

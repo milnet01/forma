@@ -140,7 +140,7 @@ fn script_load_outside_is_refused() {
     req.strict = false;
     let err = run(&req).expect_err("load outside the root");
     assert!(
-        err.message.contains("escapes allowed directory"),
+        err.message.contains("outside the allowed --root"),
         "{}",
         err.message
     );
