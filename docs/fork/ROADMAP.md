@@ -44,14 +44,21 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Source: planned.
 
 - 📋 [FORMA-0004] **Limit sculta-cad's file reads to a project folder.**
-  sculta-cad has no --root option, so it reads any file on the machine
-  in three places: script load()/import() (scenes are built with
-  Scene::new()), and the MCP "input" argument, read by
-  load_step_bytes_arg (STEP files) and load_script_text_arg (script
-  files) in crates/sculta-cad/src/mcp.rs. Add --root and check all
-  three: the roots become core's fs_import_roots, as sculta-mcp sets
-  them; the two "input" readers check the path against the roots. Add a
-  test.
+  sculta-cad has no --root option. In MCP mode its tools touch any
+  file on the machine in three ways, all in crates/sculta-cad:
+  - reads the "input" path: load_step_bytes_arg and load_script_text_arg
+    (src/mcp.rs), and load_cad_path_or_inline (src/lib.rs, used by
+    cad_cnc_check and cad_probe);
+  - runs scripts whose load()/import() read any file: eval_sculta_scene
+    (src/lib.rs) and eval_with_params (src/params.rs) build Scene::new();
+  - writes the "out" path: cad_import_step and cad_params call
+    export_scene_to_path.
+  Add --root (repeatable, as sculta-mcp takes it) to --mcp; check
+  "input" and "out" against the roots; give the scenes those roots as
+  fs_import_roots. Keep the public lib API working for existing callers
+  (src/main.rs, tests/cad_pipeline.rs). Test each of the three.
+  Not installed or used by any project here (2026-12-08); the fix is
+  for upstream and for a later install.
   **Layman:** Stops the CAD tool from pulling model files from anywhere on the computer into a scene.
   Kind: security.
   Source: user-2026-12-07.
