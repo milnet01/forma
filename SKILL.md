@@ -94,7 +94,7 @@ Minimize round-trips and output tokens by treating `Sculta-Pipe` as a parametric
 | `thread(r0, r1, pitch, turns)` | Watertight helical screw thread |
 | `arc_tube(center=(x,y,z), rx=, rz=, start=-90, end=90, r=0.08)` | Curved handle / arc sweep |
 | `tube([(x,y,z), ...], r=0.08)` | Polyline pipe sweep |
-| `text3d("TEXT", height=0.3, depth=0.08)` | Watertight 3D extruded vector text |
+| `text3d("TEXT", height=0.3, depth=0.08, font="sign.ttf")` | Watertight 3D extruded text; built-in 5×7 font (A–Z, 0–9) unless `font=` names a `.ttf`/`.otf` file or uploaded asset key |
 | `load("path.glb\|obj\|stl")` | Import existing `.glb`, `.obj`, or `.stl` mesh (or uploaded asset key in `sculta-server`) |
 
 ### Operations & Selectors

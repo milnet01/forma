@@ -17,6 +17,7 @@ pub mod deform;
 pub mod export;
 pub mod export_opts;
 pub mod features;
+pub mod font;
 pub mod import;
 pub mod instancing;
 pub mod invariants;

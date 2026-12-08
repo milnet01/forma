@@ -59,7 +59,7 @@ cargo build --release
   - `loft([(z, [(x,y), ...]), ...], segs=24)` (`segs` 8..128)
   - `thread(r_minor, r_major, pitch, turns, segs=28)` (`segs` 12..96)
   - `sweep([(x,y), ...], [(x,y,z), ...], closed=false)`
-  - `text3d("TEXT", height=0.5, depth=0.1)` (`size=` alias supported)
+  - `text3d("TEXT", height=0.5, depth=0.1, font=)` (`size=` alias supported; `font=` takes a `.ttf`/`.otf` path or uploaded asset key)
   - `load("path.glb|obj|stl", yup=)` (import mesh or uploaded asset key in `sculta-server`)
 - Pipeline Ops (`mesh | op(...)` or `op(mesh, ...)`):
   - Booleans: `add(b, at=)`, `cut(b, at=)`, `intersect(b)` (batch-accelerated when `at=[...]`)

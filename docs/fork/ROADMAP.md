@@ -162,12 +162,14 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: security.
   Source: fork-survey-2026-12-08.
 
-- 📋 [FORMA-0010] **Port custom .ttf/.otf fonts for text3d from upstream PR #209.**
+- 🚧 [FORMA-0010] **Port custom .ttf/.otf fonts for text3d from upstream PR #209.**
   The built-in text3d font is 5x7 pixels, A-Z and digits only. PR #209
   (morelandjo) adds font="file.ttf" via ttf-parser, with tests. Its
   load_asset_bytes checks only the old single import root: route font
   reads through the sculta-core roots checker, and say so on #209.
   Credit the author in the commit.
+  Done on the fork: font reads use load()'s root check and size cap.
+  Still to do: tell #209 about the root check (the user posts it).
   **Layman:** Lets models carry signs and labels in real typefaces instead of a blocky pixel font.
   Kind: feature.
   Source: fork-survey-2026-12-08.

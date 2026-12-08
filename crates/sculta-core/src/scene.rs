@@ -344,6 +344,29 @@ impl Scene {
         self.assets.insert(key, bytes);
     }
 
+    /// Load raw binary asset bytes (e.g. `.ttf`/`.otf` fonts) from attached in-memory
+    /// assets or (if `allow_fs_import`) from disk, inside the same roots as `load()`.
+    pub fn load_asset_bytes(&self, path_or_key: &str) -> Result<Vec<u8>, String> {
+        use std::io::Read;
+        if let Some(bytes) = self.assets.get(path_or_key) {
+            return Ok(bytes.clone());
+        }
+        // Same root check and size cap as load()/import().
+        let path = self.resolve_import_path(path_or_key)?;
+        let file = std::fs::File::open(&path).map_err(|e| format!("cannot read '{path_or_key}': {e}"))?;
+        let mut bytes = Vec::new();
+        file.take(crate::import::MAX_IMPORT_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| format!("cannot read '{path_or_key}': {e}"))?;
+        if bytes.len() > crate::import::MAX_IMPORT_BYTES {
+            return Err(format!(
+                "'{path_or_key}' exceeds max size ({} bytes)",
+                crate::import::MAX_IMPORT_BYTES
+            ));
+        }
+        Ok(bytes)
+    }
+
     /// Load a mesh from attached in-memory assets or (if `allow_fs_import`) from disk,
     /// with an optional explicit `yup` override for `.glb` imports.
     pub fn load_asset_mesh_with_opts(&self, path_or_key: &str, yup: Option<bool>) -> Result<PolyMesh, String> {
