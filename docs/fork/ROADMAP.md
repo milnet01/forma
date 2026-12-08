@@ -156,6 +156,8 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   temp folder, create files exclusively, and pass paths after "--" to a
   fixed script. Idea from upstream PR #270 (kinaut); its caps are
   FORMA-0026. Test, then offer upstream.
+  Done on the fork (9371bba, 53aafe8). Offered upstream as a comment
+  on #270, 2026-12-08 (user said yes); open a separate PR only if asked.
   **Layman:** Stops another program on the computer from swapping the temporary file Sculta hands to Blender.
   Kind: security.
   Source: fork-survey-2026-12-08.
