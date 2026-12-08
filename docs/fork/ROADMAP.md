@@ -1,6 +1,6 @@
 <!-- ants-roadmap-format: 1 -->
 <!-- Generated from the Ants Terminal roadmap store. Edit it with roadmap_log; hand edits are discarded by the next write. -->
-<!-- ants-roadmap-id-high-water: FORMA=8 -->
+<!-- ants-roadmap-id-high-water: FORMA=17 -->
 # Forma (fork) — Roadmap
 
 Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.md`.
@@ -137,3 +137,92 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   **Layman:** Makes the npm version of the Sculta server refuse a blank or missing project folder instead of silently running with no limit.
   Kind: security.
   Source: review-2026-12-08.
+
+## FP02 — Ideas from other forks
+
+- 📋 [FORMA-0009] **Make the Blender bridge use private temp files and pass paths as arguments.**
+  Upstream writes a guessable /tmp/sculta_blend_bridge_<pid>_<n>.glb
+  and builds Python code with the paths inside (--python-expr), in
+  bin/blend-bridge.mjs and crates/sculta-core/src/export.rs. Use a private
+  temp folder, create files exclusively, and pass paths after "--" to a
+  fixed script. Idea from upstream PR #270 (kinaut). Test, then offer
+  upstream.
+  **Layman:** Stops another program on the computer from swapping the temporary file Sculta hands to Blender.
+  Kind: security.
+  Source: fork-survey-2026-12-08.
+
+- 📋 [FORMA-0010] **Port custom .ttf/.otf fonts for text3d from upstream PR #209.**
+  The built-in text3d font is 5x7 pixels, A-Z and digits only. PR #209
+  (morelandjo) adds font="file.ttf" via ttf-parser, with tests. Its
+  load_asset_bytes checks only the old single import root: route font
+  reads through the sculta-core roots checker, and say so on #209.
+  Credit the author in the commit.
+  **Layman:** Lets models carry signs and labels in real typefaces instead of a blocky pixel font.
+  Kind: feature.
+  Source: fork-survey-2026-12-08.
+
+- 📋 [FORMA-0011] **Take the open upstream import fixes that matter for game assets.**
+  Open upstream PRs, still needed on upstream main: #342 quantized glTF
+  positions (clean merge), #315 glTF triangle strips, #316 fine OBJ/STL
+  geometry, #291 GLB weld per node, #283 GLB weld grid, #49 ASCII STL
+  facets, #51 small OBJ/3MF coordinates. Most use pre-rename paths, so
+  port by hand or wait for each to merge.
+  **Layman:** Lets Sculta read more downloaded 3D models correctly.
+  Kind: fix.
+  Source: fork-survey-2026-12-08.
+
+- 💭 [FORMA-0012] **Show metal, roughness and normal maps in the sculta-texture preview.**
+  Port the shading of upstream PR #41 (GGX, studio light, ACES tone
+  mapping, smooth normals) into crates/sculta-texture/src/render.rs, not
+  core. Upstream is unlikely to take #41 into core (CONTRIBUTING rule 4).
+  **Layman:** Makes texture previews look like the finished game asset.
+  Kind: feature.
+  Source: fork-survey-2026-12-08.
+
+- 💭 [FORMA-0013] **Add texture baking to sculta-texture: ambient occlusion, normal maps and lightmap UVs.**
+  The swaindrops fork (formaPro) has a tested baker: AO, high-to-low
+  normal maps, chart-edge padding, a second UV set for lightmaps, one
+  atlas across parts. It rewrites core, so port the methods into our
+  add-on under a new FORMA spec. Check upstream PR #265 (forma-gamedev,
+  by the author) first: it bakes AO and lightmap UVs too.
+  **Layman:** Lets Sculta paint shadows and surface detail into textures, as games expect.
+  Kind: feature.
+  Source: fork-survey-2026-12-08.
+
+- 💭 [FORMA-0014] **Watch upstream PRs worth having when they merge.**
+  #265 forma-gamedev (author; add --root to its MCP server, which
+  writes anywhere, and fit it with sculta-texture); #268 MCP schema under
+  800 tokens; #335 procedural textures; #345 faster vertex weld;
+  #200 and #240 boolean exactness; #216 merge() and parent hierarchy;
+  #160 and #162 bigger, faster previews; #136 repeated --out refused;
+  #270 scene part and face caps; #250 sculta-rig if a game needs rigs.
+  **Layman:** Lists improvements other people have offered Sculta that we will pick up once its author accepts them.
+  Kind: investigate.
+  Source: fork-survey-2026-12-08.
+
+- 💭 [FORMA-0015] **Re-implement strict self-intersection and metric inset from the jawaadalah fork.**
+  The fork (based on v0.4.2) rejects self-intersecting shells in strict
+  mode, makes inset(amt) a true distance, and refuses silent bad input
+  to revolve and text3d (8 tests). Too old to merge; check upstream
+  first, then rewrite and offer upstream.
+  **Layman:** Makes Sculta refuse broken shapes instead of quietly exporting them.
+  Kind: feature.
+  Source: fork-survey-2026-12-08.
+
+- 💭 [FORMA-0016] **Add light() and camera() glTF export, as in the cykaan fork.**
+  The cykaan fork (forma-tr) exports lights (KHR_lights_punctual) and
+  cameras and restores them in load_scene. It is core code, so offer it
+  upstream first. Also from that fork: a size-first release profile
+  (CLI 3.7 MB to 2.3 MB), slower code, so optional only.
+  **Layman:** Lets a model file carry its own lights and camera angle.
+  Kind: feature.
+  Source: fork-survey-2026-12-08.
+
+- 💭 [FORMA-0017] **Add a triangle budget check and flat card shapes for game assets.**
+  Ideas from the goodsoftrecs fork: --max-tris fails an export over a
+  triangle budget; card() and poly2d() make one-sided flat shapes for
+  foliage and decals. Its code adds a T= field to every summary line
+  (more tokens), so write our own.
+  **Layman:** Helps keep game models within the size a game can draw quickly.
+  Kind: feature.
+  Source: fork-survey-2026-12-08.
