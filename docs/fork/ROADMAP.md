@@ -1,6 +1,6 @@
 <!-- ants-roadmap-format: 1 -->
 <!-- Generated from the Ants Terminal roadmap store. Edit it with roadmap_log; hand edits are discarded by the next write. -->
-<!-- ants-roadmap-id-high-water: FORMA=30 -->
+<!-- ants-roadmap-id-high-water: FORMA=31 -->
 # Forma (fork) — Roadmap
 
 Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.md`.
@@ -333,8 +333,20 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
 - 📋 [FORMA-0030] **Fix two text3d font gaps found on real system fonts.**
   Script fonts whose letters touch (Z003-MediumItalic.otf) fail the
   overlap check; union the glyphs or space them. Variable CJK fonts
-  (NotoSansCJKjp-VF.otf, CFF2) give "no visible glyphs". Both come
-  from PR #209 itself; check upstream before fixing.
+  (NotoSansCJKjp-VF.otf, CFF2) give "no visible glyphs". From the
+  retrodb review: kerning reads only the legacy kern table, not GPOS,
+  so modern fonts space loosely; and holes are found by nesting depth
+  only, so a same-winding contour inside another may be cut as a hole
+  (unverified). All come from PR #209 itself; check upstream first.
   **Layman:** Makes joined-up handwriting fonts and Chinese or Japanese fonts work for 3D text.
   Kind: fix.
   Source: forma-0010-font-check-2026-12-08.
+
+- 📋 [FORMA-0031] **Bound ear_clip_2d work so a degenerate polygon cannot stall a call.**
+  crates/sculta-core/src/curves.rs ear_clip_2d allows n^2 passes of
+  O(n) each. A crafted 2,048-point font glyph (about 8e9 steps), or a
+  large user extrude2d outline, can pin a core. Give it a guard linear
+  in n, or cap outline points for extrude2d as text3d now does.
+  **Layman:** Stops a deliberately awkward shape from freezing Sculta.
+  Kind: security.
+  Source: bonedry-review-2026-12-08.

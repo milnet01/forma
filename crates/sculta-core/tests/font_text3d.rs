@@ -529,3 +529,41 @@ fn custom_font_glyph_over_the_point_cap_fails_fast() {
     let err = make_text_3d_with_font("Z", 0.5, 0.1, &font, 1).expect_err("over the cap");
     assert!(err.contains("too complex"), "{err}");
 }
+
+#[test]
+fn scene_load_asset_bytes_respects_the_single_import_root() {
+    let base = std::env::temp_dir().join(format!("sculta_font_root1_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let root = base.join("root");
+    std::fs::create_dir_all(&root).unwrap();
+    let inside = root.join("in.ttf");
+    let outside = base.join("out.ttf");
+    std::fs::write(&inside, test_font_bytes()).unwrap();
+    std::fs::write(&outside, test_font_bytes()).unwrap();
+
+    let mut scene = Scene::new();
+    scene.fs_import_root = Some(root);
+    assert!(scene.load_asset_bytes(inside.to_str().unwrap()).is_ok());
+    let err = scene
+        .load_asset_bytes(outside.to_str().unwrap())
+        .expect_err("a font outside fs_import_root must be refused");
+    assert!(err.contains("escapes allowed directory"), "{err}");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn scene_load_asset_bytes_refuses_a_file_over_the_size_cap() {
+    // Sparse, so the test writes no real 32 MiB.
+    let base = std::env::temp_dir().join(format!("sculta_font_big_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let big = base.join("big.ttf");
+    std::fs::File::create(&big).unwrap().set_len(32 * 1024 * 1024 + 1).unwrap();
+
+    let scene = Scene::new();
+    let err = scene
+        .load_asset_bytes(big.to_str().unwrap())
+        .expect_err("a file over the import size cap must be refused");
+    assert!(err.contains("exceeds max size"), "{err}");
+    let _ = std::fs::remove_dir_all(&base);
+}
