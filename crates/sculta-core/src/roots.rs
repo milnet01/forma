@@ -87,8 +87,9 @@ pub fn parse_root_dir(dir: &str) -> Result<PathBuf, String> {
 }
 
 /// Where `p` really points: symlinks resolved on the nearest existing ancestor, and any
-/// `.` and `..` collapsed in the part that does not exist yet. Falls back to the plain
-/// absolute path when it cannot be resolved; [`Roots::check`] refuses that case instead.
+/// `.` and `..` collapsed in the part that does not exist yet. When it cannot be resolved,
+/// falls back to the absolute path with `..` collapsed on paper; [`Roots::check`] refuses
+/// that case instead.
 pub fn canonical_path(p: &Path) -> PathBuf {
     resolve(p, 0).unwrap_or_else(|| normalize_lexically(&absolute(p)))
 }

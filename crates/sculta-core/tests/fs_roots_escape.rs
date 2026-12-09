@@ -53,3 +53,24 @@ fn ordinary_paths_inside_the_root_still_pass() {
     }
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn a_link_whose_target_climbs_through_a_second_link_is_refused() {
+    let (base, root, roots) = layout("chain");
+    // l1 -> l2/../x, with l2 -> outside/a/b: the kernel lands in outside/a/x.
+    symlink(base.join("outside").join("a").join("b"), root.join("l2")).expect("link");
+    symlink("l2/../x.stl", root.join("l1")).expect("link");
+    assert!(check_inside_roots(&roots, s(&root.join("l1")), "output path").is_err());
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn a_trailing_slash_does_not_hide_a_dangling_link() {
+    let (base, root, roots) = layout("trailing");
+    symlink(base.join("outside").join("newfile"), root.join("l")).expect("link");
+    for tail in ["l/", "l/."] {
+        let p = format!("{}/{tail}", s(&root));
+        assert!(check_inside_roots(&roots, &p, "output path").is_err(), "{p}");
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}

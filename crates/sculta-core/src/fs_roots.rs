@@ -37,7 +37,9 @@ fn absolute(p: &Path) -> PathBuf {
 
 /// `None` for a symlink loop, an unreadable link, or a `..` after a missing folder.
 pub(crate) fn resolve(p: &Path, hops: usize) -> Option<PathBuf> {
-    let abs = absolute(p);
+    // Rebuilt from components, so a trailing "/" or "/." cannot make the link test
+    // below follow a dangling link instead of seeing it.
+    let abs: PathBuf = absolute(p).components().collect();
     let mut cur = abs.as_path();
     let mut tail: Vec<std::ffi::OsString> = Vec::new();
     loop {
