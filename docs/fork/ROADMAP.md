@@ -198,6 +198,13 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   from the model; #316, because exact welding would leave near-equal
   OBJ/STL seam vertices apart; #51, which rewrites every exported
   OBJ/3MF number for sub-micrometre gains games do not need.
+  ut-ants review 2026-12-09: #291 measured on real GLBs with sculta
+  inspect, before and after. Chest prop (lid on body): 1 shell, 10 open
+  edges before; 2 shells, 18 open edges after. DM-Bishop: non-manifold
+  edges 410 to 280, open edges 801 to 861. Kept: separating touching
+  parts is the fix's aim, and neither model was closed before. #49 now
+  refuses an ASCII STL with a quad facet or a vertex outside a facet,
+  which used to load misaligned; intended.
   **Layman:** Lets Sculta read more downloaded 3D models correctly.
   Kind: fix.
   Source: fork-survey-2026-12-08.
