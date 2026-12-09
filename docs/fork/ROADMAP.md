@@ -1,6 +1,6 @@
 <!-- ants-roadmap-format: 1 -->
 <!-- Generated from the Ants Terminal roadmap store. Edit it with roadmap_log; hand edits are discarded by the next write. -->
-<!-- ants-roadmap-id-high-water: FORMA=31 -->
+<!-- ants-roadmap-id-high-water: FORMA=32 -->
 # Forma (fork) — Roadmap
 
 Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.md`.
@@ -110,6 +110,8 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   sculta-mcp, sculta-cad, sculta-texture and core's import check use it.
   sculta-texture refuses a bad --root with exit 2 (tests/errors.rs); with
   several roots its load() now reads inside them instead of being off.
+  Since upstream #361 merged (2026-12-09), sculta-mcp and sculta-cad use
+  upstream's sculta_core::fs_roots instead; see FORMA-0032.
   **Layman:** Makes the project-folder limit work the same way in every Sculta tool, so a fix in one place fixes them all.
   Kind: refactor.
   Source: review-2026-12-08.
@@ -181,12 +183,21 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: feature.
   Source: fork-survey-2026-12-08.
 
-- 📋 [FORMA-0011] **Take the open upstream import fixes that matter for game assets.**
+- ✅ [FORMA-0011] **Take the open upstream import fixes that matter for game assets.**
   Upstream merged #342 (quantized glTF positions) on 2026-12-08; the fork
   has it. Still open upstream: #315 glTF triangle strips (draft), #316 fine
   OBJ/STL geometry (draft), #291 GLB weld per node, #283 GLB weld
   grid, #49 ASCII STL facets, #51 small OBJ/3MF coordinates. Most use pre-rename paths, so
   port by hand or wait for each to merge.
+  Shipped 2026-12-09, each with its PR's test: #291
+  (tests/glb_node_weld.rs), #315 (issue_regressions.rs,
+  glb_import_accepts_indexed_and_nonindexed_triangle_strips) and #49
+  (tests/stl_facets.rs). #49 as written refused FACET in capitals, which
+  sculta-print's tests feed it; the port reads keywords in any case. Not
+  taken: #283, whose test already passes since #342 sized the weld grid
+  from the model; #316, because exact welding would leave near-equal
+  OBJ/STL seam vertices apart; #51, which rewrites every exported
+  OBJ/3MF number for sub-micrometre gains games do not need.
   **Layman:** Lets Sculta read more downloaded 3D models correctly.
   Kind: fix.
   Source: fork-survey-2026-12-08.
@@ -356,3 +367,9 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   **Layman:** Stops a deliberately awkward shape from freezing Sculta.
   Kind: security.
   Source: bonedry-review-2026-12-08.
+
+- 📋 [FORMA-0032] **Use upstream's fs_roots checker in sculta-texture and drop the fork's roots module.**
+  Upstream #361 added sculta_core::fs_roots, now used by sculta-mcp, sculta-print and sculta-cad. The fork's sculta_core::roots still serves sculta-texture and Scene's load() check. It refuses a ".." after a missing folder, where fs_roots collapses it on paper; decide whether that rule is worth offering upstream before moving to fs_roots.
+  **Layman:** Leaves one folder-limit check in Sculta instead of two.
+  Kind: refactor.
+  Source: upstream merge, 2026-12-09.
