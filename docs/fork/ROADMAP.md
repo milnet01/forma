@@ -78,8 +78,9 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   the FORMA-0002 limit). forma-texture is now sculta-texture; tx reset
   keeps the --root limit (new test). sculta, sculta-mcp and
   sculta-texture are installed in ~/.local/bin with user-scope MCP
-  servers sculta and sculta-texture; the forma* ones stay until the
-  Forma-using projects confirm. Reviewed by the claude-config session.
+  servers sculta and sculta-texture. Reviewed by the claude-config
+  session. The old forma* binaries and MCP servers were removed
+  2026-12-09, after every Forma-using project had switched.
   **Layman:** Brings the fork up to date with the original project's new name, Sculta, and updates the tools your other projects use.
   Kind: chore.
   Source: user-2026-12-07.
