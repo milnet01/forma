@@ -177,28 +177,46 @@ pub fn read_stl_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
     let text = std::str::from_utf8(bytes).map_err(|_| "STL is neither valid binary nor UTF-8 ASCII".to_string())?;
     let mut raw_tris: Vec<[Vec3; 3]> = Vec::new();
     let mut bb = Aabb::empty();
-    let mut cur: Vec<Vec3> = Vec::with_capacity(3);
+    // Vertices count only inside facet ... endfacet, so two incomplete facets
+    // cannot silently join into one triangle.
+    let mut facet: Option<Vec<Vec3>> = None;
     for line in text.lines() {
-        let l = line.trim();
-        if let Some(rest) = l.strip_prefix("vertex") {
-            let mut nums = rest.split_whitespace();
-            let x: f64 = nums.next().ok_or("ASCII STL vertex x")?.parse().map_err(|e| format!("STL x: {e}"))?;
-            let y: f64 = nums.next().ok_or("ASCII STL vertex y")?.parse().map_err(|e| format!("STL y: {e}"))?;
-            let z: f64 = nums.next().ok_or("ASCII STL vertex z")?.parse().map_err(|e| format!("STL z: {e}"))?;
-            if !x.is_finite() || !y.is_finite() || !z.is_finite() {
-                return Err("ASCII STL contains non-finite vertex".into());
-            }
-            let p = Vec3::new(x, y, z);
-            bb.include(p);
-            cur.push(p);
-            if cur.len() == 3 {
+        let mut nums = line.split_whitespace();
+        // Keywords in any case: some writers emit FACET / ENDFACET.
+        let keyword = nums.next().map(str::to_ascii_lowercase);
+        match keyword.as_deref() {
+            Some("facet") if facet.is_none() => facet = Some(Vec::with_capacity(3)),
+            Some("facet") => return Err("ASCII STL facet is missing endfacet".into()),
+            Some("endfacet") => {
+                let cur = facet.take().ok_or("ASCII STL endfacet without facet")?;
+                let &[a, b, c] = cur.as_slice() else {
+                    return Err("ASCII STL facet must contain three vertices".into());
+                };
                 if raw_tris.len() >= MAX_IMPORT_FACES {
                     return Err(format!("STL exceeds max face budget ({MAX_IMPORT_FACES})"));
                 }
-                raw_tris.push([cur[0], cur[1], cur[2]]);
-                cur.clear();
+                raw_tris.push([a, b, c]);
             }
+            Some("vertex") => {
+                let cur = facet.as_mut().ok_or("ASCII STL vertex outside facet")?;
+                if cur.len() == 3 {
+                    return Err("ASCII STL facet must contain three vertices".into());
+                }
+                let x: f64 = nums.next().ok_or("ASCII STL vertex x")?.parse().map_err(|e| format!("STL x: {e}"))?;
+                let y: f64 = nums.next().ok_or("ASCII STL vertex y")?.parse().map_err(|e| format!("STL y: {e}"))?;
+                let z: f64 = nums.next().ok_or("ASCII STL vertex z")?.parse().map_err(|e| format!("STL z: {e}"))?;
+                if !x.is_finite() || !y.is_finite() || !z.is_finite() {
+                    return Err("ASCII STL contains non-finite vertex".into());
+                }
+                let p = Vec3::new(x, y, z);
+                bb.include(p);
+                cur.push(p);
+            }
+            _ => {}
         }
+    }
+    if facet.is_some() {
+        return Err("ASCII STL facet is missing endfacet".into());
     }
     let quant = weld_quant_from_aabb(&bb);
     let mut mesh = PolyMesh::new();
@@ -617,7 +635,7 @@ fn read_glb_geometry(
         for prim in prims {
             // Mode defaults to 4 (TRIANGLES)
             let mode = prim.get("mode").and_then(|v| v.as_u64()).unwrap_or(4);
-            if mode != 4 {
+            if !matches!(mode, 4 | 5) {
                 continue;
             }
             let Some(pos_acc_i) = prim.get("attributes").and_then(|a| a.get("POSITION")).and_then(|v| v.as_u64()) else {
@@ -891,13 +909,16 @@ fn read_glb_geometry(
                 (0..local_v.len()).collect()
             };
 
-            for tri_local in local_indices.chunks_exact(3) {
+            // Mode 5 (TRIANGLE_STRIP): every window of three is a triangle, and every
+            // second one is wound the other way.
+            let stride = if mode == 5 { 1 } else { 3 };
+            for (i, tri_local) in local_indices.windows(3).step_by(stride).enumerate() {
                 if face_count >= MAX_IMPORT_FACES {
                     return Err(format!("GLB exceeds max face budget ({MAX_IMPORT_FACES})"));
                 }
                 let tri = [local_v[tri_local[0]], local_v[tri_local[1]], local_v[tri_local[2]]];
                 if tri[0] != tri[1] && tri[1] != tri[2] && tri[2] != tri[0] {
-                    let (ordered, col_ord) = if flip_winding {
+                    let (ordered, col_ord) = if flip_winding ^ (mode == 5 && i % 2 != 0) {
                         ([tri[0], tri[2], tri[1]], [tri_local[0], tri_local[2], tri_local[1]])
                     } else {
                         ([tri[0], tri[1], tri[2]], [tri_local[0], tri_local[1], tri_local[2]])
@@ -929,10 +950,11 @@ fn read_glb_geometry(
             } else {
                 out = PolyMesh::new();
             }
-            weld.clear();
-            weld_quant = None;
             mat_map.clear();
         }
+        // Keep vertex welding scoped to each glTF node instance so touching parts stay separate shells.
+        weld.clear();
+        weld_quant = None;
     }
     if !separate_parts && !out.faces.is_empty() {
         drop_unused_default_slot(&mut out);

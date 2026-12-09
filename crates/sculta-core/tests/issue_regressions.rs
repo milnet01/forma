@@ -1008,3 +1008,56 @@ fn issue_281_gear_shell_top_tear() {
         }
     }
 }
+
+#[test]
+fn glb_import_accepts_indexed_and_nonindexed_triangle_strips() {
+    use sculta_core::import::read_glb_bytes_with_opts;
+    use serde_json::{json, Value};
+
+    for indexed in [true, false] {
+        let positions: [[f32; 3]; 4] = [
+            [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0],
+        ];
+        let strip = [0u16, 1, 2, 3, 0, 1];
+        let sequence = if indexed { &strip[..4] } else { &strip[..] };
+        let mut bin = Vec::new();
+        for &index in sequence {
+            for coord in positions[usize::from(index)] {
+                bin.extend_from_slice(&coord.to_le_bytes());
+            }
+        }
+        let position_bytes = bin.len();
+        let mut views = vec![json!({"buffer":0, "byteLength":position_bytes})];
+        let mut accessors = vec![json!({"bufferView":0,"componentType":5126,
+            "count":sequence.len(),"type":"VEC3","min":[0,0,0],"max":[1,1,1]})];
+        let mut primitive = json!({"mode":5, "attributes":{"POSITION":0}});
+        if indexed {
+            for index in strip {
+                bin.extend_from_slice(&index.to_le_bytes());
+            }
+            views.push(json!({"buffer":0,"byteOffset":position_bytes,"byteLength":12}));
+            accessors.push(json!({"bufferView":1,"componentType":5123,"count":6,"type":"SCALAR"}));
+            primitive["indices"] = Value::from(1);
+        }
+        let gltf = json!({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],
+            "nodes":[{"mesh":0}],"meshes":[{"primitives":[primitive]}],
+            "buffers":[{"byteLength":bin.len()}],"bufferViews":views,"accessors":accessors});
+        let mut metadata = gltf.to_string().into_bytes();
+        metadata.resize(metadata.len().next_multiple_of(4), b' ');
+        let mut glb = Vec::from(*b"glTF");
+        glb.extend_from_slice(&2u32.to_le_bytes());
+        glb.extend_from_slice(&((28 + metadata.len() + bin.len()) as u32).to_le_bytes());
+        glb.extend_from_slice(&(metadata.len() as u32).to_le_bytes());
+        glb.extend_from_slice(b"JSON");
+        glb.extend_from_slice(&metadata);
+        glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        glb.extend_from_slice(b"BIN\0");
+        glb.extend_from_slice(&bin);
+
+        let mesh = read_glb_bytes_with_opts(&glb, Some(false)).unwrap();
+        let inv = MeshInvariants::compute(&mesh);
+        assert_eq!(inv.faces, 4);
+        assert!(inv.watertight && inv.consistent_winding, "{inv:?}");
+        assert!((inv.volume - 1.0 / 6.0).abs() < 1e-9);
+    }
+}
