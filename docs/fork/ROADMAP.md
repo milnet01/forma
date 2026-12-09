@@ -383,8 +383,7 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   a symlink whose target holds "..", and through ".." after a missing
   folder; a non-UTF-8 SCULTA_MCP_ROOT meant no limit. Fixed on the fork:
   fs_roots now uses the fork's resolver (tests/fs_roots_escape.rs) and
-  refuses a non-UTF-8 value (sculta-mcp tests/root_args.rs). Still to
-  do: offer the fix upstream (user's call), then retire roots.rs.
+  refuses a non-UTF-8 value (sculta-mcp tests/root_args.rs). Reported to upstream privately on 2026-12-09. Still to do: retire roots.rs once upstream ships a fix.
   **Layman:** Leaves one folder-limit check in Sculta instead of two.
   Kind: refactor.
   Source: upstream merge, 2026-12-09.
