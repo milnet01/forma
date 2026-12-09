@@ -696,7 +696,9 @@ fn frame_from_bytes(raw: Vec<u8>, too_long: bool) -> io::Result<Frame> {
 fn main() {
     let log_path = parse_log_path_from(std::env::args().skip(1), std::env::var("SCULTA_MCP_LOG").ok());
     // A blank, bare or missing --root stops the server: dropping it would start with no limit.
-    let roots = match parse_roots_from(std::env::args().skip(1), std::env::var("SCULTA_MCP_ROOT").ok()) {
+    let roots = match sculta_core::fs_roots::root_env()
+        .and_then(|env| parse_roots_from(std::env::args().skip(1), env))
+    {
         Ok(roots) => roots,
         Err(e) => {
             eprintln!("ERR: {e}");

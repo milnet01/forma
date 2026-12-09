@@ -5,8 +5,9 @@
 //! A path is checked, then opened again by name, so a symlink swapped inside a root
 //! between the two can escape. Exploiting that needs a second writer inside the root.
 
+use crate::fs_roots::{normalize_lexically, resolve};
 use crate::Scene;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 /// The folders a call may touch. No folders given means no limit.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -85,9 +86,6 @@ pub fn parse_root_dir(dir: &str) -> Result<PathBuf, String> {
     Ok(PathBuf::from(dir))
 }
 
-/// Most symlinks followed while resolving one path, as Linux's own limit.
-const MAX_LINK_HOPS: usize = 40;
-
 /// Where `p` really points: symlinks resolved on the nearest existing ancestor, and any
 /// `.` and `..` collapsed in the part that does not exist yet. Falls back to the plain
 /// absolute path when it cannot be resolved; [`Roots::check`] refuses that case instead.
@@ -101,61 +99,6 @@ fn absolute(p: &Path) -> PathBuf {
     } else {
         std::env::current_dir().unwrap_or_default().join(p)
     }
-}
-
-/// `None` for a symlink loop, an unreadable link, or a `..` after a missing folder.
-fn resolve(p: &Path, hops: usize) -> Option<PathBuf> {
-    let abs = absolute(p);
-    let mut cur = abs.as_path();
-    let mut tail: Vec<std::ffi::OsString> = Vec::new();
-    loop {
-        if let Ok(real) = std::fs::canonicalize(cur) {
-            let mut out = real;
-            for part in tail.iter().rev() {
-                out.push(part);
-            }
-            return Some(normalize_lexically(&out));
-        }
-        // A link whose target does not exist yet (or a loop) fails canonicalize, but
-        // writing through it would follow it: resolve its target instead.
-        let is_link = std::fs::symlink_metadata(cur).is_ok_and(|m| m.file_type().is_symlink());
-        if is_link {
-            if hops >= MAX_LINK_HOPS {
-                return None;
-            }
-            let target = std::fs::read_link(cur).ok()?;
-            let mut next = cur
-                .parent()
-                .map_or_else(PathBuf::new, |dir| dir.join(&target));
-            for part in tail.iter().rev() {
-                next.push(part);
-            }
-            return resolve(&next, hops + 1);
-        }
-        match (cur.parent(), cur.file_name()) {
-            (Some(parent), Some(name)) => {
-                tail.push(name.to_os_string());
-                cur = parent;
-            }
-            // Only a ".." whose folder does not exist lands here. Collapsing it on paper
-            // would skip any symlink before it, so refuse rather than guess.
-            _ => return None,
-        }
-    }
-}
-
-fn normalize_lexically(p: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for comp in p.components() {
-        match comp {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            other => out.push(other.as_os_str()),
-        }
-    }
-    out
 }
 
 #[cfg(test)]

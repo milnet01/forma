@@ -85,10 +85,9 @@ fn main() {
         return;
     }
     if args[0] == "--mcp" {
-        let roots = match sculta_core::fs_roots::parse_mcp_root_args(
-            &args[1..],
-            std::env::var(sculta_core::fs_roots::ROOT_ENV).ok(),
-        ) {
+        let roots = match sculta_core::fs_roots::root_env()
+            .and_then(|env| sculta_core::fs_roots::parse_mcp_root_args(&args[1..], env))
+        {
             Ok(r) => r,
             Err(e) => {
                 eprintln!("error: {e}");

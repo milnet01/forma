@@ -12,61 +12,66 @@ pub const ROOT_ENV: &str = "SCULTA_MCP_ROOT";
 
 const MAX_SYMLINK_HOPS: usize = 40;
 
-/// Resolve symlinks (including dangling links) on the path and its ancestors, then collapse
-/// `.` and `..` in the part of the path that does not exist yet.
+/// Resolve symlinks (including dangling links) on the path and its ancestors, as the kernel
+/// would when the path is opened or created.
+///
+/// A link's target is resolved again on disk, never by collapsing its `..` on paper, and a
+/// `..` after a folder that does not exist is an error: a writer that creates the missing
+/// folder could make it lead through a symlink out of a root.
 pub fn canonical_path(p: &Path) -> Result<PathBuf, String> {
-    let mut abs = if p.is_absolute() {
+    resolve(p, 0).ok_or_else(|| {
+        format!(
+            "path '{}' cannot be resolved (a symlink loop, an unreadable link, or '..' after a missing folder)",
+            p.display()
+        )
+    })
+}
+
+fn absolute(p: &Path) -> PathBuf {
+    if p.is_absolute() {
         p.to_path_buf()
     } else {
         std::env::current_dir().unwrap_or_default().join(p)
-    };
-    for _ in 0..MAX_SYMLINK_HOPS {
-        let mut cur = abs.as_path();
-        let mut tail: Vec<std::ffi::OsString> = Vec::new();
-        let next = loop {
-            if let Ok(real) = std::fs::canonicalize(cur) {
-                let mut out = real;
-                for part in tail.iter().rev() {
-                    out.push(part);
-                }
-                return Ok(normalize_lexically(&out));
-            }
-            if let Ok(meta) = std::fs::symlink_metadata(cur) {
-                if meta.file_type().is_symlink() {
-                    let target = std::fs::read_link(cur)
-                        .map_err(|e| format!("cannot read symlink '{}': {e}", cur.display()))?;
-                    let mut next = if target.is_absolute() {
-                        target
-                    } else {
-                        cur.parent().unwrap_or_else(|| Path::new("")).join(target)
-                    };
-                    for part in tail.iter().rev() {
-                        next.push(part);
-                    }
-                    break normalize_lexically(&next);
-                }
-            }
-            match (cur.parent(), cur.components().next_back()) {
-                (Some(parent), Some(Component::Normal(name))) => {
-                    tail.push(name.to_os_string());
-                    cur = parent;
-                }
-                (Some(parent), Some(Component::ParentDir)) => {
-                    tail.push(std::ffi::OsString::from(".."));
-                    cur = parent;
-                }
-                (Some(parent), Some(Component::CurDir)) => {
-                    cur = parent;
-                }
-                _ => return Ok(normalize_lexically(&abs)),
-            }
-        };
-        abs = next;
     }
-    Err(format!(
-        "path '{}' exceeds symlink resolution limit",
-        p.display()
-    ))
+}
+
+/// `None` for a symlink loop, an unreadable link, or a `..` after a missing folder.
+pub(crate) fn resolve(p: &Path, hops: usize) -> Option<PathBuf> {
+    let abs = absolute(p);
+    let mut cur = abs.as_path();
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    loop {
+        if let Ok(real) = std::fs::canonicalize(cur) {
+            let mut out = real;
+            for part in tail.iter().rev() {
+                out.push(part);
+            }
+            return Some(normalize_lexically(&out));
+        }
+        // A link whose target does not exist yet (or a loop) fails canonicalize, but
+        // writing through it would follow it: resolve its target instead.
+        let is_link = std::fs::symlink_metadata(cur).is_ok_and(|m| m.file_type().is_symlink());
+        if is_link {
+            if hops >= MAX_SYMLINK_HOPS {
+                return None;
+            }
+            let target = std::fs::read_link(cur).ok()?;
+            let mut next = cur.parent().map_or_else(PathBuf::new, |dir| dir.join(&target));
+            for part in tail.iter().rev() {
+                next.push(part);
+            }
+            return resolve(&next, hops + 1);
+        }
+        match (cur.parent(), cur.file_name()) {
+            (Some(parent), Some(name)) => {
+                tail.push(name.to_os_string());
+                cur = parent;
+            }
+            // Only a ".." whose folder does not exist lands here. Collapsing it on paper
+            // would skip any symlink before it, so refuse rather than guess.
+            _ => return None,
+        }
+    }
 }
 
 /// Collapse `.` and `..` that remain in the not-yet-existing tail of a path.
@@ -82,6 +87,18 @@ pub fn normalize_lexically(p: &Path) -> PathBuf {
         }
     }
     out
+}
+
+/// Read `SCULTA_MCP_ROOT`. A value that is not UTF-8 is an error, never "unset": reading it
+/// as unset would start the server with no limit at all.
+pub fn root_env() -> Result<Option<String>, String> {
+    match std::env::var_os(ROOT_ENV) {
+        None => Ok(None),
+        Some(v) => v
+            .into_string()
+            .map(Some)
+            .map_err(|_| format!("{ROOT_ENV} is not valid UTF-8")),
+    }
 }
 
 /// Collect roots from `--root DIR` / `--root=DIR` arguments (other arguments are skipped)
@@ -157,8 +174,9 @@ pub fn check_inside_roots(roots: &[PathBuf], p: &str, what: &str) -> Result<(), 
     if roots.is_empty() {
         return Ok(());
     }
-    let real = canonical_path(Path::new(p))?;
-    if roots.iter().any(|root| real.starts_with(root)) {
+    // A path that cannot be resolved safely is refused as outside: where it would land
+    // is unknown.
+    if canonical_path(Path::new(p)).is_ok_and(|real| roots.iter().any(|root| real.starts_with(root))) {
         return Ok(());
     }
     let list: Vec<String> = roots.iter().map(|r| r.display().to_string()).collect();

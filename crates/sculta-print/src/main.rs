@@ -791,11 +791,9 @@ fn run() -> Result<ExitCode, CliErr> {
             Ok(ExitCode::Ok)
         }
         "--mcp" => {
-            let roots = sculta_core::fs_roots::parse_mcp_root_args(
-                &args[1..],
-                std::env::var(sculta_core::fs_roots::ROOT_ENV).ok(),
-            )
-            .map_err(CliErr::usage)?;
+            let roots = sculta_core::fs_roots::root_env()
+                .and_then(|env| sculta_core::fs_roots::parse_mcp_root_args(&args[1..], env))
+                .map_err(CliErr::usage)?;
             mcp::run_mcp_stdio_with_roots(&roots)?;
             Ok(ExitCode::Ok)
         }

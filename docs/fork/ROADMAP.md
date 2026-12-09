@@ -62,6 +62,8 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Shipped 2026-12-08: sculta-cad --mcp takes --root (tests/mcp_roots.rs).
   The review also made both roots.rs copies refuse ".." after a
   missing folder. Reviewed by the games-88 and retrodb sessions.
+  Since upstream #361 merged (2026-12-09), sculta-cad's --root is
+  upstream's code; the fork's own is gone.
   **Layman:** Stops the CAD tool from pulling model files from anywhere on the computer into a scene.
   Kind: security.
   Source: user-2026-12-07.
@@ -377,6 +379,12 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
 
 - 📋 [FORMA-0032] **Use upstream's fs_roots checker in sculta-texture and drop the fork's roots module.**
   Upstream #361 added sculta_core::fs_roots, now used by sculta-mcp, sculta-print and sculta-cad. The fork's sculta_core::roots still serves sculta-texture and Scene's load() check. It refuses a ".." after a missing folder, where fs_roots collapses it on paper; decide whether that rule is worth offering upstream before moving to fs_roots.
+  2026-12-09, retrodb review: fs_roots let a write escape a root through
+  a symlink whose target holds "..", and through ".." after a missing
+  folder; a non-UTF-8 SCULTA_MCP_ROOT meant no limit. Fixed on the fork:
+  fs_roots now uses the fork's resolver (tests/fs_roots_escape.rs) and
+  refuses a non-UTF-8 value (sculta-mcp tests/root_args.rs). Still to
+  do: offer the fix upstream (user's call), then retire roots.rs.
   **Layman:** Leaves one folder-limit check in Sculta instead of two.
   Kind: refactor.
   Source: upstream merge, 2026-12-09.

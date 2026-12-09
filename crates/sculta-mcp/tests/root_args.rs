@@ -65,3 +65,22 @@ fn bad_roots_exit_2() {
     }
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// A SCULTA_MCP_ROOT that is not UTF-8 used to read as unset, so the server ran with
+/// no limit (retrodb review, 2026-12-09).
+#[cfg(unix)]
+#[test]
+fn a_root_variable_that_is_not_utf8_exits_2() {
+    use std::os::unix::ffi::OsStrExt;
+    let out = Command::new(env!("CARGO_BIN_EXE_sculta-mcp"))
+        .env_remove("SCULTA_MCP_LOG")
+        .env("SCULTA_MCP_ROOT", std::ffi::OsStr::from_bytes(b"/tmp/\xff"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("spawn sculta-mcp");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("SCULTA_MCP_ROOT"), "{stderr}");
+}
