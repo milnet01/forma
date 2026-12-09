@@ -7,7 +7,7 @@ use sculta_cad::{
     export_scene_to_path, extract_params, import_step_bytes, inspect_step_bytes,
     list_metric_fasteners, load_cad_path, lookup_metric_fastener, mcp, probe_mesh_surface,
     probe_scene_surface, CadError, CncCheckStatus, CncMachine, CncMaterial, CncOptions,
-    LoadedCadInput, ProbedSurfaceKind, Roots,
+    LoadedCadInput, ProbedSurfaceKind,
 };
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -67,7 +67,7 @@ fn print_help() {
            sculta-cad hardware [<M2..M12>] [--json]\n\
            sculta-cad params <script.sculta> [--set <name>=<val>]... [--no-bounds] [--out <path>] [--view <v>] [--size <px>] [--json]\n\
            sculta-cad probe <file.(sculta|step|glb|obj|stl)> --point <x,y,z> [--part <name>] [--json]\n\
-           sculta-cad --mcp [--root <dir>]...\n\
+           sculta-cad --mcp [--root DIR]...   (or SCULTA_MCP_ROOT=DIR[:DIR]) limit MCP file access to DIR\n\
            sculta-cad --version\n\
            sculta-cad --help",
         env!("CARGO_PKG_VERSION")
@@ -85,11 +85,14 @@ fn main() {
         return;
     }
     if args[0] == "--mcp" {
-        let roots = match parse_mcp_roots(&args[1..]) {
-            Ok(roots) => roots,
-            Err(err) => {
-                eprintln!("error: {}", err.message);
-                process::exit(err.code as i32);
+        let roots = match sculta_core::fs_roots::parse_mcp_root_args(
+            &args[1..],
+            std::env::var(sculta_core::fs_roots::ROOT_ENV).ok(),
+        ) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("error: {e}");
+                process::exit(ExitCode::UsageErr as i32);
             }
         };
         if let Err(e) = mcp::run_stdio_server_with_roots(&roots) {
@@ -119,29 +122,6 @@ fn main() {
             process::exit(err.code as i32);
         }
     }
-}
-
-/// `--mcp`'s options: `--root <dir>` or `--root=<dir>`, repeatable.
-fn parse_mcp_roots(args: &[String]) -> std::result::Result<Roots, CliErr> {
-    let mut raw = Vec::new();
-    let mut i = 0;
-    while i < args.len() {
-        let dir = if let Some(dir) = args[i].strip_prefix("--root=") {
-            dir
-        } else if args[i] == "--root" {
-            i += 1;
-            args.get(i)
-                .ok_or_else(|| CliErr::usage("--root needs a folder"))?
-        } else {
-            return Err(CliErr::usage(format!(
-                "unknown --mcp option '{}' (only --root <dir>)",
-                args[i]
-            )));
-        };
-        raw.push(sculta_core::roots::parse_root_dir(dir).map_err(CliErr::usage)?);
-        i += 1;
-    }
-    Ok(Roots::new(&raw))
 }
 
 fn cmd_inspect_step(args: &[String]) -> std::result::Result<ExitCode, CliErr> {

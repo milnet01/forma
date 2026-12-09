@@ -14,11 +14,12 @@
 //! Plain assignments without annotations (`wall = 3.0`) still extract cleanly with sensible
 //! automatic bounds so every numeric parameter is immediately inspectable and overridable.
 
-use crate::{CadError, Result, Roots};
+use crate::{CadError, Result};
 use sculta_core::Scene;
 use sculta_lang::{eval_script, Dialect};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 /// Structured metadata for one top-level scalar parameter in a `.sculta` script.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -213,21 +214,22 @@ pub fn eval_with_params(
     enforce_bounds: bool,
     strict_manifold: bool,
 ) -> Result<ParamEvalResult> {
-    eval_with_params_in(script, overrides, enforce_bounds, strict_manifold, &Roots::default())
+    eval_with_params_with_roots(script, overrides, enforce_bounds, strict_manifold, &[])
 }
 
-/// [`eval_with_params`] with the script's `load()`/`import()` reads limited to `roots`.
-pub fn eval_with_params_in(
+/// Like [`eval_with_params`], but `load()`/`import()` inside the script may only read files
+/// under `roots` (empty = unrestricted).
+pub fn eval_with_params_with_roots(
     script: &str,
     overrides: &BTreeMap<String, f64>,
     enforce_bounds: bool,
     strict_manifold: bool,
-    roots: &Roots,
+    roots: &[PathBuf],
 ) -> Result<ParamEvalResult> {
     let (schema, rewritten_script) = apply_param_overrides(script, overrides, enforce_bounds)?;
     let mut scene = Scene::new();
     scene.strict_manifold = strict_manifold;
-    roots.apply_to_scene(&mut scene);
+    scene.set_fs_import_roots(roots.to_vec());
     eval_script(&mut scene, Dialect::Pipe, &rewritten_script).map_err(CadError::Lang)?;
     if scene.part_names().is_empty() {
         return Err(CadError::InvalidGeometry(
