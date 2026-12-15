@@ -567,3 +567,17 @@ fn scene_load_asset_bytes_refuses_a_file_over_the_size_cap() {
     assert!(err.contains("exceeds max size"), "{err}");
     let _ = std::fs::remove_dir_all(&base);
 }
+
+// FORMA-0030: a CFF2 (variable OpenType) font, as CJK system fonts ship, must
+// give outlines. Uses an installed font, so it skips where that font is missing.
+#[test]
+fn text3d_reads_cff2_variable_font_outlines() {
+    let path = "/usr/share/fonts/truetype/NotoSansCJKjp-VF.otf";
+    let Ok(bytes) = std::fs::read(path) else {
+        eprintln!("skipped: {path} not installed");
+        return;
+    };
+    let mesh = make_text_3d_with_font("日本", 10.0, 2.0, &bytes, 1)
+        .unwrap_or_else(|e| panic!("CFF2 font {path}: {e}"));
+    assert!(!mesh.faces.is_empty());
+}

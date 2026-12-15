@@ -366,11 +366,11 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
 - 📋 [FORMA-0030] **Fix two text3d font gaps found on real system fonts.**
   Script fonts whose letters touch (Z003-MediumItalic.otf) fail the
   overlap check; union the glyphs or space them. Variable CJK fonts
-  (NotoSansCJKjp-VF.otf, CFF2) give "no visible glyphs". From the
+  (NotoSansCJKjp-VF.otf, CFF2) gave "no visible glyphs": fixed 2026-12-15 by building ttf-parser with variable-fonts (tests/font_text3d.rs). From the
   retrodb review: kerning reads only the legacy kern table, not GPOS,
   so modern fonts space loosely; and holes are found by nesting depth
   only, so a same-winding contour inside another may be cut as a hole
-  (unverified). All come from PR #209 itself; check upstream first.
+  (unverified). All come from PR #209 itself; upstream has no font loading (PR #209 closed; PRs now disabled). Upstream issue #386 asks for it and lists the same gaps plus self-crossing contours and zero-width spikes.
   **Layman:** Makes joined-up handwriting fonts and Chinese or Japanese fonts work for 3D text.
   Kind: fix.
   Source: forma-0010-font-check-2026-12-08.
