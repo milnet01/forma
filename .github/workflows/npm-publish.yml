@@ -24,7 +24,23 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y binaryen
       - name: Build and optimize wasm/sculta.wasm from source
         run: npm run build:wasm && ls -lh wasm/sculta.wasm
-      - run: npm test
-      - run: npm publish --access public
+      - name: Require an unpublished stable version and matching Git tag
+        run: |
+          v=$(node -p "require('./package.json').version")
+          if [[ ! "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || "$GITHUB_REF" != "refs/tags/v$v" ]]; then
+            echo "::error::Expected a stable version and tag v$v, got $GITHUB_REF"
+            exit 1
+          fi
+          versions=$(npm view sculta-3d versions --json)
+          if jq -e --arg v "$v" 'index($v) != null' <<< "$versions"; then
+            echo "::error::sculta-3d@$v is already on npm"
+            exit 1
+          fi
+      - name: Pack once and test the release tarball
+        run: |
+          tarball=$(npm pack --silent)
+          SCULTA_TARBALL="$PWD/$tarball" npm test
+          echo "TARBALL=$tarball" >> "$GITHUB_ENV"
+      - run: npm publish "$TARBALL" --access public
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

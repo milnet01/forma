@@ -111,6 +111,16 @@ reg = extrude2d([(0, 0), (2, 0), (2, 2), (0, 2)], 0, 1)
 }
 
 #[test]
+fn at_count_over_the_cap_points_to_inst_which_places_the_same_copies() {
+    let pts = (0..513).map(|i| format!("({i}, 0, 0)")).collect::<Vec<_>>().join(", ");
+    let mut s = Scene::new();
+    let err = eval_script(&mut s, Dialect::Pipe, &format!("p = box(0.5, 0.5, 0.5, at=[{pts}])")).unwrap_err();
+    assert!(err.contains("count 513 exceeds limit (512)") && err.contains("inst(shape, at=[...])"), "err={err}");
+    let (_, obs) = eval_strict(&format!("p = inst(box(0.5, 0.5, 0.5), at=[{pts}], name=\"b\")"));
+    assert!(obs.text.contains("insts=513"), "{}", obs.text);
+}
+
+#[test]
 fn test_parametric_def_macros() {
     let (s, _) = eval_strict(
         r#"
@@ -179,6 +189,25 @@ b = box(x, 1, 1, at=(0, 10, 0))
 
     let err_ord = eval_script(&mut s_err, Dialect::Pipe, "def f(a=1, b) = box(a,b,1)").unwrap_err();
     assert!(err_ord.contains("non-default parameter"), "err={err_ord}");
+}
+
+#[test]
+fn issue_280_subdivided_gear_hub_booleans_stay_closed() {
+    for (teeth, module, height, operation, genus) in [
+        (21, 0.55, 0.5, "cut(box(0.5,0.5,2))", 1),
+        (21, 0.55, 0.23, "intersect(box(2.28,0.88,3.59))", 0),
+        (12, 0.81, 0.27, "cut(box(0.5,0.5,2))", 1),
+        (16, 0.81, 0.27, "cut(box(0.5,0.5,2))", 1),
+    ] {
+        let (_, obs) = eval_strict(&format!(
+            "g = gear({teeth}, module={module}, h={height}) | subsurf(1)\np = g | {operation}"
+        ));
+        let result = &obs.parts["p"];
+        assert!(result.is_valid_solid(), "{}", obs.text);
+        assert_eq!(result.components, 1, "{}", obs.text);
+        assert_eq!(result.genus, genus, "{}", obs.text);
+        assert!(result.volume > 0.0 && result.volume < obs.parts["g"].volume, "{}", obs.text);
+    }
 }
 
 #[test]
@@ -576,6 +605,40 @@ inst(_stud,
 }
 
 #[test]
+fn an_instance_member_and_a_part_cannot_share_a_node_name() {
+    let pegs = "_p = cyl(0.5, 2)\ninst(_p, at=[(0, 0, 1.5), (2, 0, 1.5)], name=\"peg\")";
+    let mut s = Scene::new();
+    let err = eval_script(&mut s, Dialect::Pipe, &format!("peg_0 = box(1, 1, 1, at=(5, 5, 5))\n{pegs}")).unwrap_err();
+    assert!(err.contains("'peg_0'") && err.contains("is already a part"), "part first: {err}");
+    let mut s = Scene::new();
+    let err = eval_script(&mut s, Dialect::Pipe, &format!("{pegs}\npeg_1 = box(1, 1, 1, at=(5, 5, 5))")).unwrap_err();
+    assert!(err.contains("'peg_1'") && err.contains("instance set 'peg'"), "instances first: {err}");
+    let mut s = Scene::new();
+    let one = "lamp = box(1, 1, 1)\n_q = sphere(0.3)\ninst(_q, at=[(3, 0, 0)], name=\"lamp\")";
+    let err = eval_script(&mut s, Dialect::Pipe, one).unwrap_err();
+    assert!(err.contains("'lamp'") && err.contains("is already a part"), "one member: {err}");
+
+    // A set named after its prototype part keeps working: its nodes are tree_0 and tree_1.
+    let (s, obs) = eval_strict(&format!("tree = cone(1, 0, 2)\ninst(tree, at=[(3, 0, 0), (6, 0, 0)])\n{pegs}\npeg_2 = box(1, 1, 1, at=(9, 9, 9))"));
+    assert!(s.get_part("tree").is_ok() && s.get_part("peg_2").is_ok(), "{}", obs.text);
+    assert!(obs.text.contains("insts=4"), "{}", obs.text);
+}
+
+#[test]
+fn instance_names_match_exactly_and_replacing_a_set_is_allowed() {
+    let pair = r#"inst(pin, at=[(2,0,0),(4,0,0)], name="peg")"#;
+    let single = r#"inst(pin, at=[(6,0,0)], name="peg_0")"#;
+    for (first, second) in [(pair, single), (single, pair)] {
+        let (mut scene, _) = eval_strict(&format!("pin = box(1,1,1)\n{first}\n{first}\npeg_00 = box(1,1,1)"));
+        let count = scene.total_instance_count();
+        let err = eval_script(&mut scene, Dialect::Pipe, second).unwrap_err();
+        assert!(err.contains("peg_0") && err.contains("instance set"), "{err}");
+        assert_eq!(scene.total_instance_count(), count);
+        assert!(scene.get_part("peg_00").is_ok());
+    }
+}
+
+#[test]
 fn gpu_batch_round_trip_preserves_each_world_space_box() {
     use sculta_core::{import::read_glb_parts, instancing::GlbSceneOptions};
     let (scene, _) = eval_strict(
@@ -606,6 +669,70 @@ fn gpu_batch_round_trip_preserves_each_world_space_box() {
     {
         assert!((actual.min - expected.min).len() < 1e-5 && (actual.max - expected.max).len() < 1e-5);
     }
+}
+
+#[test]
+fn inst_rejects_only_ambiguous_triples_for_three_instances() {
+    fn scales(script: &str) -> Vec<[f64; 3]> {
+        let (scene, _) = eval_strict(script);
+        scene.placed_nodes().map(|node| node.trs.scale).collect()
+    }
+    let uniform = |values: &[f64]| values.iter().map(|&s| [s, s, s]).collect::<Vec<_>>();
+    let script = |n: usize, scale: &str| {
+        format!("_r = box(1, 1, 1)\ninst(_r, at=[(2*k, 0, 0) for k in range({n})], scale={scale}, name=\"rock\")")
+    };
+
+    // A list of numbers gives one uniform scale per instance, at two and at four instances.
+    assert_eq!(
+        scales(&script(2, "[0.5 + 0.25*k for k in range(2)]")),
+        uniform(&[0.5, 0.75])
+    );
+    assert_eq!(
+        scales(&script(4, "[0.5 + 0.25*k for k in range(4)]")),
+        uniform(&[0.5, 0.75, 1.0, 1.25])
+    );
+
+    // At exactly three instances the same list must not turn into one shared (sx, sy, sz).
+    let mut s = Scene::new();
+    s.strict_manifold = true;
+    let e = eval_script(
+        &mut s,
+        Dialect::Pipe,
+        &script(3, "[0.5 + 0.25*k for k in range(3)]"),
+    )
+    .expect_err("three numbers for three instances must not silently become one vector");
+    assert!(
+        e.contains("ambiguous") && e.contains("[(s, s, s), ...]") && e.contains("[(sx, sy, sz)]"),
+        "{e}"
+    );
+    assert_eq!(
+        s.total_instance_count(),
+        0,
+        "a rejected inst() leaves the scene unchanged"
+    );
+
+    // Each explicit form still works at three instances, and equal numbers mean the same either way.
+    assert_eq!(
+        scales(&script(
+            3,
+            "[(0.5 + 0.25*k, 0.5 + 0.25*k, 0.5 + 0.25*k) for k in range(3)]"
+        )),
+        uniform(&[0.5, 0.75, 1.0])
+    );
+    assert_eq!(scales(&script(3, "[(1, 2, 3)]")), vec![[1.0, 2.0, 3.0]; 3]);
+    assert_eq!(scales(&script(3, "(2, 2, 2)")), vec![[2.0, 2.0, 2.0]; 3]);
+    assert_eq!(scales(&script(3, "0.5")), vec![[0.5, 0.5, 0.5]; 3]);
+    // One (sx, sy, sz) is still shared at every other count.
+    assert_eq!(scales(&script(4, "(1, 2, 3)")), vec![[1.0, 2.0, 3.0]; 4]);
+
+    // Invalid scales should still receive the specific positivity diagnostic.
+    let e = eval_script(&mut s, Dialect::Pipe, &script(3, "[1, 0, 2]")).unwrap_err();
+    assert!(e.contains("positive"), "{e}");
+
+    // Positional arguments go through the same check as keyword arguments.
+    let positional = "_p = box(1,1,1)\ninst(_p, [(0,0,0),(2,0,0),(4,0,0)], (0,0,0), (1,2,3))";
+    let e = eval_script(&mut s, Dialect::Pipe, positional).unwrap_err();
+    assert!(e.contains("ambiguous"), "{e}");
 }
 
 #[test]
@@ -720,7 +847,7 @@ fn test_low_poly_torus_revolve_pipe() {
     assert!(inv.watertight && inv.non_manifold_edges == 0 && inv.boundary_edges == 0);
     // Five-sided: the rim ring has exactly 5 vertices at z = 1.
     assert_eq!(m.verts.iter().filter(|v| (v.z - 1.0).abs() < 1e-9 && v.x.hypot(v.y) > 0.5).count(), 5);
-    let (s, obs) = eval_strict("ring2 = revolve([(2, 0), (2.5, 0), (2.5, 0.3), (2, 0.3)], segs=3)");
+    let (s, obs) = eval_strict("ring2 = revolve([(2, 0), (2.5, 0), (2.5, 0.3), (2, 0.3), (2, 0)], segs=3)");
     assert!(obs.warnings.is_empty(), "unexpected warnings: {:?}", obs.warnings);
     let inv = MeshInvariants::compute(s.get_part("ring2").unwrap());
     assert!(inv.watertight && inv.non_manifold_edges == 0 && inv.boundary_edges == 0 && inv.volume > 0.0);
@@ -744,4 +871,82 @@ fn test_low_poly_torus_revolve_pipe() {
 
     // The core spec advertises the facet controls on torus.
     assert!(sculta_lang::SPEC_PIPE.contains("torus(R,r,segs=32,rings=)"));
+}
+
+#[test]
+fn test_torus_rejects_minor_radius_not_below_major() {
+    // r >= R makes a horn (r == R) or spindle (r > R) torus: the tube passes
+    // through the axis, so the surface pinches at the center or self-intersects.
+    // Both are rejected up front with a message that names the radii.
+    for script in ["ring = torus(1, 1)", "ring = torus(1, 2)", "ring = torus(R=0.5, r=0.75)"] {
+        let mut s = Scene::new();
+        s.strict_manifold = true;
+        let err = eval_script(&mut s, Dialect::Pipe, script).expect_err(script);
+        assert!(err.contains("minor radius") && err.contains("less than the major radius"), "{script}: {err}");
+        assert!(s.get_part("ring").is_err(), "{script}");
+    }
+    // A thin-but-valid ring still builds.
+    let (s, _) = eval_strict("ring = torus(1, 0.99)");
+    assert!(s.get_part("ring").is_ok());
+}
+
+#[test]
+fn test_load_warns_about_dropped_glb_features() {
+    // Export a plain box GLB, inject a normal map into its material JSON, and
+    // load it back as an asset: the dropped feature is named in a warning,
+    // while the plain GLB loads silently (#471 direction 2).
+    fn glb_with_normal_map(glb: &[u8]) -> Vec<u8> {
+        let json_len =
+            u32::from_le_bytes(glb[12..16].try_into().expect("glb header")) as usize;
+        let mut doc: serde_json::Value =
+            serde_json::from_slice(&glb[20..20 + json_len]).expect("glb json chunk");
+        let bin_off = 20 + json_len;
+        let bin_len =
+            u32::from_le_bytes(glb[bin_off..bin_off + 4].try_into().expect("glb bin header"))
+                as usize;
+        let bin = &glb[bin_off + 8..bin_off + 8 + bin_len];
+        if doc["materials"].is_null() {
+            doc["materials"] = serde_json::json!([{}]);
+        }
+        doc["meshes"][0]["primitives"][0]["material"] = serde_json::json!(0);
+        doc["materials"][0]["normalTexture"] = serde_json::json!({"index": 0});
+        doc["textures"] = serde_json::json!([{"source": 0}]);
+        doc["images"] = serde_json::json!([{"bufferView": 0, "mimeType": "image/png"}]);
+        let mut json_bytes = serde_json::to_vec(&doc).expect("mutated doc serializes");
+        while json_bytes.len() % 4 != 0 {
+            json_bytes.push(b' ');
+        }
+        let mut out = Vec::new();
+        out.extend_from_slice(&0x4654_6C67u32.to_le_bytes());
+        out.extend_from_slice(&2u32.to_le_bytes());
+        out.extend_from_slice(&((12 + 8 + json_bytes.len() + 8 + bin.len()) as u32).to_le_bytes());
+        out.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+        out.extend_from_slice(&0x4E4F_534Au32.to_le_bytes());
+        out.extend_from_slice(&json_bytes);
+        out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        out.extend_from_slice(&0x004E_4942u32.to_le_bytes());
+        out.extend_from_slice(bin);
+        out
+    }
+
+    let (exporter, _) = eval_strict("b = box(1, 1, 1)");
+    let plain = exporter
+        .export_mesh_bytes(exporter.get_part("b").expect("load fixture"), "glb")
+        .expect("load fixture");
+
+    let mut s = Scene::new();
+    s.insert_asset("plain.glb", plain.clone());
+    let obs = eval_script(&mut s, Dialect::Pipe, "x = load(\"plain.glb\")").expect("load fixture");
+    assert!(s.get_part("x").is_ok());
+    assert!(!obs.text.contains("not kept"), "plain GLB must stay silent:\n{}", obs.text);
+
+    let mut s2 = Scene::new();
+    s2.insert_asset("dropped.glb", glb_with_normal_map(&plain));
+    let obs = eval_script(&mut s2, Dialect::Pipe, "x = load(\"dropped.glb\")").expect("load fixture");
+    assert!(s2.get_part("x").is_ok(), "{}", obs.text);
+    assert!(
+        obs.text.contains("GLB features not kept on import: normal maps"),
+        "{}",
+        obs.text
+    );
 }

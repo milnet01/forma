@@ -1,9 +1,13 @@
+use sculta_core::{LintOptions, LintProfile};
 use std::io::Write;
 use std::process::{Command, Stdio};
 
 fn run_sculta(args: &[&str], stdin_data: &str) -> (i32, String, String) {
-    let bin = env!("CARGO_BIN_EXE_sculta");
-    let mut child = Command::new(bin)
+    run_command(&mut Command::new(env!("CARGO_BIN_EXE_sculta")), args, stdin_data)
+}
+
+fn run_command(cmd: &mut Command, args: &[&str], stdin_data: &str) -> (i32, String, String) {
+    let mut child = cmd
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -27,10 +31,28 @@ fn run_sculta(args: &[&str], stdin_data: &str) -> (i32, String, String) {
     )
 }
 
+#[cfg(unix)]
+#[test]
+fn blender_python_exception_fails_json_export() {
+    let blender = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/blender-python-error.sh");
+    let dest = std::env::temp_dir().join(format!("sculta_failed_{}.blend", std::process::id()));
+    let (code, stdout, _) = run_command(
+        Command::new(env!("CARGO_BIN_EXE_sculta")).env("BLENDER_BIN", blender),
+        &["eval", "--json", "--out", dest.to_str().unwrap(), "-"],
+        "p = box(1,1,1)\n",
+    );
+    assert_eq!(code, 1, "{stdout}");
+    let json: serde_json::Value = serde_json::from_str(&stdout).expect("one JSON object");
+    assert_eq!(json["ok"], false);
+    assert!(json["error"].as_str().unwrap().contains("Simulated Blender Python exception"));
+    assert!(!dest.exists());
+}
+
 #[test]
 fn issue_84_strict_invariant_failure_exits_with_code_3() {
-    // 1. Self-intersecting torus in --strict mode exits 3
-    let (code, _, stderr) = run_sculta(&["eval", "--strict", "-"], "a = torus(0.5, 1)\n");
+    // 1. Self-intersecting revolve (bow-tie profile) in --strict mode exits 3
+    let (code, _, stderr) = run_sculta(&["eval", "--strict", "-"], "a = revolve([(0.2, 0), (1, 0), (0.2, 1), (1, 1)])\n");
     assert_eq!(code, 3, "expected exit code 3 for strict self-intersection, stderr={stderr}");
     assert!(stderr.contains("invariant violation"), "stderr={stderr}");
 
@@ -42,7 +64,7 @@ fn issue_84_strict_invariant_failure_exits_with_code_3() {
     assert_eq!(code2, 3, "expected exit code 3 for overlapping shells, stderr={stderr2}");
 
     // 3. JSON mode still exits 3 on strict invariant failure
-    let (code3, stdout3, _) = run_sculta(&["eval", "--strict", "--json", "-"], "a = torus(0.5, 1)\n");
+    let (code3, stdout3, _) = run_sculta(&["eval", "--strict", "--json", "-"], "a = revolve([(0.2, 0), (1, 0), (0.2, 1), (1, 1)])\n");
     assert_eq!(code3, 3, "expected exit code 3 in --json mode, stdout={stdout3}");
     assert!(stdout3.contains("\"ok\":false"), "stdout={stdout3}");
 
@@ -206,6 +228,21 @@ fn missing_script_serializes_error_in_json_mode() {
 }
 
 #[test]
+fn help_gives_the_contact_tolerance_default_each_lint_profile_uses() {
+    let (code, help, _) = run_sculta(&["--help"], "");
+    assert_eq!(code, 0);
+    let start = help.find("--contact-tolerance L ").unwrap_or_else(|| panic!("no --contact-tolerance in help: {help}"));
+    let end = help[start..].find("--report-disjoint").map_or(help.len(), |n| start + n);
+    let line = help[start..end].split_whitespace().collect::<Vec<_>>().join(" ");
+    let general = LintOptions::for_profile(LintProfile::General).grazing_ratio;
+    let mechanical = LintOptions::for_profile(LintProfile::Mechanical).grazing_ratio;
+    assert_eq!(mechanical, LintOptions::for_profile(LintProfile::Print).grazing_ratio);
+    assert!(line.contains(&format!("default: {general:e} *")), "general default {general:e}: {line}");
+    assert!(line.contains(&format!("{mechanical:e} with --profile mechanical|print")), "{line}");
+    assert!(line.contains("pair") && !line.contains("scene diagonal"), "the window is per pair: {line}");
+}
+
+#[test]
 fn render_and_draw_paths_with_the_wrong_extension_are_rejected() {
     let dir = std::env::temp_dir().join(format!("sculta_render_draw_ext_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -236,4 +273,37 @@ fn render_and_draw_paths_with_the_wrong_extension_are_rejected() {
     assert!(std::fs::read(dir.join("ok.PNG")).unwrap().starts_with(b"\x89PNG"));
     assert!(std::fs::read_to_string(dir.join("ok.Svg")).unwrap().contains("<svg"));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn preview_options_and_dash_prefixed_scripts() {
+    for args in [
+        ["eval", "--out", "--json"],
+        ["eval", "--view", "-o"],
+        ["eval", "--size", "4294967296"],
+    ] {
+        let (code, _, stderr) = run_sculta(&args, "");
+        assert_eq!(code, 2, "{args:?} {stderr}");
+        assert!(stderr.contains(args[1]), "{stderr}");
+    }
+
+    let dir = std::env::temp_dir().join(format!("sculta-cli-options-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("-part.sculta"), "a=box(1,2,3)\nb=box(1,1,1)|move(3,0,0)").unwrap();
+    for scene in [false, true] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_sculta"));
+        cmd.current_dir(&dir).arg("eval");
+        if scene {
+            cmd.arg("--scene");
+        }
+        let r = cmd.args([
+            "--size", "192", "--view", "top", "--out", "direct.PNG", "--render", "reference.png",
+            "--", "-part.sculta",
+        ]).output().unwrap();
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        let direct = std::fs::read(dir.join("direct.PNG")).unwrap();
+        assert_eq!(&direct[16..20], &192u32.to_be_bytes());
+        assert_eq!(direct, std::fs::read(dir.join("reference.png")).unwrap());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }

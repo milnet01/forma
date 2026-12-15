@@ -808,6 +808,22 @@ fn detect_cylinders(
         let max_gap = *gaps.last().unwrap_or(&std::f64::consts::TAU);
         let med_gap = gaps[gaps.len() / 2];
         let is_full_ring = max_gap <= 52.0_f64.to_radians() && max_gap <= (1.6 * med_gap).max(1e-6);
+        // Chamfered boxes can fit a circle at their corners but not across the
+        // flat faces. On a coarse full ring, allow for the distance from a
+        // regular facet midpoint to the circle (the sagitta).
+        let centroid_tol = if is_full_ring {
+            let half_angle = std::f64::consts::PI / cluster.len() as f64;
+            max_tol.max(radius * (1.0 - half_angle.cos()) + 1e-4 * diag)
+        } else {
+            max_tol
+        };
+        if cluster.iter().any(|&pid| {
+            let c = patches[pid].centroid;
+            let r = (c.dot(u) - cx).hypot(c.dot(v) - cy);
+            (r - radius).abs() > centroid_tol
+        }) {
+            continue;
+        }
         let arc_deg = if is_full_ring {
             360.0
         } else {

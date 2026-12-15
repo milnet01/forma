@@ -46,7 +46,7 @@ export async function writeBlendFromGlbBytes(glbBytes, outPath) {
     let lastErr = null;
     for (const bin of candidates) {
       try {
-        await execFileAsync(bin, ["--background", "--factory-startup", "--python-expr", BRIDGE_PY, "--", tmpGlb, absOut], {
+        await execFileAsync(bin, ["--background", "--factory-startup", "--python-exit-code", "1", "--python-expr", BRIDGE_PY, "--", tmpGlb, absOut], {
           timeout: timeoutMs,
         });
         return;

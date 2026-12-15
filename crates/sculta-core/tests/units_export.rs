@@ -103,6 +103,27 @@ fn default_exports_stay_metres() {
     assert!(!svg_mm.contains("100.000 m<"), "blueprint SVG must not label mm dimensions as metres");
 }
 
+#[test]
+fn an_fbx_export_names_the_glb_route() {
+    let m = slab();
+    let mut scene = Scene::new();
+    scene.set_part("slab", slab()).expect("the slab is a valid part");
+    let path = std::env::temp_dir().join(format!("sculta_fbx_route_{}.FBX", std::process::id()));
+    let errors = [
+        export_mesh_bytes(&m, "fbx").err(),
+        sculta_core::export::export_mesh(&m, &path).err(),
+        scene.export_scene_bytes("fbx").err().map(|e| e.to_string()),
+        scene.export_scene_path(&path).err().map(|e| e.to_string()),
+    ];
+    assert!(!path.exists(), "no file is written for an unsupported extension");
+    for (site, e) in errors.into_iter().enumerate() {
+        let e = e.unwrap_or_else(|| panic!("export site {site} accepted .fbx"));
+        assert!(e.contains("(supported: .glb") && e.contains("export .glb and convert it in Blender"), "site {site}: {e}");
+    }
+    let e = export_mesh_bytes(&m, "dae").err().unwrap_or_default();
+    assert!(e.contains("(supported: .glb") && !e.contains("Blender"), "other extensions keep the plain list: {e}");
+}
+
 fn glb_json(glb: &[u8]) -> serde_json::Value {
     let jlen = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
     serde_json::from_slice(&glb[20..20 + jlen]).expect("valid glb json")

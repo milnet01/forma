@@ -1,9 +1,11 @@
 //! Tests for per-corner vertex colors (`Face::colors`), `op_vcolor`, and glTF 2.0 `COLOR_0` export/import.
 
+use sculta_core::boolean::{boolean_op, BoolOp};
 use sculta_core::export::write_glb_bytes;
 use sculta_core::import::read_glb_bytes_with_opts;
 use sculta_core::math::Vec3;
-use sculta_core::ops::{op_vcolor, VColorParams};
+use sculta_core::mesh::PolyMesh;
+use sculta_core::ops::{decimate_mesh, mirror_mesh, op_vcolor, VColorParams};
 use sculta_core::primitives::{make_box, make_sphere};
 use sculta_core::selector::FaceSelector;
 use sculta_core::{MeshInvariants, Scene};
@@ -195,6 +197,152 @@ fn scene_glb_exports_color0_only_for_colored_parts() {
         .count();
     assert_eq!(colored_count, 1, "exactly one mesh should carry COLOR_0");
     assert_eq!(plain_count, 1, "uncolored mesh should omit COLOR_0");
+}
+
+const LOW: [f32; 4] = [0.9, 0.2, 0.1, 1.0];
+const HIGH: [f32; 4] = [0.1, 0.3, 0.9, 1.0];
+
+/// A sphere painted with a z gradient from `LOW` at `at.z - 1` to `HIGH` at `at.z + 1`.
+fn painted_sphere(at: Vec3) -> PolyMesh {
+    let mut sphere = make_sphere(1.0, 32, 16, 1);
+    sphere.translate(at);
+    op_vcolor(&sphere, &VColorParams { low: Some(LOW), high: Some(HIGH), axis: 2, ..Default::default() })
+        .expect("gradient vcolor")
+}
+
+/// The color `painted_sphere(at)` gives height `z`: linear, so interpolation reproduces it exactly.
+fn gradient_at(z: f64, at: Vec3) -> [f32; 4] {
+    let t = ((z - (at.z - 1.0)) / 2.0).clamp(0.0, 1.0) as f32;
+    [0, 1, 2, 3].map(|k| LOW[k] + t * (HIGH[k] - LOW[k]))
+}
+
+/// Checks every colored corner against the gradient; returns (colored, uncolored) face counts,
+/// with the faces tagged `tool_tag` required to be the uncolored ones.
+fn check_gradient(m: &PolyMesh, at: Vec3, tool_tag: &str, tol: f32) -> (usize, usize) {
+    let (mut colored, mut plain) = (0, 0);
+    for f in &m.faces {
+        let from_tool = f.tags.iter().any(|t| t.as_str() == tool_tag);
+        if f.colors.is_empty() {
+            assert!(from_tool, "a face of the painted part lost its colors: tags {:?}", f.tags);
+            plain += 1;
+            continue;
+        }
+        assert!(!from_tool, "a face of the unpainted tool got colors");
+        assert_eq!(f.colors.len(), f.verts.len());
+        for (&vi, c) in f.verts.iter().zip(&f.colors) {
+            let want = gradient_at(m.verts[vi].z, at);
+            let err = (0..4).map(|k| (c[k] - want[k]).abs()).fold(0.0f32, f32::max);
+            assert!(err <= tol, "corner at {:?}: {c:?}, gradient gives {want:?}", m.verts[vi]);
+        }
+        colored += 1;
+    }
+    (colored, plain)
+}
+
+#[test]
+fn booleans_keep_and_interpolate_vertex_colors() {
+    let at = Vec3::new(0.0, 0.0, 0.0);
+    let painted = painted_sphere(at);
+    // A box through the top of the sphere: it splits sphere faces, and most faces stay whole.
+    let mut tool = make_box(0.8, 0.8, 0.8, 2);
+    tool.translate(Vec3::new(0.2, 0.1, 0.9));
+    for op in [BoolOp::Union, BoolOp::Difference, BoolOp::Intersect] {
+        let res = boolean_op(&painted, &tool, op, Some("box"), 3).expect("boolean");
+        let (colored, plain) = check_gradient(&res, at, "bool:box", 1e-4);
+        assert!(colored > 0 && plain > 0, "{op:?}: {colored} colored, {plain} plain faces");
+    }
+}
+
+#[test]
+fn box_booleans_interpolate_split_faces_and_inserted_edge_corners() {
+    let painted = op_vcolor(
+        &make_box(2.0, 2.0, 2.0, 1),
+        &VColorParams { low: Some(LOW), high: Some(HIGH), axis: 2, ..Default::default() },
+    ).expect("gradient vcolor");
+    let mut tool = make_box(1.0, 1.0, 1.0, 2);
+    tool.translate(Vec3::new(1.0, 0.0, 0.0));
+    for op in [BoolOp::Union, BoolOp::Difference, BoolOp::Intersect] {
+        let out = boolean_op(&painted, &tool, op, Some("box"), 3).expect("box boolean");
+        let (colored, plain) = check_gradient(&out, Vec3::ZERO, "bool:box", 1e-6);
+        assert!(colored > 0 && plain > 0);
+        if op != BoolOp::Intersect {
+            assert!(out.faces.iter().any(|f| f.colors.len() > 4), "expected extra edge corners");
+        }
+    }
+}
+
+#[test]
+fn a_painted_tool_keeps_its_own_colors_through_a_boolean() {
+    let (at_a, at_b) = (Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.2));
+    let res = boolean_op(&painted_sphere(at_a), &painted_sphere(at_b), BoolOp::Union, Some("top"), 3)
+        .expect("union");
+    let (mut from_a, mut from_b) = (0, 0);
+    for f in &res.faces {
+        assert_eq!(f.colors.len(), f.verts.len(), "every face of two painted parts keeps colors");
+        let at = if f.tags.iter().any(|t| t.as_str() == "bool:top") {
+            from_b += 1;
+            at_b
+        } else {
+            from_a += 1;
+            at_a
+        };
+        for (&vi, c) in f.verts.iter().zip(&f.colors) {
+            let want = gradient_at(res.verts[vi].z, at);
+            assert!((0..4).all(|k| (c[k] - want[k]).abs() <= 1e-4), "{c:?} vs {want:?}");
+        }
+    }
+    assert!(from_a > 0 && from_b > 0);
+}
+
+#[test]
+fn coplanar_faces_of_two_painted_parts_keep_their_own_colors() {
+    // Two slabs side by side, painted red and blue: the union's top, bottom, front and back are
+    // each one plane made of faces from both. Cleanup must not stretch a red face over the blue side.
+    let (red, blue) = ([1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]);
+    let paint = |m: &PolyMesh, c| op_vcolor(m, &VColorParams { color: Some(c), ..Default::default() }).expect("vcolor");
+    let a = paint(&make_box(2.0, 2.0, 1.0, 1), red);
+    let mut b = make_box(2.0, 2.0, 1.0, 2);
+    b.translate(Vec3::new(2.0, 0.0, 0.0));
+    let b = paint(&b, blue);
+    let res = boolean_op(&a, &b, BoolOp::Union, Some("b"), 3).expect("union");
+    let inside = |p: Vec3, c: Vec3| (p.x - c.x).abs() <= 1.0 + 1e-9 && (p.y - c.y).abs() <= 1.0 + 1e-9;
+    let mut top = [false; 2];
+    for f in &res.faces {
+        assert_eq!(f.colors.len(), f.verts.len(), "every face of two painted parts keeps colors");
+        let is_red = f.colors.iter().all(|c| *c == red);
+        assert!(is_red || f.colors.iter().all(|c| *c == blue), "a face mixes the two colors: {:?}", f.colors);
+        let center = if is_red { Vec3::new(0.0, 0.0, 0.0) } else { Vec3::new(2.0, 0.0, 0.0) };
+        for &vi in &f.verts {
+            let p = res.verts[vi];
+            assert!(inside(p, center), "a {} face reaches {p:?}, outside its own part", if is_red { "red" } else { "blue" });
+        }
+        if f.verts.iter().all(|&vi| (res.verts[vi].z - 0.5).abs() < 1e-9) {
+            top[usize::from(is_red)] = true;
+        }
+    }
+    assert_eq!(top, [true, true], "the top contains both colors");
+}
+
+#[test]
+fn mirror_of_overlapping_halves_keeps_vertex_colors() {
+    let at = Vec3::new(0.6, 0.0, 0.0);
+    let res = mirror_mesh(&painted_sphere(at), 'x', true, 3).expect("mirror");
+    // Both halves are the painted sphere, so no face may come out plain.
+    let (colored, plain) = check_gradient(&res, at, "-", 1e-4);
+    assert!(colored > 0 && plain == 0);
+    assert!(res.aabb().min.x < -1.5, "the reflected half is there");
+}
+
+#[test]
+fn decimate_keeps_vertex_colors() {
+    let at = Vec3::new(0.0, 0.0, 0.0);
+    let painted = painted_sphere(at);
+    let res = decimate_mesh(&painted, 0.5, None, 3).expect("decimate");
+    assert!(res.faces.len() < painted.faces.len());
+    // A collapse can move a vertex slightly off the sphere; it takes the color of the nearest point
+    // of the original surface, while the gradient here is read at the vertex's own height.
+    let (colored, plain) = check_gradient(&res, at, "-", 0.005);
+    assert!(colored == res.faces.len() && plain == 0);
 }
 
 #[test]

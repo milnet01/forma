@@ -3,7 +3,9 @@ use sculta_core::export::export_mesh_bytes_with_unit;
 use sculta_core::features::extract_features;
 use sculta_core::import::import_mesh_bytes;
 use sculta_core::math::Vec3;
+use sculta_core::ops::bevel_edges;
 use sculta_core::primitives::{make_box, make_cylinder, make_extrude_2d, make_pipe, make_sphere, make_torus};
+use sculta_core::selector::EdgeSelector;
 use sculta_core::{Scene, Unit};
 
 #[test]
@@ -202,4 +204,62 @@ fn analytic_surfaces_give_machine_exact_bore_radius_even_at_low_segs() {
     assert!((bore.radius - 5.0).abs() < 1e-12, "expected exact r=5.0, got {}", bore.radius);
     assert!((bore.center[0] - 2.5).abs() < 1e-12, "expected exact cx=2.5, got {}", bore.center[0]);
     assert!((bore.center[1] + 1.5).abs() < 1e-12, "expected exact cy=-1.5, got {}", bore.center[1]);
+}
+
+#[test]
+fn rim_chamfer_bevel_reports_all_planes_and_no_phantom_cylinder() {
+    let cases = [
+        ((60.0, 40.0, 6.0), 1.5),
+        ((6.0, 4.0, 0.6), 0.15),
+        ((3.0, 2.0, 1.5), 0.05),
+        ((3.0, 2.0, 1.5), 0.5),
+    ];
+    for ((w, d, h), width) in cases {
+        let base = make_box(w, d, h, 1);
+        for selector in [EdgeSelector::TopRim, EdgeSelector::BottomRim] {
+            let beveled = bevel_edges(&base, &selector, width, 1, 2).unwrap();
+            let f = extract_features(&beveled);
+            assert!(
+                f.cylinders.is_empty(),
+                "box({w},{d},{h}) bevel({selector:?}, w={width}, segs=1) phantom cyl: {:?}",
+                f.cylinders
+            );
+            assert_eq!(
+                f.planes.len(),
+                10,
+                "box({w},{d},{h}) bevel({selector:?}, w={width}, segs=1) expected 10 planes, got {:?}",
+                f.planes
+            );
+        }
+    }
+
+    // Imported STL (no AnalyticSurface metadata) must also reject the phantom cylinder.
+    let beveled = bevel_edges(&make_box(60.0, 40.0, 6.0, 1), &EdgeSelector::TopRim, 1.5, 1, 2).unwrap();
+    let stl_bytes = export_mesh_bytes_with_unit(&beveled, "stl", Unit::Millimeter).unwrap();
+    let imported = import_mesh_bytes(&stl_bytes, "stl").unwrap();
+    let imported_f = extract_features(&imported);
+    assert!(
+        imported_f.cylinders.is_empty(),
+        "STL rim chamfer phantom cyl: {:?}",
+        imported_f.cylinders
+    );
+    assert_eq!(
+        imported_f.planes.len(),
+        10,
+        "STL rim chamfer expected 10 planes, got {:?}",
+        imported_f.planes
+    );
+}
+
+#[test]
+fn coarse_stl_cylinders_keep_their_full_ring() {
+    for segs in 8..=12 {
+        let cylinder = make_cylinder(1.0, 2.0, segs, 1);
+        let bytes = export_mesh_bytes_with_unit(&cylinder, "stl", Unit::Millimeter).unwrap();
+        let imported = import_mesh_bytes(&bytes, "stl").unwrap();
+        let f = extract_features(&imported);
+        assert_eq!(f.cylinders.len(), 1, "segs={segs}");
+        assert_eq!(f.cylinders[0].arc_deg, 360.0);
+        assert_eq!(f.planes.len(), 2);
+    }
 }

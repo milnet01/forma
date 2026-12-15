@@ -5,6 +5,7 @@ use crate::analytic::{AnalyticSurface, SurfaceRef, MIN_ANALYTIC_CURVED_SEGS};
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
 use smallvec::smallvec;
+use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
 /// Axis-aligned box centered at the origin with dimensions (sx, sy, sz).
@@ -108,6 +109,9 @@ pub fn make_cone(r_bot: f64, r_top: f64, height: f64, segs: usize, op_id: u32) -
         let fb = m.add_face(bot_rev, op_id, Some("bottom"));
         let sb = m.add_surface(AnalyticSurface::plane(Vec3::new(0.0, 0.0, -hz), -Vec3::Z));
         m.faces[fb].surface = Some(SurfaceRef::new(sb, true));
+        if m.faces.len() >= 64 {
+            m.add_certificates(true, true);
+        }
         return m;
     }
 
@@ -140,6 +144,9 @@ pub fn make_cone(r_bot: f64, r_top: f64, height: f64, segs: usize, op_id: u32) -
         let ft = m.add_face(top_f, op_id, Some("top"));
         let st = m.add_surface(AnalyticSurface::plane(Vec3::new(0.0, 0.0, hz), Vec3::Z));
         m.faces[ft].surface = Some(SurfaceRef::new(st, true));
+        if m.faces.len() >= 64 {
+            m.add_certificates(true, true);
+        }
         return m;
     }
 
@@ -194,6 +201,9 @@ pub fn make_cone(r_bot: f64, r_top: f64, height: f64, segs: usize, op_id: u32) -
     let ft = m.add_face(top_f, op_id, Some("top"));
     let st = m.add_surface(AnalyticSurface::plane(Vec3::new(0.0, 0.0, hz), Vec3::Z));
     m.faces[ft].surface = Some(SurfaceRef::new(st, true));
+    if m.faces.len() >= 64 {
+        m.add_certificates(true, true);
+    }
     m
 }
 
@@ -248,12 +258,131 @@ pub fn make_sphere(radius: f64, u_segs: usize, v_segs: usize, op_id: u32) -> Pol
             f.surface = Some(sr);
         }
     }
+    if m.faces.len() >= 64 {
+        m.add_certificates(true, true);
+    }
     m
 }
 
-/// Torus centered at origin lying in the XY plane.
+/// Maximum subdivision level of [`make_icosphere`]: 20 * 4^5 = 20,480 faces.
+pub const MAX_ICOSPHERE_SUBDIV: usize = 5;
+
+/// Number of triangles an icosphere at `subdiv` has: 20 * 4^subdiv.
+pub fn icosphere_face_count(subdiv: usize) -> usize {
+    20usize.saturating_mul(4usize.saturating_pow(subdiv.min(31) as u32))
+}
+
+/// Icosphere centered at the origin: the 12 vertices and 20 faces of an icosahedron, each triangle
+/// split into four per subdivision level with the new vertices pushed out to the radius.
+pub fn make_icosphere(radius: f64, subdiv: usize, op_id: u32) -> PolyMesh {
+    if !radius.is_finite() || radius <= 1e-9 {
+        return PolyMesh::new();
+    }
+    let subdiv = subdiv.min(MAX_ICOSPHERE_SUBDIV);
+    let t = (1.0 + 5.0_f64.sqrt()) * 0.5;
+    let mut verts = vec![
+        Vec3::new(-1.0, t, 0.0),
+        Vec3::new(1.0, t, 0.0),
+        Vec3::new(-1.0, -t, 0.0),
+        Vec3::new(1.0, -t, 0.0),
+        Vec3::new(0.0, -1.0, t),
+        Vec3::new(0.0, 1.0, t),
+        Vec3::new(0.0, -1.0, -t),
+        Vec3::new(0.0, 1.0, -t),
+        Vec3::new(t, 0.0, -1.0),
+        Vec3::new(t, 0.0, 1.0),
+        Vec3::new(-t, 0.0, -1.0),
+        Vec3::new(-t, 0.0, 1.0),
+    ];
+    for v in &mut verts {
+        *v = v.normalized() * radius;
+    }
+    let mut faces: Vec<[usize; 3]> = vec![
+        [0, 11, 5],
+        [0, 5, 1],
+        [0, 1, 7],
+        [0, 7, 10],
+        [0, 10, 11],
+        [1, 5, 9],
+        [5, 11, 4],
+        [11, 10, 2],
+        [10, 7, 6],
+        [7, 1, 8],
+        [3, 9, 4],
+        [3, 4, 2],
+        [3, 2, 6],
+        [3, 6, 8],
+        [3, 8, 9],
+        [4, 9, 5],
+        [2, 4, 11],
+        [6, 2, 10],
+        [8, 6, 7],
+        [9, 8, 1],
+    ];
+    for _ in 0..subdiv {
+        let mut mids: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+        let mut next = Vec::with_capacity(faces.len() * 4);
+        for tri in &faces {
+            let mut mid = [0usize; 3];
+            for k in 0..3 {
+                let a = tri[k];
+                let b = tri[(k + 1) % 3];
+                let key = if a < b { (a, b) } else { (b, a) };
+                mid[k] = *mids.entry(key).or_insert_with(|| {
+                    verts.push((verts[a] + verts[b]).normalized() * radius);
+                    verts.len() - 1
+                });
+            }
+            let [ab, bc, ca] = mid;
+            next.push([tri[0], ab, ca]);
+            next.push([tri[1], bc, ab]);
+            next.push([tri[2], ca, bc]);
+            next.push([ab, bc, ca]);
+        }
+        faces = next;
+    }
+    let mut m = PolyMesh::new();
+    for &v in &verts {
+        m.add_vert(v);
+    }
+    for tri in &faces {
+        m.add_face(
+            smallvec![tri[0], tri[1], tri[2]],
+            op_id,
+            Some("surface"),
+        );
+    }
+    m.ensure_outward_winding();
+    if subdiv >= 2 {
+        let sid = m.add_surface(AnalyticSurface::sphere(Vec3::ZERO, radius));
+        let sr = SurfaceRef::new(sid, true);
+        for f in &mut m.faces {
+            f.surface = Some(sr);
+        }
+    }
+    if m.faces.len() >= 64 {
+        m.add_certificates(true, true);
+    }
+    m
+}
+
+/// A solid ring needs a positive inner radius. With equal radii the tube
+/// pinches on the axis, and with a larger minor radius it intersects itself.
+pub fn validate_torus_radii(major: f64, minor: f64) -> Result<(), String> {
+    if !major.is_finite() || !minor.is_finite() || major <= 1e-9 || minor <= 1e-9 {
+        return Err(format!("torus requires positive major and minor radii (R={major}, r={minor})"));
+    }
+    if minor >= major {
+        return Err(format!(
+            "torus minor radius (r={minor}) must be less than the major radius (R={major})"
+        ));
+    }
+    Ok(())
+}
+
+/// Torus centered at the origin in the XY plane. Invalid radii yield an empty mesh.
 pub fn make_torus(major_r: f64, minor_r: f64, major_segs: usize, minor_segs: usize, op_id: u32) -> PolyMesh {
-    if !major_r.is_finite() || !minor_r.is_finite() || major_r <= 1e-9 || minor_r <= 1e-9 {
+    if validate_torus_radii(major_r, minor_r).is_err() {
         return PolyMesh::new();
     }
     let major_segs = major_segs.clamp(3, 96);
@@ -291,12 +420,61 @@ pub fn make_torus(major_r: f64, minor_r: f64, major_segs: usize, minor_segs: usi
             f.surface = Some(sr);
         }
     }
+    if m.faces.len() >= 64 {
+        m.add_certificates(major_r > minor_r + 1e-9, true);
+    }
     m
 }
 
-/// Revolve a 2D (radius, z) profile around the Z axis to form a watertight solid of revolution.
-/// If the first or last point has radius > 0, it is automatically closed to the Z axis at that Z.
+/// Detect an open outline that could be a ring cross-section (#535). Use the
+/// same validated, deduplicated points as the mesh builder, before adding poles.
+fn revolve_fill_warning(pts: &[(f64, f64)]) -> Option<String> {
+    let (&(r0, z0), middle) = pts.split_first()?;
+    let (&(r1, z1), middle) = middle.split_last()?;
+    if middle.is_empty() || r0 <= 1e-7 || r1 <= 1e-7 || z0 == z1 {
+        return None;
+    }
+
+    // The ends must span the full height (a cup only fills its floor). Within
+    // that span a straight closing edge cuts or touches the profile if its
+    // intermediate vertices change sides or land on the edge. Check just this
+    // new edge in linear time, using local differences for translated profiles.
+    let mut side = None;
+    for &(r, z) in middle {
+        let t = (z - z0) / (z1 - z0);
+        if r <= 1e-7 || !(0.0..=1.0).contains(&t) {
+            return None;
+        }
+        let dr = r - r0;
+        let closing_dr = (r1 - r0) * t;
+        let delta = dr - closing_dr;
+        if delta.abs() <= 1e-12 * dr.abs().max(closing_dr.abs()) {
+            return None;
+        }
+        let positive = delta > 0.0;
+        if side.is_some_and(|prev| prev != positive) {
+            return None;
+        }
+        side = Some(positive);
+    }
+    Some(format!(
+        "The open revolve profile never reaches r=0, so both ends were joined to the axis. \
+         For a hollow ring, end the profile on its first point ({r0}, {z0})."
+    ))
+}
+
+/// Revolve a (radius, z) profile around Z. Open profiles close to the axis.
+/// Repeat the first point to revolve a closed loop with a hollow centre.
 pub fn make_revolve(profile: &[(f64, f64)], segs: usize, op_id: u32) -> Result<PolyMesh, String> {
+    make_revolve_with_warning(profile, segs, op_id).map(|(mesh, _)| mesh)
+}
+
+/// Like [`make_revolve`], with guidance when an open outline fills the centre.
+pub fn make_revolve_with_warning(
+    profile: &[(f64, f64)],
+    segs: usize,
+    op_id: u32,
+) -> Result<(PolyMesh, Option<String>), String> {
     if profile.len() < 2 {
         return Err("revolve profile requires at least 2 (r, z) points".into());
     }
@@ -325,6 +503,7 @@ pub fn make_revolve(profile: &[(f64, f64)], segs: usize, op_id: u32) -> Result<P
     }
     let last = *pts.last().expect("revolve profile has at least 2 points");
     let closed_loop = (pts[0].0 - last.0).hypot(pts[0].1 - last.1) < 1e-7;
+    let warning = if closed_loop { None } else { revolve_fill_warning(&pts) };
     if closed_loop {
         pts.pop();
     } else {
@@ -427,7 +606,7 @@ pub fn make_revolve(profile: &[(f64, f64)], segs: usize, op_id: u32) -> Result<P
             }
         }
     }
-    Ok(m)
+    Ok((m, warning))
 }
 
 /// Sweep a circular tube along a 3D polyline using twist-free parallel transport frames and miter
@@ -752,9 +931,7 @@ pub fn make_pipe(r_out: f64, r_in: f64, height: f64, segs: usize, op_id: u32) ->
     Ok(m)
 }
 
-/// Resample a closed 2D CCW polygon uniformly by perimeter arc-length to `n` vertices,
-/// phase-aligned so vertex 0 sits closest to angle 0 (+X from centroid) to prevent loft twist.
-fn resample_closed_2d(pts_raw: &[(f64, f64)], n: usize) -> Result<Vec<(f64, f64)>, String> {
+fn normalize_ccw_2d(pts_raw: &[(f64, f64)]) -> Result<Vec<(f64, f64)>, String> {
     if pts_raw.len() < 3 {
         return Err("loft profile requires at least 3 2D points".into());
     }
@@ -778,17 +955,67 @@ fn resample_closed_2d(pts_raw: &[(f64, f64)], n: usize) -> Result<Vec<(f64, f64)
     } else {
         pts_raw.to_vec()
     };
-    let mut cum = Vec::with_capacity(m + 1);
     let mut total = 0.0f64;
-    cum.push(total);
     for i in 0..m {
         let a = pts[i];
         let b = pts[(i + 1) % m];
         total += (b.0 - a.0).hypot(b.1 - a.1);
-        cum.push(total);
     }
     if total < 1e-9 {
         return Err("loft profile has zero perimeter".into());
+    }
+    Ok(pts)
+}
+
+/// Resample a closed 2D CCW polygon to `n` vertices. When `pts_raw.len() <= n`, preserves every
+/// original corner vertex exactly by subdividing edges proportionally to length; otherwise
+/// resamples uniformly by perimeter arc-length.
+fn resample_closed_2d(pts_raw: &[(f64, f64)], n: usize) -> Result<Vec<(f64, f64)>, String> {
+    let pts = normalize_ccw_2d(pts_raw)?;
+    let m = pts.len();
+    if m == n {
+        return Ok(pts);
+    }
+    let seg_lens: Vec<f64> = (0..m)
+        .map(|i| {
+            let a = pts[i];
+            let b = pts[(i + 1) % m];
+            (b.0 - a.0).hypot(b.1 - a.1)
+        })
+        .collect();
+    if m < n {
+        let mut counts = vec![1usize; m];
+        for _ in m..n {
+            let mut best_i = 0usize;
+            let mut best_step = -1.0f64;
+            for i in 0..m {
+                let step = seg_lens[i] / (counts[i] as f64);
+                if step > best_step {
+                    best_step = step;
+                    best_i = i;
+                }
+            }
+            counts[best_i] += 1;
+        }
+        let mut sampled = Vec::with_capacity(n);
+        for i in 0..m {
+            let a = pts[i];
+            let b = pts[(i + 1) % m];
+            let c = counts[i];
+            for k in 0..c {
+                let t = (k as f64) / (c as f64);
+                sampled.push((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t));
+            }
+        }
+        return Ok(sampled);
+    }
+    let total: f64 = seg_lens.iter().sum();
+    let mut cum = Vec::with_capacity(m + 1);
+    let mut acc = 0.0f64;
+    cum.push(acc);
+    for &len in &seg_lens {
+        acc += len;
+        cum.push(acc);
     }
     let mut sampled = Vec::with_capacity(n);
     let mut seg = 0usize;
@@ -875,7 +1102,6 @@ pub fn make_loft_ext(
             return Err("loft section z elevation must be finite".into());
         }
     }
-    let segs = segs.clamp(8, 128);
     let mut ordered = sections.to_vec();
     ordered.sort_by(|a, b| a.0.total_cmp(&b.0));
     if let Some(pair) = ordered.windows(2).find(|pair| pair[0].0 == pair[1].0) {
@@ -885,9 +1111,29 @@ pub fn make_loft_ext(
         ));
     }
 
+    let k0 = ordered[0].1.len();
+    let all_same_k = k0 >= 3 && ordered.iter().all(|(_, p)| p.len() == k0);
+    if segs == 0 && !all_same_k {
+        return Err(
+            "loft exact=true requires all cross-section profiles to have the same vertex count"
+                .into(),
+        );
+    }
+    // Equal-size rings already have a one-to-one correspondence. Resampling
+    // them rounds off corners and introduces slivers for subsequent bevels.
+    let segs = if all_same_k {
+        k0
+    } else {
+        segs.clamp(8, 128)
+    };
+
     let mut rings_2d: Vec<(f64, Vec<(f64, f64)>)> = Vec::with_capacity(ordered.len());
     for (z, prof) in &ordered {
-        let mut resampled = resample_closed_2d(prof, segs)?;
+        let mut resampled = if all_same_k {
+            normalize_ccw_2d(prof)?
+        } else {
+            resample_closed_2d(prof, segs)?
+        };
         if align {
             if let Some((_, prev)) = rings_2d.last() {
                 align_ring_to_prev(prev, &mut resampled);
@@ -1397,7 +1643,13 @@ pub fn make_text_3d(text: &str, height: f64, depth: f64, op_id: u32) -> Result<P
     if !unsupported.is_empty() {
         let list: Vec<String> = unsupported
             .iter()
-            .map(|c| if c.is_control() { format!("'{}'", c.escape_default()) } else { format!("'{c}'") })
+            .map(|c| {
+                if c.is_control() {
+                    format!("'{}'", c.escape_default())
+                } else {
+                    format!("'{c}'")
+                }
+            })
             .collect();
         return Err(format!(
             "text3d: unsupported character(s) {} (the built-in font has A-Z, 0-9, space and - . _ : only)",

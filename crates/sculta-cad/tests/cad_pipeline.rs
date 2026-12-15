@@ -326,6 +326,98 @@ fn cli_binary_fit_and_hardware_json_succeed() {
 }
 
 #[test]
+fn step_import_reports_skipped_faces_and_open_solids() {
+    let mut scene = Scene::new();
+    eval_script(
+        &mut scene,
+        Dialect::Pipe,
+        "units(\"mm\")\nb = box(20, 30, 40)",
+    )
+    .expect("eval script");
+    let good = String::from_utf8(scene.export_scene_bytes("step").expect("export STEP")).unwrap();
+
+    let clean = import_step_bytes(good.as_bytes()).expect("import STEP");
+    assert!(clean.is_watertight(), "{:?}", clean.defect_summary());
+    assert!(clean.skipped_faces.is_empty() && clean.open_parts.is_empty());
+
+    // Swap one PLANE for a surface kind the importer cannot tessellate.
+    let at = good.find("=PLANE(").expect("PLANE entity");
+    let end = at + good[at..].find(';').expect("statement end");
+    let bad = format!(
+        "{}=SURFACE_OF_LINEAR_EXTRUSION('',#999998,#999999){}",
+        &good[..at],
+        &good[end..]
+    );
+    let lossy = import_step_bytes(bad.as_bytes()).expect("import STEP");
+    assert!(!lossy.is_watertight());
+    assert_eq!(
+        lossy.skipped_faces,
+        BTreeMap::from([("SURFACE_OF_LINEAR_EXTRUSION".to_string(), 1)])
+    );
+    assert_eq!(lossy.open_parts, lossy.scene.part_names());
+    let note = lossy.defect_summary().expect("defect summary");
+    assert!(note.contains("SURFACE_OF_LINEAR_EXTRUSION=1"), "{note}");
+
+    // A second solid with a missing shell must not silently disappear from an assembly.
+    let missing = good.replace(
+        "ENDSEC;\nEND-ISO-10303-21;",
+        "#999997=MANIFOLD_SOLID_BREP('lost',#999998);\nENDSEC;\nEND-ISO-10303-21;",
+    );
+    let partial = import_step_bytes(missing.as_bytes()).unwrap();
+    assert_eq!(partial.open_parts, ["lost"]);
+    assert!(!partial.is_watertight());
+
+    // MCP reports the same defects.
+    let req = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": "cad_import_step", "arguments": { "input": bad } } });
+    let resp = mcp::handle_request(&req).expect("cad_import_step response");
+    let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+    let body: serde_json::Value = serde_json::from_str(text).expect("JSON result");
+    assert_eq!(body["watertight"], json!(false), "{text}");
+    assert_eq!(body["skipped_faces"]["SURFACE_OF_LINEAR_EXTRUSION"], 1);
+    assert_eq!(body["open_parts"].as_array().map(Vec::len), Some(1));
+
+    // CLI: strict by default (exit 3, nothing written); --no-strict warns and exports.
+    let base = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("cad_step_skipped_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    std::fs::write(base.join("good.step"), &good).unwrap();
+    std::fs::write(base.join("bad.step"), &bad).unwrap();
+    let run = |step: &str, out: &str, extra: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_sculta-cad"))
+            .arg("import-step")
+            .arg(base.join(step))
+            .arg("--out")
+            .arg(base.join(out))
+            .arg("--json")
+            .args(extra)
+            .output()
+            .expect("run sculta-cad import-step")
+    };
+
+    let ok = run("good.step", "good.glb", &[]);
+    assert_eq!(ok.status.code(), Some(0));
+    assert!(base.join("good.glb").is_file());
+
+    let strict = run("bad.step", "strict.glb", &[]);
+    assert_eq!(strict.status.code(), Some(3));
+    assert!(!base.join("strict.glb").exists());
+    let stderr = String::from_utf8_lossy(&strict.stderr);
+    assert!(stderr.contains("SURFACE_OF_LINEAR_EXTRUSION=1"), "{stderr}");
+    let payload: serde_json::Value = serde_json::from_slice(&strict.stdout).expect("valid JSON");
+    assert_eq!(payload["watertight"], json!(false));
+    assert_eq!(payload["skipped_faces"]["SURFACE_OF_LINEAR_EXTRUSION"], 1);
+    assert!(payload["exported"].is_null());
+
+    let loose = run("bad.step", "loose.glb", &["--no-strict"]);
+    assert_eq!(loose.status.code(), Some(0));
+    assert!(base.join("loose.glb").is_file());
+    assert!(String::from_utf8_lossy(&loose.stderr).contains("warning: incomplete STEP import"));
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
 fn mcp_root_limits_reads_writes_and_load() {
     use std::path::PathBuf;
     let base = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
@@ -442,4 +534,40 @@ fn mcp_root_limits_reads_writes_and_load() {
         .unwrap();
     assert_eq!(typo.status.code(), Some(2));
     let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn curved_step_roundtrips_preserve_topology_and_volume() {
+    for shape in [
+        "torus(10, 3)",
+        "torus(18, 5) | rot(11, 31, 21) | move(4, -1, 20)",
+        "sphere(15) | cut(cyl(5, 40))",
+        // The sphere center lies outside this bore. A short arc can
+        // give a closed mesh with less than a fifth of the right volume.
+        "sphere(15) | cut(cyl(5, 40), at=(7, 0, 0))",
+        "box(30, 20, 8) | cut(cyl(4, 20)) | rot(15, 25, 0)",
+        "cone(6, 3, 10) | rot(15, 25, 0)",
+        "cone(6, 0, 10) | rot(15, 25, 0)",
+        "pipe(6, 4, 10) | rot(15, 25, 0)",
+    ] {
+        let mut src = Scene::new();
+        src.strict_manifold = true;
+        let script = format!("units(\"mm\")\np = {shape}");
+        eval_script(&mut src, Dialect::Pipe, &script).unwrap();
+        let before = src.get_invariants("p").unwrap();
+        let step = src.export_scene_bytes("step").unwrap();
+        let imported = import_step_bytes(&step).unwrap();
+        assert!(
+            imported.is_watertight(),
+            "{shape}: {:?}",
+            imported.defect_summary()
+        );
+        let after = imported.scene.get_invariants("p").unwrap();
+        assert_eq!(after.components, before.components, "{shape}");
+        assert_eq!(after.genus, before.genus, "{shape}");
+        let mesh = imported.scene.get_part("p").unwrap();
+        assert!(!sculta_core::boolean::has_self_intersections(mesh), "{shape}");
+        let drift = (after.volume / before.volume - 1.0).abs();
+        assert!(drift < 0.02, "{shape}: volume drift {drift}");
+    }
 }

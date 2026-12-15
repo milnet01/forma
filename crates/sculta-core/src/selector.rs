@@ -42,7 +42,11 @@ pub enum EdgeSelector {
     TopRim,
     BottomRim,
     OuterRim,
-    Sharp { min_deg: f64 },
+    Sharp {
+        min_deg: f64,
+    },
+    /// Edges along the intersection seam introduced by the most recent modeling/boolean operation.
+    Seam,
     Boundary,
     OnFaces(FaceSelector),
     Between(FaceSelector, FaceSelector),
@@ -73,17 +77,35 @@ impl FaceSelector {
                 if let Some(t) = s.strip_prefix("tag:") {
                     Ok(Self::Tag(t.to_string()))
                 } else if let Some(rest) = s.strip_prefix("z>") {
-                    rest.trim().parse::<f64>().map(|val| Self::CoordGt { axis: 'z', val }).map_err(|e| e.to_string())
+                    rest.trim()
+                        .parse::<f64>()
+                        .map(|val| Self::CoordGt { axis: 'z', val })
+                        .map_err(|e| e.to_string())
                 } else if let Some(rest) = s.strip_prefix("z<") {
-                    rest.trim().parse::<f64>().map(|val| Self::CoordLt { axis: 'z', val }).map_err(|e| e.to_string())
+                    rest.trim()
+                        .parse::<f64>()
+                        .map(|val| Self::CoordLt { axis: 'z', val })
+                        .map_err(|e| e.to_string())
                 } else if let Some(rest) = s.strip_prefix("x>") {
-                    rest.trim().parse::<f64>().map(|val| Self::CoordGt { axis: 'x', val }).map_err(|e| e.to_string())
+                    rest.trim()
+                        .parse::<f64>()
+                        .map(|val| Self::CoordGt { axis: 'x', val })
+                        .map_err(|e| e.to_string())
                 } else if let Some(rest) = s.strip_prefix("x<") {
-                    rest.trim().parse::<f64>().map(|val| Self::CoordLt { axis: 'x', val }).map_err(|e| e.to_string())
+                    rest.trim()
+                        .parse::<f64>()
+                        .map(|val| Self::CoordLt { axis: 'x', val })
+                        .map_err(|e| e.to_string())
                 } else if let Some(rest) = s.strip_prefix("y>") {
-                    rest.trim().parse::<f64>().map(|val| Self::CoordGt { axis: 'y', val }).map_err(|e| e.to_string())
+                    rest.trim()
+                        .parse::<f64>()
+                        .map(|val| Self::CoordGt { axis: 'y', val })
+                        .map_err(|e| e.to_string())
                 } else if let Some(rest) = s.strip_prefix("y<") {
-                    rest.trim().parse::<f64>().map(|val| Self::CoordLt { axis: 'y', val }).map_err(|e| e.to_string())
+                    rest.trim()
+                        .parse::<f64>()
+                        .map(|val| Self::CoordLt { axis: 'y', val })
+                        .map_err(|e| e.to_string())
                 } else {
                     // Fallback: treat bare identifier as a semantic tag
                     Ok(Self::Tag(s.to_string()))
@@ -139,8 +161,12 @@ impl FaceSelector {
                     _ => c.z < *val,
                 }
             }
-            Self::And(a, b) => a.matches(mesh, fi, bmin, bmax, eps) && b.matches(mesh, fi, bmin, bmax, eps),
-            Self::Or(a, b) => a.matches(mesh, fi, bmin, bmax, eps) || b.matches(mesh, fi, bmin, bmax, eps),
+            Self::And(a, b) => {
+                a.matches(mesh, fi, bmin, bmax, eps) && b.matches(mesh, fi, bmin, bmax, eps)
+            }
+            Self::Or(a, b) => {
+                a.matches(mesh, fi, bmin, bmax, eps) || b.matches(mesh, fi, bmin, bmax, eps)
+            }
             Self::Not(a) => !a.matches(mesh, fi, bmin, bmax, eps),
         }
     }
@@ -157,14 +183,46 @@ impl EdgeSelector {
             "bottom_rim" | "bottom" | "bot_rim" => Ok(Self::BottomRim),
             "outer_rim" | "rim" | "rims" | "top_and_bottom" => Ok(Self::OuterRim),
             "sharp" => Ok(Self::Sharp { min_deg: 35.0 }),
+            "seam" | "cut_rim" | "boolean_seam" | "last_op" => Ok(Self::Seam),
             "boundary" => Ok(Self::Boundary),
             _ => {
                 if let Some(rest) = s.strip_prefix("sharp:") {
-                    rest.parse::<f64>().map(|min_deg| Self::Sharp { min_deg }).map_err(|e| e.to_string())
+                    rest.parse::<f64>()
+                        .map(|min_deg| Self::Sharp { min_deg })
+                        .map_err(|e| e.to_string())
                 } else if let Some(rest) = s.strip_prefix("dihedral>") {
-                    rest.parse::<f64>().map(|min_deg| Self::Sharp { min_deg }).map_err(|e| e.to_string())
+                    rest.parse::<f64>()
+                        .map(|min_deg| Self::Sharp { min_deg })
+                        .map_err(|e| e.to_string())
+                } else if let Some(rest) = s.strip_prefix("between:") {
+                    let (a_str, b_str) = rest.split_once(',').ok_or_else(|| {
+                        format!(
+                            "between selector requires two face selectors 'between:a,b', got '{s}'"
+                        )
+                    })?;
+                    Ok(Self::Between(
+                        FaceSelector::parse_simple(a_str)?,
+                        FaceSelector::parse_simple(b_str)?,
+                    ))
+                } else if let Some(inner) =
+                    s.strip_prefix("between(").and_then(|r| r.strip_suffix(')'))
+                {
+                    let (a_str, b_str) = inner
+                        .split_once(',')
+                        .ok_or_else(|| format!("between selector requires two face selectors 'between(a,b)', got '{s}'"))?;
+                    Ok(Self::Between(
+                        FaceSelector::parse_simple(a_str)?,
+                        FaceSelector::parse_simple(b_str)?,
+                    ))
+                } else if let Some(rest) = s.strip_prefix("on:") {
+                    Ok(Self::OnFaces(FaceSelector::parse_simple(rest)?))
+                } else if let Some(inner) = s.strip_prefix("on(").and_then(|r| r.strip_suffix(')'))
+                {
+                    Ok(Self::OnFaces(FaceSelector::parse_simple(inner)?))
                 } else {
-                    Err(format!("unknown edge selector '{s}' (valid: all, vertical, horizontal, top_rim, bottom_rim, outer_rim, sharp, sharp:<deg>, boundary)"))
+                    Err(format!(
+                        "unknown edge selector '{s}' (valid: all, vertical, horizontal, top_rim, bottom_rim, outer_rim, sharp, sharp:<deg>, seam, between:<a>,<b>, on:<face>, boundary)"
+                    ))
                 }
             }
         }
@@ -174,13 +232,24 @@ impl EdgeSelector {
         let adj = mesh.build_adjacency();
         let bb = mesh.aabb();
         let eps = 1e-3;
+        let seam_op = if mesh.faces.len() >= 2 {
+            let mut min_op = u32::MAX;
+            let mut max_op = 0u32;
+            for f in &mesh.faces {
+                min_op = min_op.min(f.op_id);
+                max_op = max_op.max(f.op_id);
+            }
+            (min_op < max_op).then_some(max_op)
+        } else {
+            None
+        };
         let mut out: Vec<(usize, usize)> = adj
             .edge_faces
             .keys()
             .copied()
             .filter(|&(u, v)| {
                 let faces = &adj.edge_faces[&(u, v)];
-                self.matches(mesh, u, v, faces, bb.min, bb.max, eps)
+                self.matches(mesh, u, v, faces, bb.min, bb.max, eps, seam_op)
             })
             .collect();
         out.sort_unstable();
@@ -189,7 +258,7 @@ impl EdgeSelector {
 
     #[expect(
         clippy::too_many_arguments,
-        reason = "internal edge-selector predicate receiving precomputed mesh bounds"
+        reason = "internal edge-selector predicate receiving precomputed mesh bounds and latest op id"
     )]
     fn matches(
         &self,
@@ -200,6 +269,7 @@ impl EdgeSelector {
         bmin: Vec3,
         bmax: Vec3,
         eps: f64,
+        seam_op: Option<u32>,
     ) -> bool {
         let pu = mesh.verts[u];
         let pv = mesh.verts[v];
@@ -245,23 +315,48 @@ impl EdgeSelector {
                     false
                 }
             }
+            Self::Seam => {
+                if faces.len() == 2 {
+                    let Some(mop) = seam_op else {
+                        return false;
+                    };
+                    let f0_is_new = mesh.faces[faces[0]].op_id == mop;
+                    let f1_is_new = mesh.faces[faces[1]].op_id == mop;
+                    f0_is_new != f1_is_new
+                        && mesh.dihedral_angle(faces[0], faces[1]).to_degrees() >= 2.0
+                } else {
+                    false
+                }
+            }
             Self::Boundary => faces.len() == 1,
             Self::OnFaces(fs) => {
-                faces.iter().any(|&fi| fs.matches(mesh, fi, bmin, bmax, 1e-4))
+                faces
+                    .iter()
+                    .any(|&fi| fs.matches(mesh, fi, bmin, bmax, 1e-4))
+                    && (faces.len() != 2
+                        || mesh.dihedral_angle(faces[0], faces[1]).to_degrees() >= 2.0)
             }
             Self::Between(a, b) => {
-                faces.iter().any(|&fi| a.matches(mesh, fi, bmin, bmax, 1e-4))
-                    && faces.iter().any(|&fi| b.matches(mesh, fi, bmin, bmax, 1e-4))
+                if faces.len() == 2 {
+                    let (f0, f1) = (faces[0], faces[1]);
+                    let paired = (a.matches(mesh, f0, bmin, bmax, 1e-4)
+                        && b.matches(mesh, f1, bmin, bmax, 1e-4))
+                        || (a.matches(mesh, f1, bmin, bmax, 1e-4)
+                            && b.matches(mesh, f0, bmin, bmax, 1e-4));
+                    paired && mesh.dihedral_angle(f0, f1).to_degrees() >= 2.0
+                } else {
+                    false
+                }
             }
             Self::And(a, b) => {
-                a.matches(mesh, u, v, faces, bmin, bmax, eps)
-                    && b.matches(mesh, u, v, faces, bmin, bmax, eps)
+                a.matches(mesh, u, v, faces, bmin, bmax, eps, seam_op)
+                    && b.matches(mesh, u, v, faces, bmin, bmax, eps, seam_op)
             }
             Self::Or(a, b) => {
-                a.matches(mesh, u, v, faces, bmin, bmax, eps)
-                    || b.matches(mesh, u, v, faces, bmin, bmax, eps)
+                a.matches(mesh, u, v, faces, bmin, bmax, eps, seam_op)
+                    || b.matches(mesh, u, v, faces, bmin, bmax, eps, seam_op)
             }
-            Self::Not(a) => !a.matches(mesh, u, v, faces, bmin, bmax, eps),
+            Self::Not(a) => !a.matches(mesh, u, v, faces, bmin, bmax, eps, seam_op),
         }
     }
 }

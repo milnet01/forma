@@ -160,6 +160,94 @@ fn layer_a_lint_detects_all_failure_modes() {
 }
 
 #[test]
+fn explicit_placements_only_excuse_the_requested_copies() {
+    let pair = "box(1,1,1, at=[(0,0,0),(3,0,0)])";
+    let floating = |src: &str| {
+        eval_clean_scene(src)
+            .lint(LintOptions::default())
+            .findings
+            .iter()
+            .any(|f| f.code == "FLOATING_SHELL")
+    };
+    assert!(!floating("units(\"mm\")\np = cyl(0.3,0.32, at=[[0,0,0],[3,0,0],[6,0,0]])"));
+    assert!(!floating(&format!("p = {pair} | move(0,1,0)")));
+    assert!(!floating(&format!("_p = {pair}\ninst(_p, at=(0,0,0))")));
+    assert!(floating("p = cyl(0.3,0.32) | add(cyl(0.3,0.32, at=(3,0,0)))"));
+    assert!(floating(&format!("p = {pair} | add({pair} | move(0,4,0))")));
+
+    let thin = eval_clean_scene("p = box(10,10,0.02, at=[(0,0,0),(12,0,0)])");
+    let report = thin.lint(LintOptions::default());
+    assert!(report.findings.iter().any(|f| f.code == "THIN_WALL"));
+    assert!(!report.findings.iter().any(|f| f.code == "FLOATING_SHELL"));
+}
+
+#[test]
+fn non_union_patterns_only_excuse_the_requested_copies() {
+    for code in [
+        "drawers = box(1,1,1) | array(6,(2,0,0),union=false)",
+        "p = box(1,1,1) | radial(6,r=4,union=false)",
+        "p = box(1,1,1) | pattern_linear(3,(2,0,0),union=false) | array(2,(0,2,0),union=false)",
+        "p = box(1,1,1,at=[(0,0,0),(0,0,2)]) | pattern_radial(4,r=3,union=false)",
+    ] {
+        let report = eval_clean_scene(code).lint(LintOptions::default());
+        assert!(report.clean, "{code}: {:?}", report.findings);
+    }
+
+    // A stray body in the source or added afterwards must still be reported.
+    for code in [
+        "p = box(1,1,1) | add(box(1,1,1,at=(0,0,3))) | array(2,(2,0,0),union=false)",
+        "p = box(1,1,1) | radial(4,r=3,union=false) | add(box(1,1,1))",
+        "p = box(1,1,1) | array(2,(2,0,0),union=true)",
+    ] {
+        let report = eval_clean_scene(code).lint(LintOptions::default());
+        assert!(
+            report.findings.iter().any(|f| f.code == "FLOATING_SHELL"),
+            "{code}: {:?}",
+            report.findings
+        );
+    }
+
+    let thin = eval_clean_scene("p = box(10,10,0.02) | array(2,(12,0,0),union=false)");
+    let report = thin.lint(LintOptions::default());
+    assert!(report.findings.iter().any(|f| f.code == "THIN_WALL"));
+    assert!(!report.findings.iter().any(|f| f.code == "FLOATING_SHELL"));
+}
+
+#[test]
+fn sealed_cavities_are_not_floating_shells() {
+    // One body each, with one or two voids sealed inside it; the last is an instanced prototype.
+    for code in [
+        "carton = box(70, 40, 120) | cut(box(69, 39, 119))",
+        "block = box(4, 4, 4) | cut(sphere(1))",
+        "block = box(4, 4, 4) | cut(box(1, 1, 1, at=(-1, 0, 0))) | cut(box(1, 1, 1, at=(1, 0, 0)))",
+        "_hollow = box(4, 4, 4) | cut(box(2, 2, 2))\ninst(_hollow, at=[(0, 0, 0), (10, 0, 0)])",
+    ] {
+        let report = eval_clean_scene(code).lint(LintOptions::default());
+        let floating: Vec<_> = report.findings.iter().filter(|f| f.code == "FLOATING_SHELL").collect();
+        assert!(floating.is_empty(), "{code}: {floating:?}");
+    }
+
+    // A second lump of material is still a floating shell, and the void is not counted as one.
+    for code in [
+        "two = box(1, 1, 1) | add(box(1, 1, 1, at=(4, 0, 0)))",
+        "two = box(4, 4, 4) | cut(box(2, 2, 2)) | add(box(1, 1, 1, at=(6, 0, 0)))",
+    ] {
+        let report = eval_clean_scene(code).lint(LintOptions::default());
+        let floating: Vec<&str> = report
+            .findings
+            .iter()
+            .filter(|f| f.code == "FLOATING_SHELL")
+            .map(|f| f.message.as_str())
+            .collect();
+        assert_eq!(
+            floating,
+            ["2 disconnected shells in one part (overlap/union or split into named parts)"],
+            "{code}"
+        );
+    }
+}
+
+#[test]
 fn contacts_cover_transformed_instances_and_large_assemblies() {
     let mut code = String::from("body=box(3,3,3,at=(5,0,0))\n_pin=box(1,1,1)\ninst(_pin, at=(5,0,0), name=\"pin\")\n");
     for i in 0..64 {
@@ -178,11 +266,75 @@ fn contacts_cover_transformed_instances_and_large_assemblies() {
     let rep_y = disjoint_y.lint(LintOptions::default());
     assert!(rep_y.clean && rep_y.findings.is_empty(), "{:?}", rep_y.findings);
 
-    // Pathological overlapping cluster (>4096 overlapping AABB pairs) cleanly triggers CONTACT_CHECK_INCOMPLETE
-    let dense = eval_clean_scene("_p=box(1,1,1)\ninst(_p,at=[(0,0.01*i,0) for i in range(95)])");
-    let report = dense.lint(LintOptions::default());
-    assert!(!report.clean);
-    assert!(report.findings.iter().any(|f| f.code == "CONTACT_CHECK_INCOMPLETE"));
+    // 91 overlapping boxes give 4095 candidates. One isolated touching pair fits exactly.
+    let exact = eval_clean_scene(
+        "_p=box(1,1,1)\ninst(_p,at=[(0,0.01*i,0) for i in range(91)])\n\
+         a=box(1,1,1,at=(4,0,0))\nb=box(1,1,1,at=(5,0,0))",
+    );
+    let report = exact.lint(LintOptions::default());
+    assert_eq!(report.contacts.len(), 4096);
+    assert!(!report.findings.iter().any(|f| f.code == "CONTACT_CHECK_INCOMPLETE"));
+}
+
+#[test]
+fn contact_budget_counts_only_skipped_candidates() {
+    let warning = |scene: &Scene, report_disjoint| {
+        let report = scene.lint(LintOptions {
+            report_disjoint,
+            ..Default::default()
+        });
+        assert!(!report.clean);
+        assert_eq!(report.contacts.len(), 4096);
+        report
+            .findings
+            .into_iter()
+            .find(|f| f.code == "CONTACT_CHECK_INCOMPLETE")
+            .expect("expected a contact budget warning")
+            .message
+    };
+
+    // The 50 by 20 roof in #458. Every tile touches the slab, plus edge and corner neighbors.
+    let roof = eval_clean_scene(
+        "slab=box(50,20,1,z0=-1)\n_tile=box(1,1,1,z0=0)\n\
+         inst(_tile,at=[(i%50-24.5,floor(i/50)-9.5,0) for i in range(500)],name=\"a\")\n\
+         inst(_tile,at=[(i%50-24.5,floor(i/50)+0.5,0) for i in range(500)],name=\"b\")",
+    );
+    let msg = warning(&roof, false);
+    assert!(msg.contains("4096 of 4792 candidate pairs checked, 696 skipped"), "{msg}");
+
+    // Every probe hits. Count the first skipped pair plus 65,536 bounded probes.
+    let dense = eval_clean_scene("_p=box(1,1,1)\ninst(_p,at=[(0,0.001*i,0) for i in range(400)])");
+    let msg = warning(&dense, false);
+    assert!(msg.contains("4096 candidate pairs checked, at least 65537 skipped"), "{msg}");
+
+    // Rejected comparisons spend the counting budget, but are not skipped candidates.
+    // The first 92 boxes contribute 4,186 candidates. The last pair is beyond the probe limit.
+    let sparse = eval_clean_scene(
+        "_p=box(1,1,1)\ninst(_p,at=[(0,0.001*i,0) for i in range(92)],name=\"cluster\")\n\
+         inst(_p,at=[(5,3*i,0) for i in range(400)],name=\"row\")\n\
+         a=box(1,1,1,at=(9,0,0))\nb=box(1,1,1,at=(10,0,0))",
+    );
+    let msg = warning(&sparse, false);
+    assert!(msg.contains("4096 candidate pairs checked, at least 90 skipped"), "{msg}");
+
+    // All 400 * 399 / 2 pairs qualify with --report-disjoint, even for distant boxes.
+    let far = eval_clean_scene("_p=box(1,1,1)\ninst(_p,at=[(3*i,0,0) for i in range(400)])");
+    let msg = warning(&far, true);
+    assert!(msg.contains("4096 of 79800 candidate pairs checked, 75704 skipped"), "{msg}");
+}
+
+#[test]
+fn gear_bore_fits_a_default_shaft_turned_with_the_gear() {
+    // The docs promise: the 32-sided bore turns with the gear, so `cyl(bore, h)` fits it flush
+    // when it gets the same turn as the gear, and needs clearance otherwise.
+    let lint = |code: &str| eval_clean_scene(code).lint(LintOptions::default());
+    for shaft in ["cyl(5, 20) | rot(0, 0, 180 / 40)", "cyl(4.9, 20)"] {
+        let code = format!("units(\"mm\")\nwheel = gear(40, module=2, h=8, bore=5) | rot(0, 0, 180 / 40)\nshaft = {shaft}");
+        let report = lint(&code);
+        assert!(report.findings.is_empty(), "{code}\n{:?}", report.findings);
+    }
+    let unturned = lint("units(\"mm\")\nwheel = gear(40, module=2, h=8, bore=5) | rot(0, 0, 180 / 40)\nshaft = cyl(5, 20)");
+    assert!(unturned.findings.iter().any(|f| f.code == "PART_INTERSECTION"), "{:?}", unturned.findings);
 }
 
 #[test]
@@ -272,8 +424,11 @@ fn dag_provenance_profiles_and_text3d_zero_false_positives() {
         .iter()
         .any(|f| f.code == "PART_INTERSECTION"));
 
-    // Bare expression with existing parts does NOT mark existing part consumed
-    let s_bare = eval_clean_scene("a = box(2, 2, 2)\na | add(box(2, 2, 2, at=(0.5, 0, 0)))");
+    // Rejected bare expression and underscore local assignment do NOT mark existing part consumed
+    let mut s_bare = eval_clean_scene("a = box(2, 2, 2)");
+    assert!(eval_script(&mut s_bare, Dialect::Pipe, "a | add(box(2, 2, 2, at=(0.5, 0, 0)))").is_err());
+    assert!(!s_bare.is_consumed_operand("a"));
+    eval_script(&mut s_bare, Dialect::Pipe, "_tmp = a | add(box(2, 2, 2, at=(0.5, 0, 0)))").unwrap();
     assert!(!s_bare.is_consumed_operand("a"));
 
     // text3d multi-glyph solids must not false-positive FLOATING_SHELL
@@ -300,4 +455,30 @@ fn dag_provenance_profiles_and_text3d_zero_false_positives() {
          w = gear(36, module=m, h=8, bore=6, z0=0) | rot(0, 0, 180/36) | move(m*(12+36)/2, 0, 0)",
     );
     assert!(s_gears.lint(LintOptions::default()).clean);
+}
+
+#[test]
+fn lint_of_an_empty_scene_says_nothing_was_checked() {
+    // Scalars only, and a `_` helper only: neither leaves a part or instance to check.
+    for code in ["w = 5", "_h = box(1, 1, 1)"] {
+        let report = eval_clean_scene(code).lint(LintOptions::default());
+        assert!(!report.clean, "empty scene read as clean for '{code}'");
+        assert!(
+            report.findings.iter().any(|f| f.code == "EMPTY_SCENE" && f.part == "scene"),
+            "{code}: {:?}",
+            report.findings
+        );
+        let text = report.full_text();
+        assert!(!text.starts_with("OK"), "{code}: {text}");
+        assert!(text.contains("EMPTY_SCENE"), "{code}: {text}");
+        // `eval` already prints parts=0, so its auto-critique stays at 0 tokens.
+        assert!(report.critique_text().is_none(), "{code}: {:?}", report.critique_text());
+    }
+
+    // One part, or one instance and nothing else, is something to check.
+    for code in ["b = box(1, 1, 1)", "_p = box(1, 1, 1)\ninst(_p, at=(0, 0, 0))"] {
+        let report = eval_clean_scene(code).lint(LintOptions::default());
+        assert!(report.clean, "{code}: {:?}", report.findings);
+        assert_eq!(report.full_text(), "OK lint: 0 findings", "{code}");
+    }
 }

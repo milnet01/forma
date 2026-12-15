@@ -111,6 +111,23 @@ sculta render --out preview.png script.sculta               # 4-view studio PNG 
 sculta draw --out blueprint.svg script.sculta               # dimensioned vector engineering blueprint
 ```
 
+When a Boolean result depends on shifting the tool, strict evaluation rolls back
+with `SCULTA_BOOLEAN_APPROXIMATE`. The CLI defaults to strict mode, exits with
+code 3 and writes no output for that operation.
+
+Use `--no-strict` or a session with `strict: false` to inspect the result. The
+warning reports the largest measured movement of a tool vertex in model units.
+Output error can be larger. Check `boolean_approximate` in eval or lint JSON,
+or `asset.extras.boolean_approximate` in a GLB. The flag covers the entire
+scene, including exports of unaffected parts. To resume strict evaluation and
+export, undo the shifted operation, restore a clean checkpoint or reset the scene.
+
+HTTP binary responses and the JavaScript one-shot helpers `exportMesh`,
+`renderPng` and `drawSvg` reject known approximations even in permissive mode.
+Request HTTP `format=json` to read the warning. In JavaScript, review the
+observation from `session.eval(code, { strict: false })` before calling
+`session.exportBytes(...)` or `session.exportSceneBytes(...)`.
+
 ---
 
 ## npm Package (`sculta-3d`)
@@ -132,6 +149,28 @@ const obs = await evalPipe(`flange = box(4, 2, 0.4) | cut(cyl(0.5, 1))`, { stric
 const glb = await exportMesh(`flange = box(4, 2, 0.4) | cut(cyl(0.5, 1))`, "glb");
 const png = await renderPng(`flange = box(4, 2, 0.4) | cut(cyl(0.5, 1))`, 512);
 ```
+
+To place a preview over another image, use
+`session.exportViewPngBytes({ view: "top", transparent: true, labels: false })`.
+`transparent` writes an RGBA PNG. Setting `labels` to `false` centres the model
+and removes view names and quad dividers. Both options work independently
+on a single part or the full scene (`scene: true`).
+
+### Native Binaries (Linux, macOS, Windows)
+
+Starting with v0.4.7, the installers verify the archive’s SHA-256 checksum and install `sculta` and `sculta-mcp` without Rust or Node.
+
+```bash
+# Linux (x86_64/aarch64, static musl) and macOS (Apple Silicon/Intel) → ~/.local/bin
+curl -fsSL https://raw.githubusercontent.com/wrong-nebula/sculta/main/scripts/install.sh | sh
+```
+
+```powershell
+# Windows x64 → %LOCALAPPDATA%\sculta\bin
+irm https://raw.githubusercontent.com/wrong-nebula/sculta/main/scripts/install.ps1 | iex
+```
+
+Or download the archive yourself from [Releases](https://github.com/wrong-nebula/sculta/releases/latest): `sculta-linux-{x86_64,aarch64}-musl.tar.gz`, `sculta-macos-{aarch64,x86_64}.tar.gz`, `sculta-windows-x86_64.zip` (plus matching `sculta-server-*` archives).
 
 ---
 
@@ -175,7 +214,7 @@ const engine = await loadSculta(fetch("/sculta.wasm"));
 
 ### No-Network Sandboxes (ChatGPT VM & AWS Lambda Python)
 
-GitHub Releases include static `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` binaries (`sculta` CLI and `sculta-server`) plus a single-file offline kit (`sculta-sandbox-linux-x86_64.zip` containing `sculta`, [`sandbox/sculta.py`](sandbox/sculta.py), and `SKILL.md`). `sandbox/sculta.py` automatically copies the binary to `/tmp/sculta` with `chmod +x` when mounted on a `noexec` volume (such as `/mnt/data` in ChatGPT's VM):
+GitHub Releases include static `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` binaries (`sculta` CLI, `sculta-mcp`, and `sculta-server`) plus a single-file offline kit (`sculta-sandbox-linux-x86_64.zip` containing `sculta`, [`sandbox/sculta.py`](sandbox/sculta.py), and `SKILL.md`). `sandbox/sculta.py` automatically copies the binary to `/tmp/sculta` with `chmod +x` when mounted on a `noexec` volume (such as `/mnt/data` in ChatGPT's VM):
 
 ```python
 import sys, zipfile
@@ -280,9 +319,9 @@ Full logs and methodology: [`docs/EXTENDED_BENCHMARK_REPORT.md`](docs/EXTENDED_B
 
 ## Contributing & Roadmap
 
-Contributions are welcome! Start here:
+**Sculta accepts contributions through [GitHub Issues](https://github.com/wrong-nebula/sculta/issues) only.** We welcome bug reports, reproducible examples, feature requests, and design proposals. Pull requests are disabled. Maintainers implement changes.
 
-- **Contributor Guide:** [`CONTRIBUTING.md`](CONTRIBUTING.md) — build/test commands, crate layout, non-negotiable binary/token/manifold budgets, and design-review process.
+- **[Contributor guide](CONTRIBUTING.md)** — what to include in an issue, how to build and test Sculta, and the constraints that guide development.
 - **Public Roadmap:** [`ROADMAP.md`](ROADMAP.md) — what works today, planned core improvements, opt-in zero-bloat addons, and companion-app boundaries.
 - **Blueprints & RFCs:** [`contribute/`](contribute/README.md) — detailed specs for [`sculta-print`](contribute/sculta-print.md) (3D printing DFM & multi-color `.3mf`), [`sculta-ue`](contribute/sculta-ue.md) (UE5 / OpenUSD), [`craftsmanship`](contribute/craftsmanship.md), and [`retopo`](contribute/retopo.md).
 

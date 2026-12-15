@@ -572,15 +572,21 @@ fn validate_glb_bytes(bytes: &[u8]) -> Result<()> {
                 let pos_off = bv_off
                     .checked_add(acc_off)
                     .ok_or_else(|| PrintError::InvalidMesh("GLB POSITION offset overflow".into()))?;
-                let pos_stride = glb_opt_u64_usize(pos_bv, "byteStride", 12)?;
-                if pos_stride < 12 {
+                // KHR_mesh_quantization stores positions as 8- or 16-bit integers.
+                let pos_elem = match pos_acc.get("componentType").and_then(|v| v.as_u64()) {
+                    Some(5120 | 5121) => 3usize,
+                    Some(5122 | 5123) => 6usize,
+                    _ => 12usize,
+                };
+                let pos_stride = glb_opt_u64_usize(pos_bv, "byteStride", pos_elem as u64)?;
+                if pos_stride < pos_elem {
                     return Err(PrintError::InvalidMesh(
                         "GLB POSITION buffer slice out of bounds".into(),
                     ));
                 }
                 let pos_end = (pos_count - 1)
                     .checked_mul(pos_stride)
-                    .and_then(|v| v.checked_add(12))
+                    .and_then(|v| v.checked_add(pos_elem))
                     .and_then(|v| pos_off.checked_add(v))
                     .ok_or_else(|| {
                         PrintError::InvalidMesh("GLB POSITION buffer bounds overflow".into())
@@ -948,6 +954,62 @@ mod tests {
             load_mesh_bytes(&glb_cnt, "glb", "bad_cnt"),
             Err(PrintError::InvalidMesh(_))
         ));
+    }
+
+    #[test]
+    fn test_glb_prevalidator_accepts_quantized_positions() {
+        // A tetrahedron with UNSIGNED_SHORT positions, as gltfpack writes them.
+        let corners: [[u16; 3]; 4] = [[0, 0, 0], [1000, 0, 0], [0, 1000, 0], [0, 0, 1000]];
+        let indices: [u8; 12] = [0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3];
+        let json = |stride: &str, pos_len: usize| {
+            format!(
+                r#"{{
+                "asset":{{"version":"2.0"}},
+                "extensionsUsed":["KHR_mesh_quantization"],
+                "extensionsRequired":["KHR_mesh_quantization"],
+                "scene":0,
+                "scenes":[{{"nodes":[0]}}],
+                "nodes":[{{"mesh":0,"scale":[0.001,0.001,0.001]}}],
+                "meshes":[{{"primitives":[{{"attributes":{{"POSITION":1}},"indices":0}}]}}],
+                "accessors":[
+                    {{"bufferView":0,"componentType":5121,"count":12,"type":"SCALAR"}},
+                    {{"bufferView":1,"componentType":5123,"count":4,"type":"VEC3"}}
+                ],
+                "bufferViews":[
+                    {{"buffer":0,"byteOffset":0,"byteLength":12}},
+                    {{"buffer":0,"byteOffset":12,"byteLength":{pos_len}{stride}}}
+                ],
+                "buffers":[{{"byteLength":{}}}]
+            }}"#,
+                12 + pos_len
+            )
+        };
+
+        // A stride smaller than the six-byte element still fails the pre-check.
+        let invalid = build_glb(&json(r#","byteStride":4"#, 24), &[0; 36]);
+        assert!(matches!(
+            validate_glb_bytes(&invalid),
+            Err(PrintError::InvalidMesh(msg)) if msg.contains("POSITION buffer slice")
+        ));
+
+        // Each vertex is 6 bytes padded to a stride of 8, or tightly packed at the buffer's end.
+        for (stride, pad) in [(r#","byteStride":8"#, 2usize), ("", 0)] {
+            let mut bin = indices.to_vec();
+            for corner in corners {
+                for c in corner {
+                    bin.extend_from_slice(&c.to_le_bytes());
+                }
+                bin.resize(bin.len() + pad, 0);
+            }
+            let glb = build_glb(&json(stride, bin.len() - 12), &bin);
+            let loaded = load_mesh_bytes(&glb, "glb", "quantized").expect("quantized GLB loads");
+            let LoadedGeometry::Mesh(mesh) = loaded.geometry else {
+                panic!("expected a mesh");
+            };
+            let bb = mesh.aabb();
+            assert_eq!(mesh.verts.len(), 4);
+            assert!((bb.max.x - bb.min.x - 1.0).abs() < 1e-9, "{bb:?}");
+        }
     }
 
     #[test]

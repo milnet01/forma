@@ -65,6 +65,42 @@ pub struct StepDocumentSummary {
 pub struct StepImportedScene {
     pub summary: StepDocumentSummary,
     pub scene: Scene,
+    /// Faces of `MANIFOLD_SOLID_BREP` shells that produced no geometry, counted by surface kind
+    /// (e.g. `SURFACE_OF_LINEAR_EXTRUSION`). Non-empty means the import is incomplete.
+    pub skipped_faces: BTreeMap<String, usize>,
+    /// Names of `MANIFOLD_SOLID_BREP` parts with missing, empty or non-manifold geometry.
+    pub open_parts: Vec<String>,
+}
+
+impl StepImportedScene {
+    /// `true` when no face was skipped and every imported solid is a closed manifold.
+    pub fn is_watertight(&self) -> bool {
+        self.skipped_faces.is_empty() && self.open_parts.is_empty()
+    }
+
+    /// One-line description of skipped faces and open parts, `None` for a complete import.
+    pub fn defect_summary(&self) -> Option<String> {
+        let mut notes = Vec::new();
+        if !self.skipped_faces.is_empty() {
+            let kinds: Vec<String> = self
+                .skipped_faces
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect();
+            notes.push(format!(
+                "{} face(s) not tessellated ({})",
+                self.skipped_faces.values().sum::<usize>(),
+                kinds.join(", ")
+            ));
+        }
+        if !self.open_parts.is_empty() {
+            notes.push(format!(
+                "non-watertight part(s): {}",
+                self.open_parts.join(", ")
+            ));
+        }
+        (!notes.is_empty()).then(|| notes.join("; "))
+    }
 }
 
 type ParsedAdvancedFace = (Vec<(usize, bool)>, usize, bool);
@@ -99,8 +135,15 @@ pub fn import_step_bytes(bytes: &[u8]) -> Result<StepImportedScene> {
         .map_err(|e| CadError::StepParse(format!("STEP input is not valid UTF-8: {e}")))?;
     let doc = ParsedStep::parse(text)?;
     let summary = doc.summarize();
-    let scene = doc.build_scene()?;
-    Ok(StepImportedScene { summary, scene })
+    let mut skipped_faces = BTreeMap::new();
+    let mut open_parts = Vec::new();
+    let scene = doc.build_scene(&mut skipped_faces, &mut open_parts)?;
+    Ok(StepImportedScene {
+        summary,
+        scene,
+        skipped_faces,
+        open_parts,
+    })
 }
 
 struct ParsedStep {
@@ -319,7 +362,11 @@ impl ParsedStep {
         }
     }
 
-    fn build_scene(&self) -> Result<Scene> {
+    fn build_scene(
+        &self,
+        skipped_faces: &mut BTreeMap<String, usize>,
+        open_parts: &mut Vec<String>,
+    ) -> Result<Scene> {
         let item_colors = self.extract_item_colors();
         let mut scene = Scene::new();
         scene.strict_manifold = false;
@@ -340,13 +387,18 @@ impl ParsedStep {
                 name = format!("{name}_{msb_id}");
             }
             let Some(shell_id) = parts.get(1).and_then(|s| parse_ref(s)) else {
+                open_parts.push(name);
                 continue;
             };
-            let mesh = self.tessellate_solid(msb_id, shell_id, &item_colors)?;
-            if !mesh.faces.is_empty() {
-                scene.set_part(&name, mesh)?;
-                added += 1;
+            let mesh = self.tessellate_solid(msb_id, shell_id, &item_colors, skipped_faces)?;
+            if mesh.faces.is_empty() {
+                open_parts.push(name);
+                continue;
             }
+            if !scene.set_part(&name, mesh)?.is_valid_solid() {
+                open_parts.push(name);
+            }
+            added += 1;
         }
 
         if added == 0 {
@@ -376,6 +428,7 @@ impl ParsedStep {
         msb_id: usize,
         shell_id: usize,
         item_colors: &HashMap<usize, StepColor>,
+        skipped_faces: &mut BTreeMap<String, usize>,
     ) -> Result<PolyMesh> {
         let mut mesh = PolyMesh::new();
         let mut mat_cache: HashMap<String, u16> = HashMap::new();
@@ -412,8 +465,14 @@ impl ParsedStep {
         let face_ids = self.shell_faces(shell_id);
         for (fi_idx, &fid) in face_ids.iter().enumerate() {
             let Some((bounds, surf_id, same_sense)) = self.parse_advanced_face(fid) else {
+                let kind = self
+                    .entities
+                    .get(&fid)
+                    .map_or("Unknown", |e| e.kind.as_str());
+                *skipped_faces.entry(kind.to_string()).or_insert(0) += 1;
                 continue;
             };
+            let faces_before = mesh.faces.len();
             let mat_id = get_mat(&mut mesh, item_colors.get(&fid).or(solid_color));
             let op_id = (fi_idx as u32) + 1;
 
@@ -421,6 +480,12 @@ impl ParsedStep {
                 let s_id = mesh.add_surface(surf);
                 let sr = SurfaceRef::new(s_id, same_sense);
                 let loops = self.collect_face_loops(&bounds);
+                let band = |tag| StepBand {
+                    sr,
+                    mat_id,
+                    op_id,
+                    tag,
+                };
                 match surf {
                     AnalyticSurface::Plane { origin, normal, .. } => {
                         let eff_n = if same_sense { normal } else { -normal };
@@ -433,7 +498,12 @@ impl ParsedStep {
                         ..
                     } => {
                         tessellate_cylinder_face(
-                            &mut mesh, origin, axis, radius, same_sense, &loops, sr, mat_id, op_id,
+                            &mut mesh,
+                            origin,
+                            axis,
+                            radius,
+                            &loops,
+                            band("step_cyl"),
                         );
                     }
                     AnalyticSurface::Cone {
@@ -449,11 +519,8 @@ impl ParsedStep {
                             axis,
                             base_radius,
                             semi_angle,
-                            same_sense,
                             &loops,
-                            sr,
-                            mat_id,
-                            op_id,
+                            band("step_cone"),
                         );
                     }
                     AnalyticSurface::Sphere {
@@ -463,8 +530,13 @@ impl ParsedStep {
                         radius,
                     } => {
                         tessellate_sphere_face(
-                            &mut mesh, center, axis, ref_dir, radius, same_sense, &loops, sr,
-                            mat_id, op_id,
+                            &mut mesh,
+                            center,
+                            axis,
+                            ref_dir,
+                            radius,
+                            &loops,
+                            band("step_sphere"),
                         );
                     }
                     AnalyticSurface::Torus {
@@ -506,6 +578,11 @@ impl ParsedStep {
                     let idx = mesh.add_face(verts, op_id, Some("nurbs"));
                     mesh.faces[idx].mat_id = mat_id;
                 }
+            }
+            if mesh.faces.len() == faces_before {
+                *skipped_faces
+                    .entry(self.surface_kind_name(surf_id))
+                    .or_insert(0) += 1;
             }
         }
 
@@ -1122,32 +1199,210 @@ fn tessellate_planar_face(
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "analytic STEP face tessellator takes surface frame, bounds, and target mesh metadata"
-)]
+// Measure around the axis, keeping the original samples so adjacent faces
+// weld even when their local STEP frames and sampling densities differ.
+fn ordered_rim(points: &[Vec3], origin: Vec3, axis: Vec3) -> Option<Vec<(f64, Vec3)>> {
+    let u = axis
+        .cross(if axis.x.abs() < 0.9 { Vec3::X } else { Vec3::Y })
+        .normalized();
+    let v = axis.cross(u);
+    let mut rim: Vec<_> = points
+        .iter()
+        .map(|&p| {
+            let d = p - origin;
+            (d.dot(v).atan2(d.dot(u)), p)
+        })
+        .collect();
+    let start = rim
+        .iter()
+        .enumerate()
+        .min_by(|(_, a), (_, b)| a.0.total_cmp(&b.0))?
+        .0;
+    rim.rotate_left(start);
+    if rim.len() < 3 {
+        return None;
+    }
+    if rim[1].0 > rim.last()?.0 {
+        rim[1..].reverse();
+    }
+    // Only bridge trims that wind once around the axis. An interior
+    // cutout on a partial face is not a second rim.
+    for i in 0..rim.len() {
+        let next = if i + 1 == rim.len() {
+            rim[0].0 + std::f64::consts::TAU
+        } else {
+            rim[i + 1].0
+        };
+        if !(next > rim[i].0 && next - rim[i].0 < std::f64::consts::PI) {
+            return None;
+        }
+    }
+    Some(rim)
+}
+
+fn rim_center(points: &[Vec3]) -> Vec3 {
+    // Weight by edge length because spline control points can cluster.
+    let mut sum = Vec3::ZERO;
+    let mut length = 0.0;
+    for (&a, &b) in points.iter().zip(points.iter().cycle().skip(1)) {
+        let edge = (b - a).len();
+        sum += (a + b) * (0.5 * edge);
+        length += edge;
+    }
+    sum / length
+}
+
+struct StepBand {
+    sr: SurfaceRef,
+    mat_id: u16,
+    op_id: u32,
+    tag: &'static str,
+}
+
+impl StepBand {
+    fn face(&self, mesh: &mut PolyMesh, indices: &[usize]) {
+        let mut verts = SmallVec::<[usize; 4]>::from_slice(indices);
+        if !self.sr.same_sense {
+            verts.reverse();
+        }
+        let fi = mesh.add_face(verts, self.op_id, Some(self.tag));
+        mesh.faces[fi].surface = Some(self.sr);
+        mesh.faces[fi].mat_id = self.mat_id;
+    }
+
+    fn add_rim(mesh: &mut PolyMesh, rim: &[(f64, Vec3)]) -> Vec<(f64, usize)> {
+        rim.iter().map(|&(a, p)| (a, mesh.add_vert(p))).collect()
+    }
+
+    // Walk the two rims in angular order. Advance both for a quad, or
+    // just one for a triangle when the two edges were sampled differently.
+    fn stitch(&self, mesh: &mut PolyMesh, lower: &[(f64, usize)], upper: &[(f64, usize)]) {
+        let mut l = lower[lower.len() - 1].1;
+        let mut h = upper[upper.len() - 1].1;
+        let (mut i, mut j) = (0, 0);
+        while i < lower.len() || j < upper.len() {
+            let lo = lower.get(i).map_or(f64::INFINITY, |p| p.0);
+            let hi = upper.get(j).map_or(f64::INFINITY, |p| p.0);
+            if (lo - hi).abs() < 1e-7 {
+                self.face(mesh, &[l, lower[i].1, upper[j].1, h]);
+                l = lower[i].1;
+                h = upper[j].1;
+                i += 1;
+                j += 1;
+            } else if lo < hi {
+                self.face(mesh, &[l, lower[i].1, h]);
+                l = lower[i].1;
+                i += 1;
+            } else {
+                self.face(mesh, &[l, upper[j].1, h]);
+                h = upper[j].1;
+                j += 1;
+            }
+        }
+    }
+
+    fn bridge(
+        &self,
+        mesh: &mut PolyMesh,
+        loops: &[(Vec<Vec3>, bool)],
+        origin: Vec3,
+        axis: Vec3,
+    ) -> Option<()> {
+        let [(a, _), (b, _)] = loops else { return None };
+        let dz = (rim_center(b) - rim_center(a)).dot(axis);
+        if dz.abs() <= 1e-9 {
+            return None;
+        }
+        let (bottom, top) = if dz > 0.0 { (a, b) } else { (b, a) };
+        let lower = ordered_rim(bottom, origin, axis)?;
+        let upper = ordered_rim(top, origin, axis)?;
+        let lower = Self::add_rim(mesh, &lower);
+        let upper = Self::add_rim(mesh, &upper);
+        self.stitch(mesh, &lower, &upper);
+        Some(())
+    }
+}
+
+// Parameterize from inside the bore. A sphere-centered sweep can follow
+// the short arc across an offset hole and discard most of the sphere.
+fn sphere_zone(
+    mesh: &mut PolyMesh,
+    band: &StepBand,
+    loops: &[(Vec<Vec3>, bool)],
+    center: Vec3,
+    radius: f64,
+) -> Option<()> {
+    let [(a, _), (b, _)] = loops else { return None };
+    let (ca, cb) = (rim_center(a), rim_center(b));
+    let axis = (cb - ca).normalized();
+    let origin = (ca + cb) * 0.5;
+    let offset = origin - center;
+    let radius_sq_remaining = radius * radius - offset.len_sq();
+    if radius_sq_remaining <= 0.0 || axis == Vec3::ZERO {
+        return None;
+    }
+    let lower = ordered_rim(a, origin, axis)?;
+    let upper = ordered_rim(b, origin, axis)?;
+    if a.iter().any(|&p| (p - origin).dot(axis) >= 0.0)
+        || b.iter().any(|&p| (p - origin).dot(axis) <= 0.0)
+    {
+        return None;
+    }
+    // Move each rim towards a common equator and intersect each ray
+    // with the sphere. Keep the measured end rings exactly as supplied.
+    let row = |mesh: &mut PolyMesh, rim: &[(f64, Vec3)], t: f64| -> Vec<_> {
+        rim.iter()
+            .map(|&(angle, p)| {
+                let d = p - origin;
+                let z = d.dot(axis);
+                let radial = d - axis * z;
+                let (sin, cos) = (z.atan2(radial.len()) * t).sin_cos();
+                let ray = radial.normalized() * cos + axis * sin;
+                let h = offset.dot(ray);
+                (
+                    angle,
+                    mesh.add_vert(origin + ray * ((h * h + radius_sq_remaining).sqrt() - h)),
+                )
+            })
+            .collect()
+    };
+    const STEPS: i32 = 6;
+    let mut prev = StepBand::add_rim(mesh, &lower);
+    for i in (1 - STEPS)..STEPS {
+        let next = row(
+            mesh,
+            if i <= 0 { &lower } else { &upper },
+            f64::from(i.abs()) / f64::from(STEPS),
+        );
+        band.stitch(mesh, &prev, &next);
+        prev = next;
+    }
+    let upper = StepBand::add_rim(mesh, &upper);
+    band.stitch(mesh, &prev, &upper);
+    Some(())
+}
+
 fn tessellate_cylinder_face(
     mesh: &mut PolyMesh,
     origin: Vec3,
     axis: Vec3,
     radius: f64,
-    same_sense: bool,
     loops: &[(Vec<Vec3>, bool)],
-    sr: SurfaceRef,
-    mat_id: u16,
-    op_id: u32,
+    band: StepBand,
 ) {
+    let ax = axis.normalized();
+    if band.bridge(mesh, loops, origin, ax).is_some() {
+        return;
+    }
     let all_pts: Vec<Vec3> = loops.iter().flat_map(|(l, _)| l.iter().copied()).collect();
     if all_pts.is_empty() {
         return;
     }
-    let ax = axis.normalized();
     let u = {
         let fb = if ax.x.abs() < 0.9 { Vec3::X } else { Vec3::Y };
         ax.cross(fb).normalized()
     };
     let v = ax.cross(u).normalized();
-
     let (mut z_min, mut z_max) = (f64::INFINITY, f64::NEG_INFINITY);
     let mut angles = Vec::with_capacity(all_pts.len());
     for &p in &all_pts {
@@ -1175,45 +1430,33 @@ fn tessellate_cylinder_face(
     }
     for i in 0..segs {
         let ni = if is_full { (i + 1) % segs } else { i + 1 };
-        let quad = if same_sense {
-            SmallVec::from_slice(&[ring0[i], ring0[ni], ring1[ni], ring1[i]])
-        } else {
-            SmallVec::from_slice(&[ring0[i], ring1[i], ring1[ni], ring0[ni]])
-        };
-        let fi = mesh.add_face(quad, op_id, Some("step_cyl"));
-        mesh.faces[fi].surface = Some(sr);
-        mesh.faces[fi].mat_id = mat_id;
+        band.face(mesh, &[ring0[i], ring0[ni], ring1[ni], ring1[i]]);
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "analytic STEP face tessellator takes surface frame, bounds, and target mesh metadata"
-)]
 fn tessellate_cone_face(
     mesh: &mut PolyMesh,
     origin: Vec3,
     axis: Vec3,
     base_radius: f64,
     semi_angle: f64,
-    same_sense: bool,
     loops: &[(Vec<Vec3>, bool)],
-    sr: SurfaceRef,
-    mat_id: u16,
-    op_id: u32,
+    band: StepBand,
 ) {
+    let ax = axis.normalized();
+    if band.bridge(mesh, loops, origin, ax).is_some() {
+        return;
+    }
     let all_pts: Vec<Vec3> = loops.iter().flat_map(|(l, _)| l.iter().copied()).collect();
     if all_pts.is_empty() {
         return;
     }
-    let ax = axis.normalized();
     let u = {
         let fb = if ax.x.abs() < 0.9 { Vec3::X } else { Vec3::Y };
         ax.cross(fb).normalized()
     };
     let v = ax.cross(u).normalized();
     let tan_a = semi_angle.tan();
-
     let (mut z_min, mut z_max) = (f64::INFINITY, f64::NEG_INFINITY);
     for &p in &all_pts {
         let z = (p - origin).dot(ax);
@@ -1222,6 +1465,24 @@ fn tessellate_cone_face(
     }
     if z_max - z_min <= 1e-6 && tan_a.abs() > 1e-9 {
         let z_apex = -base_radius / tan_a;
+        // A cone ends at a VERTEX_LOOP, which has no sampled edges.
+        // Fan to its apex from the actual base rim, including its phase.
+        if let [(base, _)] = loops {
+            if let Some(mut rim) = ordered_rim(base, origin, ax) {
+                if z_apex < z_min {
+                    rim.reverse();
+                }
+                let tip = mesh.add_vert(origin + ax * z_apex);
+                let start = mesh.verts.len();
+                for &(_, p) in &rim {
+                    mesh.add_vert(p);
+                }
+                for i in 0..rim.len() {
+                    band.face(mesh, &[start + i, start + (i + 1) % rim.len(), tip]);
+                }
+                return;
+            }
+        }
         z_min = z_min.min(z_apex);
         z_max = z_max.max(z_apex);
     }
@@ -1247,33 +1508,22 @@ fn tessellate_cone_face(
         .collect();
     for i in 0..segs {
         let ni = (i + 1) % segs;
-        let quad = if same_sense {
-            SmallVec::from_slice(&[ring0[i], ring0[ni], ring1[ni], ring1[i]])
-        } else {
-            SmallVec::from_slice(&[ring0[i], ring1[i], ring1[ni], ring0[ni]])
-        };
-        let fi = mesh.add_face(quad, op_id, Some("step_cone"));
-        mesh.faces[fi].surface = Some(sr);
-        mesh.faces[fi].mat_id = mat_id;
+        band.face(mesh, &[ring0[i], ring0[ni], ring1[ni], ring1[i]]);
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "analytic STEP face tessellator takes surface frame, bounds, and target mesh metadata"
-)]
 fn tessellate_sphere_face(
     mesh: &mut PolyMesh,
     center: Vec3,
     axis: Vec3,
     ref_dir: Vec3,
     radius: f64,
-    same_sense: bool,
     loops: &[(Vec<Vec3>, bool)],
-    sr: SurfaceRef,
-    mat_id: u16,
-    op_id: u32,
+    band: StepBand,
 ) {
+    if sphere_zone(mesh, &band, loops, center, radius).is_some() {
+        return;
+    }
     let z = axis.normalized();
     let x = (ref_dir - z * ref_dir.dot(z)).normalized();
     let y = z.cross(x).normalized();
@@ -1286,7 +1536,7 @@ fn tessellate_sphere_face(
             for w in lp.windows(2) {
                 sweep += (w[0] - center).cross(w[1] - center).dot(z);
             }
-            if (sweep >= 0.0) == same_sense {
+            if (sweep >= 0.0) == band.sr.same_sense {
                 lat_min = 0.0;
             } else {
                 lat_max = 0.0;
@@ -1311,24 +1561,10 @@ fn tessellate_sphere_face(
     for j in 0..v_segs {
         for i in 0..u_segs {
             let ni = (i + 1) % u_segs;
-            let quad = if same_sense {
-                SmallVec::from_slice(&[
-                    rings[j][i],
-                    rings[j][ni],
-                    rings[j + 1][ni],
-                    rings[j + 1][i],
-                ])
-            } else {
-                SmallVec::from_slice(&[
-                    rings[j][i],
-                    rings[j + 1][i],
-                    rings[j + 1][ni],
-                    rings[j][ni],
-                ])
-            };
-            let fi = mesh.add_face(quad, op_id, Some("step_sphere"));
-            mesh.faces[fi].surface = Some(sr);
-            mesh.faces[fi].mat_id = mat_id;
+            band.face(
+                mesh,
+                &[rings[j][i], rings[j][ni], rings[j + 1][ni], rings[j + 1][i]],
+            );
         }
     }
 }
@@ -1353,31 +1589,31 @@ fn tessellate_torus_face(
     let z = axis.normalized();
     let x = (ref_dir - z * ref_dir.dot(z)).normalized();
     let y = z.cross(x).normalized();
-    let all_pts: Vec<Vec3> = loops.iter().flat_map(|(l, _)| l.iter().copied()).collect();
-    let u_angles: Vec<f64> = all_pts
-        .iter()
-        .map(|&p| {
-            let d = p - center;
-            d.dot(y).atan2(d.dot(x))
-        })
-        .collect();
-    let (u_start, u_sweep, u_full) = if u_angles.is_empty() {
-        (0.0, std::f64::consts::TAU, true)
-    } else {
-        angular_span(&u_angles)
-    };
-    let u_segs = ((u_sweep / std::f64::consts::TAU * 24.0).ceil() as usize).clamp(6, 32);
-    let v_segs = 16usize;
+    // A torus can be split around either circle. Wrapping every patch
+    // all the way around the tube duplicates the inner and outer halves.
+    let mut u_angles = Vec::new();
+    let mut v_angles = Vec::new();
+    for &p in loops.iter().flat_map(|(l, _)| l) {
+        let d = p - center;
+        let (dx, dy) = (d.dot(x), d.dot(y));
+        u_angles.push(dy.atan2(dx));
+        v_angles.push(d.dot(z).atan2(dx.hypot(dy) - major_r));
+    }
+    let (u_start, u_sweep, u_full) = angular_span(&u_angles);
+    let (v_start, v_sweep, v_full) = angular_span(&v_angles);
+    let u_segs = ((u_sweep / std::f64::consts::TAU * 24.0).round() as usize).clamp(4, 32);
+    let v_segs = ((v_sweep / std::f64::consts::TAU * 16.0).round() as usize).clamp(4, 32);
     let u_cnt = if u_full { u_segs } else { u_segs + 1 };
+    let v_cnt = if v_full { v_segs } else { v_segs + 1 };
     let mut rings = Vec::with_capacity(u_cnt);
     for i in 0..u_cnt {
         let u = u_start + u_sweep * (i as f64 / u_segs as f64);
         let (su, cu) = u.sin_cos();
         let rad = x * cu + y * su;
         let rc = center + rad * major_r;
-        let mut ring = Vec::with_capacity(v_segs);
-        for j in 0..v_segs {
-            let v = std::f64::consts::TAU * (j as f64 / v_segs as f64);
+        let mut ring = Vec::with_capacity(v_cnt);
+        for j in 0..v_cnt {
+            let v = v_start + v_sweep * (j as f64 / v_segs as f64);
             let (sv, cv) = v.sin_cos();
             ring.push(mesh.add_vert(rc + rad * (minor_r * cv) + z * (minor_r * sv)));
         }
@@ -1386,7 +1622,7 @@ fn tessellate_torus_face(
     for i in 0..u_segs {
         let ni = if u_full { (i + 1) % u_segs } else { i + 1 };
         for j in 0..v_segs {
-            let nj = (j + 1) % v_segs;
+            let nj = if v_full { (j + 1) % v_segs } else { j + 1 };
             let quad = if same_sense {
                 SmallVec::from_slice(&[rings[i][j], rings[ni][j], rings[ni][nj], rings[i][nj]])
             } else {

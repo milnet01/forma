@@ -265,6 +265,24 @@ fn negative_extrude_cuts_a_pocket_instead_of_folding_walls() {
 }
 
 #[test]
+fn extrude_zero_distance_is_rejected() {
+    use sculta_core::selector::FaceSelector;
+    // A zero distance used to return the part with four zero-area wall quads and a
+    // duplicated cap (V=12 F=10 for a box), and it still passed --strict.
+    let b = sculta_core::primitives::make_box(1.0, 1.0, 1.0, 1);
+    for d in [0.0, -0.0] {
+        let err = sculta_core::ops::extrude_faces(&b, &FaceSelector::Top, d, None, 2).expect_err("zero extrude");
+        assert!(err.contains("extrude") && err.contains("non-zero"), "{err}");
+    }
+
+    let mut s = Scene::new();
+    s.strict_manifold = true;
+    s.add_box("p", 1.0, 1.0, 1.0, Vec3::ZERO).unwrap();
+    assert!(s.extrude("p", &FaceSelector::Top, 0.0, None).is_err());
+    assert_eq!(s.get_part("p").unwrap().faces.len(), 6, "a failed extrude leaves the part unchanged");
+}
+
+#[test]
 fn tube_repeated_closing_and_foldback_paths() {
     use sculta_core::boolean::has_self_intersections;
     use sculta_core::primitives::make_tube;
@@ -789,6 +807,63 @@ fn seeded_plates_with_many_holes_stay_watertight() {
 }
 
 
+#[test]
+fn bisect_preserves_the_open_boundary_of_a_missing_face() {
+    use sculta_core::primitives::make_box;
+    use sculta_core::remesh::bisect_mesh;
+
+    let mut solid = make_box(2.0, 2.0, 2.0, 1);
+    solid.add_certificates(false, true);
+    let mut open = solid.clone();
+    // Removing a face must invalidate any certificate on the original box.
+    open.faces.retain(|face| !face.has_tag("top"));
+    assert_eq!(MeshInvariants::compute(&open).boundary_edges, 4);
+    assert!(!open.manifold_certified());
+
+    for clear_inner in [false, true] {
+        let clipped = bisect_mesh(&open, Vec3::X, 0.0, clear_inner, 2).expect("bisect cube");
+        let inv = MeshInvariants::compute(&clipped);
+        assert!(inv.boundary_edges > 0 && !inv.watertight, "{inv:?}");
+        assert_eq!(inv.non_manifold_edges, 0);
+        assert!(inv.consistent_winding);
+        assert!((inv.surface_area - 10.0).abs() < 1e-9, "{inv:?}");
+        assert!(clipped.faces.iter().all(|face| !face.has_tag("bisect_cap")));
+        if clear_inner {
+            assert_eq!(clipped.aabb().min.x, 0.0);
+        } else {
+            assert_eq!(clipped.aabb().max.x, 0.0);
+        }
+
+        let capped = bisect_mesh(&solid, Vec3::X, 0.0, clear_inner, 2).expect("bisect cube");
+        let inv = MeshInvariants::compute(&capped);
+        assert!(inv.watertight && inv.boundary_edges == 0, "{inv:?}");
+        assert!((inv.volume - 4.0).abs() < 1e-9, "{inv:?}");
+        let cap_faces: Vec<_> = capped
+            .faces
+            .iter()
+            .filter(|face| face.has_tag("bisect_cap"))
+            .collect();
+        assert!(!cap_faces.is_empty());
+        assert!(cap_faces
+            .iter()
+            .flat_map(|face| &face.verts)
+            .all(|&vi| capped.verts[vi].x == 0.0));
+    }
+
+    // The upper half keeps the entire rim. Neither end should be capped.
+    let upper = bisect_mesh(&open, Vec3::Z, 0.0, true, 2).expect("retain opening");
+    let inv = MeshInvariants::compute(&upper);
+    assert!(inv.boundary_edges > 0 && !inv.watertight);
+    assert!((inv.surface_area - 8.0).abs() < 1e-9);
+    assert!(upper.faces.iter().all(|f| !f.has_tag("bisect_cap")));
+
+    // The lower half removes the entire original opening and can still be capped.
+    let capped = bisect_mesh(&open, Vec3::Z, 0.0, false, 2).expect("bisect cube");
+    let inv = MeshInvariants::compute(&capped);
+    assert!(inv.watertight && inv.boundary_edges == 0, "{inv:?}");
+    assert!((inv.volume - 4.0).abs() < 1e-9, "{inv:?}");
+}
+
 /// Two unit cubes as two GLB primitives: the first has no material, the second is red.
 fn mixed_material_glb() -> Vec<u8> {
     let faces: [[u16; 3]; 12] = [[0,2,1],[1,2,3],[4,5,6],[5,7,6],[0,1,4],[1,5,4],[2,6,3],[3,6,7],[0,4,2],[2,4,6],[1,3,5],[3,7,5]];
@@ -1010,16 +1085,143 @@ fn issue_281_gear_shell_top_tear() {
 }
 
 #[test]
+fn stl_over_face_budget_says_too_many_triangles() {
+    // A valid binary STL one triangle over the import budget must name the budget,
+    // not claim the file is neither binary nor ASCII.
+    let n: usize = 200_001;
+    let mut bytes = vec![0u8; 84 + n * 50];
+    bytes[80..84].copy_from_slice(&(n as u32).to_le_bytes());
+    let err = sculta_core::import::read_stl_bytes(&bytes).unwrap_err();
+    assert!(err.contains("max face budget") && err.contains("200001"), "{err}");
+}
+
+#[test]
+fn issue_398_loft_preserves_profile_corners() {
+    use sculta_core::ops::bevel_edges;
+    use sculta_core::primitives::{make_extrude_2d, make_loft};
+    use sculta_core::selector::EdgeSelector;
+
+    let tray = vec![
+        (0.0, 0.0),
+        (40.0, 0.0),
+        (40.0, 47.6),
+        (38.2, 47.6),
+        (38.2, 15.0),
+        (2.0, 4.0),
+        (2.0, 8.0),
+        (0.0, 8.0),
+    ];
+    let ref_ext = make_extrude_2d(&tray, 0.0, 10.0, 1).unwrap();
+    let lofted = make_loft(&[(0.0, tray.clone()), (10.0, tray)], 24, 2).unwrap();
+
+    let inv_ref = MeshInvariants::compute(&ref_ext);
+    let inv_loft = MeshInvariants::compute(&lofted);
+    assert!(inv_loft.watertight && inv_loft.non_manifold_edges == 0 && inv_loft.boundary_edges == 0);
+    assert!(
+        (inv_loft.volume - inv_ref.volume).abs() < 1e-6,
+        "loft vol {} must match extrude2d vol {}",
+        inv_loft.volume,
+        inv_ref.volume
+    );
+    assert!((inv_loft.bbox_max[0] - 40.0).abs() < 1e-9 && (inv_loft.bbox_max[1] - 47.6).abs() < 1e-9);
+    assert_eq!(lofted.verts.len(), 16);
+    assert_eq!(lofted.faces.len(), 10);
+
+    // Subsequent sharp multi-segment bevel must succeed without short corner resampling slivers.
+    let beveled = bevel_edges(&lofted, &EdgeSelector::Sharp { min_deg: 30.0 }, 0.22, 3, 3).unwrap();
+    let binv = MeshInvariants::compute(&beveled);
+    assert!(binv.watertight && binv.non_manifold_edges == 0 && binv.boundary_edges == 0, "{binv:?}");
+
+    // Mixed section counts (4-pt square -> 8-pt octagon, segs=24) must also keep exact input corners.
+    let sq = vec![(-10.0, -10.0), (10.0, -10.0), (10.0, 10.0), (-10.0, 10.0)];
+    let mut oct = Vec::with_capacity(8);
+    for i in 0..8 {
+        let a = (i as f64) * std::f64::consts::FRAC_PI_4;
+        oct.push((8.0 * a.cos(), 8.0 * a.sin()));
+    }
+    let mixed = make_loft(&[(0.0, sq.clone()), (5.0, oct.clone())], 24, 4).unwrap();
+    let minv = MeshInvariants::compute(&mixed);
+    assert!(minv.watertight && minv.non_manifold_edges == 0 && minv.boundary_edges == 0);
+    for &(x, y) in &sq {
+        assert!(mixed.verts.iter().any(|v| (v.x - x).abs() < 1e-9 && (v.y - y).abs() < 1e-9 && v.z.abs() < 1e-9));
+    }
+    for &(x, y) in &oct {
+        assert!(mixed.verts.iter().any(|v| (v.x - x).abs() < 1e-9 && (v.y - y).abs() < 1e-9 && (v.z - 5.0).abs() < 1e-9));
+    }
+}
+
+#[test]
+fn obj_and_stl_weld_coincident_vertices_without_losing_small_triangles() {
+    use sculta_core::import::{read_obj_bytes, read_stl_bytes};
+
+    let obj = b"v 0 0 0\nv 0.000001 0 0\nv 0 1 0\nf 1 2 3\n";
+    let stl = b"solid micro\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 0.000001 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid micro\n";
+    for mesh in [read_obj_bytes(obj).unwrap(), read_stl_bytes(stl).unwrap()] {
+        assert_eq!(mesh.verts.len(), 3);
+        assert_eq!(mesh.faces.len(), 1);
+    }
+
+    let mut binary = vec![0u8; 80];
+    binary.extend_from_slice(&2u32.to_le_bytes());
+    for triangle in [
+        [[0.0f32, 0.0, 0.0], [1e-6, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        [[-0.0f32, 0.0, 0.0], [0.0, 1.0, 0.0], [-1e-6, 0.0, 0.0]],
+    ] {
+        binary.extend_from_slice(&[0; 12]);
+        for point in triangle {
+            for coord in point {
+                binary.extend_from_slice(&coord.to_le_bytes());
+            }
+        }
+        binary.extend_from_slice(&[0; 2]);
+    }
+    let mesh = read_stl_bytes(&binary).unwrap();
+    assert_eq!(mesh.verts.len(), 4);
+    assert_eq!(mesh.faces.len(), 2);
+}
+
+#[test]
+fn relief_band_keeps_both_cut_planes() {
+    use sculta_core::boolean::{boolean_op, BoolOp};
+    use sculta_core::import::read_obj_bytes;
+    use sculta_core::primitives::make_box;
+
+    // #455. One seam left open edges, the other produced a closed but displaced band.
+    let tile = read_obj_bytes(include_bytes!("fixtures/relief-grid.obj")).unwrap();
+    for z in [12.893, 12.933, 13.1] {
+        let mut tool = make_box(152.0, 152.0, 4.0, 1);
+        tool.translate(Vec3::new(75.0, 75.0, z + 2.0));
+        let band = boolean_op(&tile, &tool, BoolOp::Intersect, None, 2).unwrap();
+        let inv = MeshInvariants::compute(&band);
+        assert!(inv.watertight && inv.consistent_winding, "z={z}");
+        assert!(
+            (inv.bbox_min[2] - z).abs() < 1e-8,
+            "z={z}, min={:?}",
+            inv.bbox_min
+        );
+        assert!(
+            (inv.bbox_max[2] - (z + 4.0)).abs() < 1e-8,
+            "z={z}, max={:?}",
+            inv.bbox_max
+        );
+    }
+}
+
+#[test]
 fn glb_import_accepts_indexed_and_nonindexed_triangle_strips() {
     use sculta_core::import::read_glb_bytes_with_opts;
     use serde_json::{json, Value};
 
     for indexed in [true, false] {
         let positions: [[f32; 3]; 4] = [
-            [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0],
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
         ];
-        let strip = [0u16, 1, 2, 3, 0, 1];
-        let sequence = if indexed { &strip[..4] } else { &strip[..] };
+        // The repeated first vertex makes the first triangle degenerate.
+        let strip = [0u16, 0, 1, 2, 3, 0, 1];
+        let sequence = if indexed { &strip[1..5] } else { &strip[..] };
         let mut bin = Vec::new();
         for &index in sequence {
             for coord in positions[usize::from(index)] {
@@ -1030,18 +1232,27 @@ fn glb_import_accepts_indexed_and_nonindexed_triangle_strips() {
         let mut views = vec![json!({"buffer":0, "byteLength":position_bytes})];
         let mut accessors = vec![json!({"bufferView":0,"componentType":5126,
             "count":sequence.len(),"type":"VEC3","min":[0,0,0],"max":[1,1,1]})];
-        let mut primitive = json!({"mode":5, "attributes":{"POSITION":0}});
+        // Positions double as RGB. UVs use the first two coordinates.
+        views[0]["byteStride"] = json!(12);
+        accessors.push(
+            json!({"bufferView":0,"componentType":5126,"count":sequence.len(),"type":"VEC2"}),
+        );
+        let mut primitive =
+            json!({"mode":5, "attributes":{"POSITION":0,"COLOR_0":0,"TEXCOORD_0":1}});
         if indexed {
             for index in strip {
                 bin.extend_from_slice(&index.to_le_bytes());
             }
-            views.push(json!({"buffer":0,"byteOffset":position_bytes,"byteLength":12}));
-            accessors.push(json!({"bufferView":1,"componentType":5123,"count":6,"type":"SCALAR"}));
-            primitive["indices"] = Value::from(1);
+            views.push(json!({"buffer":0,"byteOffset":position_bytes,"byteLength":strip.len()*2}));
+            accessors.push(
+                json!({"bufferView":1,"componentType":5123,"count":strip.len(),"type":"SCALAR"}),
+            );
+            primitive["indices"] = Value::from(2);
         }
         let gltf = json!({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],
             "nodes":[{"mesh":0}],"meshes":[{"primitives":[primitive]}],
             "buffers":[{"byteLength":bin.len()}],"bufferViews":views,"accessors":accessors});
+        bin.resize(bin.len().next_multiple_of(4), 0);
         let mut metadata = gltf.to_string().into_bytes();
         metadata.resize(metadata.len().next_multiple_of(4), b' ');
         let mut glb = Vec::from(*b"glTF");
@@ -1054,10 +1265,96 @@ fn glb_import_accepts_indexed_and_nonindexed_triangle_strips() {
         glb.extend_from_slice(b"BIN\0");
         glb.extend_from_slice(&bin);
 
-        let mesh = read_glb_bytes_with_opts(&glb, Some(false)).unwrap();
+        let mesh = read_glb_bytes_with_opts(&glb, Some(false)).expect("load triangle strip");
+        for face in &mesh.faces {
+            for (i, &vi) in face.verts.iter().enumerate() {
+                let p = mesh.verts[vi];
+                assert_eq!(face.uvs[i], [p.x as f32, 1.0 - p.y as f32]);
+                for (actual, expected) in face.colors[i].iter().zip([p.x, p.y, p.z]) {
+                    assert!((f64::from(*actual) - expected).abs() < 1e-6);
+                }
+            }
+        }
         let inv = MeshInvariants::compute(&mesh);
         assert_eq!(inv.faces, 4);
         assert!(inv.watertight && inv.consistent_winding, "{inv:?}");
         assert!((inv.volume - 1.0 / 6.0).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn issue_474_unsupported_mesh_exports_name_the_supported_route() {
+    use sculta_core::export::{export_mesh_bytes, export_mesh_with_unit};
+    use sculta_core::primitives::make_box;
+    use sculta_core::Unit;
+
+    let mesh = make_box(2.0, 2.0, 2.0, 1);
+
+    for ext in ["fbx", "FBX", ".fbx"] {
+        let err = export_mesh_bytes(&mesh, ext).unwrap_err();
+        assert!(err.contains("unsupported export extension '.fbx'"), "{ext}: {err}");
+        for supported in [".glb", ".obj", ".stl", ".3mf", ".step", ".stp"] {
+            assert!(err.contains(supported), "{ext}: missing {supported}: {err}");
+        }
+        assert!(err.contains("Closest supported format is .glb"), "{ext}: {err}");
+        assert!(
+            err.contains("Blender"),
+            "{ext}: an .fbx failure must name the .glb conversion route: {err}"
+        );
+    }
+
+    // A sibling glTF spelling goes to the same binary container.
+    let err = export_mesh_bytes(&mesh, "gltf").unwrap_err();
+    assert!(err.contains("Closest supported format is .glb"), "{err}");
+
+    // A single typo has a useful route. "stx" is equally close to STL and STP.
+    for (ext, target) in [("stepp", ".step"), ("glx", ".glb"), ("ob", ".obj")] {
+        let err = export_mesh_bytes(&mesh, ext).expect_err("unsupported typo");
+        assert!(err.contains(&format!("Closest supported format is {target}.")), "{err}");
+    }
+    for ext in ["stx", "unrelated", ""] {
+        let err = export_mesh_bytes(&mesh, ext).expect_err("unknown extension");
+        assert!(!err.contains("Closest supported"), "{err}");
+    }
+
+    // Every supported format still writes, and extensions stay case-insensitive.
+    for ext in ["glb", "GLB", "obj", "Obj", "stl", "3mf", "step", "stp"] {
+        let bytes = export_mesh_bytes(&mesh, ext).unwrap_or_else(|e| panic!("{ext}: {e}"));
+        assert!(!bytes.is_empty(), "{ext}");
+    }
+
+    let path = std::env::temp_dir().join(format!("sculta-474-mesh-{}.fbx", std::process::id()));
+    let err = export_mesh_with_unit(&mesh, &path, Unit::Meter).unwrap_err();
+    assert!(err.contains("Closest supported format is .glb"), "{err}");
+    assert!(err.contains("Blender"), "{err}");
+}
+
+#[test]
+fn issue_474_unsupported_scene_exports_name_the_supported_route() {
+    use sculta_core::primitives::make_box;
+
+    let mut scene = Scene::new();
+    scene.set_part("cube", make_box(2.0, 2.0, 2.0, 1)).unwrap();
+
+    for ext in ["fbx", "FBX", ".fbx"] {
+        let err = scene.export_scene_bytes(ext).unwrap_err().to_string();
+        assert!(err.contains("unsupported scene export extension '.fbx'"), "{ext}: {err}");
+        for supported in [".glb", ".obj", ".stl", ".3mf", ".step", ".stp", ".png", ".svg"] {
+            assert!(err.contains(supported), "{ext}: missing {supported}: {err}");
+        }
+        assert!(err.contains("Closest supported format is .glb"), "{ext}: {err}");
+        assert!(err.contains("Blender"), "{ext}: {err}");
+    }
+
+    let path = std::env::temp_dir().join(format!("sculta-474-scene-{}.fbx", std::process::id()));
+    let err = scene.export_scene_path(&path).unwrap_err().to_string();
+    assert!(err.contains("supported: .glb, .blend"), "{err}");
+    assert!(err.contains("Closest supported format is .glb"), "{err}");
+    assert!(err.contains("Blender"), "{err}");
+
+    // Every supported scene format still writes, and extensions stay case-insensitive.
+    for ext in ["glb", "GLB", "obj", "stl", "3mf", "step", "stp", "png", "svg"] {
+        let bytes = scene.export_scene_bytes(ext).unwrap_or_else(|e| panic!("{ext}: {e}"));
+        assert!(!bytes.is_empty(), "{ext}");
     }
 }

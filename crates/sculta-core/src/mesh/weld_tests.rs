@@ -360,6 +360,7 @@ fn cleanup_keeps_actual_corner_attributes_and_mesh_metadata() {
                 transmission: 0.6,
                 ior: 1.4,
                 double_sided: true,
+                ..Default::default()
             },
         ];
         mesh.smooth_angle_deg = Some(17.5);

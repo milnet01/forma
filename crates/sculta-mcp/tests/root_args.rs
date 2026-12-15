@@ -84,3 +84,87 @@ fn a_root_variable_that_is_not_utf8_exits_2() {
     assert_eq!(out.status.code(), Some(2), "{stderr}");
     assert!(stderr.contains("SCULTA_MCP_ROOT"), "{stderr}");
 }
+
+/// Run the server in `dir` with `args`, send `calls` as `tools/call` requests, return the texts.
+fn call_in(dir: &std::path::Path, args: &[&str], calls: &[(&str, &str)]) -> Vec<(bool, String)> {
+    use std::io::Write;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_sculta-mcp"))
+        .args(args)
+        .current_dir(dir)
+        .env_remove("SCULTA_MCP_ROOT")
+        .env_remove("SCULTA_MCP_LOG")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn sculta-mcp");
+    let mut input = String::new();
+    for (i, (tool, arguments)) in calls.iter().enumerate() {
+        input.push_str(&format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":{i},\"method\":\"tools/call\",\"params\":{{\"name\":\"{tool}\",\"arguments\":{arguments}}}}}\n"
+        ));
+    }
+    child
+        .stdin
+        .take()
+        .expect("stdin is piped")
+        .write_all(input.as_bytes())
+        .expect("write requests");
+    let out = child.wait_with_output().expect("wait for sculta-mcp");
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8(out.stdout)
+        .expect("utf-8 output")
+        .lines()
+        .map(|line| {
+            let v: serde_json::Value = serde_json::from_str(line).expect("JSON-RPC response");
+            let r = &v["result"];
+            let text = r["content"][0]["text"].as_str().expect("text content");
+            (r["isError"] == true, text.to_string())
+        })
+        .collect()
+}
+
+#[test]
+fn relative_paths_land_in_the_root_when_started_outside_it() {
+    let base = std::env::temp_dir().join(format!("sculta_mcp_relative_root_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let root = base.join("root");
+    let elsewhere = base.join("elsewhere");
+    let sub = root.join("sub");
+    for d in [&root, &elsewhere, &sub] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let root_arg = root.to_str().unwrap();
+
+    // An MCP client launches the server from some other folder.
+    let res = call_in(
+        &elsewhere,
+        &["--root", root_arg, "--log", "session.jsonl"],
+        &[
+            ("eval", r#"{"code":"b = box(1, 1, 1)","out":["b.glb"]}"#),
+            ("export", r#"{"paths":["parts/b.stl"]}"#),
+            ("eval", r#"{"code":"c = load(\"b.glb\")"}"#),
+            ("export", r#"{"path":"../escape.glb"}"#),
+        ],
+    );
+    assert!(!res[0].0, "{}", res[0].1);
+    assert!(res[0].1.contains("OK exported 'b.glb'"), "{}", res[0].1);
+    assert!(!res[1].0, "{}", res[1].1);
+    assert!(!res[2].0, "load() of the file just written: {}", res[2].1);
+    assert!(res[3].0 && res[3].1.contains("outside the allowed --root"), "{}", res[3].1);
+    assert!(root.join("b.glb").is_file());
+    assert!(root.join("parts").join("b.stl").is_file());
+    assert!(!elsewhere.join("b.glb").exists());
+    assert!(!base.join("escape.glb").exists());
+    // The journal is the operator's file, not the agent's: it stays where it was asked for.
+    assert!(elsewhere.join("session.jsonl").is_file());
+    assert!(!root.join("session.jsonl").exists());
+
+    // Started inside a root, relative paths resolve against the working folder, as before.
+    let res = call_in(&sub, &["--root", root_arg], &[("eval", r#"{"code":"b = box(1, 1, 1)","out":["c.glb"]}"#)]);
+    assert!(!res[0].0, "{}", res[0].1);
+    assert!(sub.join("c.glb").is_file());
+    assert!(!root.join("c.glb").exists());
+
+    let _ = std::fs::remove_dir_all(&base);
+}

@@ -19,7 +19,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.4.6"
+version = "0.4.8-dev"
 edition = "2021"
 rust-version = "1.82"
 license = "GPL-3.0-or-later"
@@ -51,11 +51,18 @@ wildcard_imports = "warn"
 dbg_macro = "warn"
 todo = "warn"
 
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
 [profile.wasm-release]
 inherits = "release"
 opt-level = "z"
 lto = true
 codegen-units = 1
+panic = "abort"
 strip = true
 
 [profile.static-release]

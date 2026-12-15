@@ -61,7 +61,7 @@ fn print_help() {
          \n\
          USAGE:\n\
            sculta-cad inspect-step <file.step> [--json]\n\
-           sculta-cad import-step <file.step> [--out <path.(glb|step|3mf|stl|obj|svg|png)>] [--view quad|iso|front|top] [--size <px>] [--json]\n\
+           sculta-cad import-step <file.step> [--out <path.(glb|step|3mf|stl|obj|svg|png)>] [--view quad|iso|front|top] [--size <px>] [--no-strict] [--json]\n\
            sculta-cad cnc-check <file.(sculta|step|glb|obj|stl)> [--machine 3axis|5axis|lathe] [--material alu6061|steel304|brass360|delrin] [--min-endmill-r <mm>] [--scale <f64>] [--json]\n\
            sculta-cad fit <nominal_mm> <hole_band> <shaft_band> [--json]\n\
            sculta-cad hardware [<M2..M12>] [--json]\n\
@@ -189,10 +189,13 @@ fn cmd_import_step(args: &[String]) -> std::result::Result<ExitCode, CliErr> {
     let mut view = "iso".to_string();
     let mut size: usize = 512;
     let mut json_out = false;
+    let mut strict = true;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--json" => json_out = true,
+            "--strict" => strict = true,
+            "--no-strict" => strict = false,
             "--out" => {
                 i += 1;
                 out = Some(
@@ -233,8 +236,13 @@ fn cmd_import_step(args: &[String]) -> std::result::Result<ExitCode, CliErr> {
     let bytes = std::fs::read(&path).map_err(|e| CliErr::runtime(format!("read '{path}': {e}")))?;
     let imported = import_step_bytes(&bytes)?;
     let part_names: Vec<String> = imported.scene.part_names();
+    // Skipped faces or an open shell: strict (default) refuses to export, like `sculta --strict`.
+    let defects = imported.defect_summary();
+    let rejected = strict && defects.is_some();
 
-    let exported = if let Some(ref out_path) = out {
+    let exported = if rejected {
+        None
+    } else if let Some(ref out_path) = out {
         let written = export_scene_to_path(&imported.scene, Path::new(out_path), &view, size)?;
         Some((out_path.clone(), written))
     } else {
@@ -245,13 +253,16 @@ fn cmd_import_step(args: &[String]) -> std::result::Result<ExitCode, CliErr> {
         let payload = json!({
             "summary": imported.summary,
             "parts": part_names,
+            "watertight": imported.is_watertight(),
+            "skipped_faces": imported.skipped_faces,
+            "open_parts": imported.open_parts,
             "exported": exported.as_ref().map(|(p, b)| json!({ "out": p, "bytes": b }))
         });
         println!(
             "{}",
             serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".into())
         );
-    } else {
+    } else if !rejected {
         println!(
             "Imported {} part(s) from '{}' (unit={}): {}",
             part_names.len(),
@@ -263,7 +274,21 @@ fn cmd_import_step(args: &[String]) -> std::result::Result<ExitCode, CliErr> {
             println!("Wrote {out_p} ({written} bytes)");
         }
     }
-    Ok(ExitCode::Ok)
+    let Some(defects) = defects else {
+        return Ok(ExitCode::Ok);
+    };
+    if !rejected {
+        eprintln!("warning: incomplete STEP import: {defects}");
+        return Ok(ExitCode::Ok);
+    }
+    let hint = if out.is_some() {
+        ". Nothing written (pass --no-strict to export anyway)"
+    } else {
+        " (pass --no-strict to accept)"
+    };
+    eprintln!("error: incomplete STEP import: {defects}{hint}");
+    // Exit 3: the strict-invariant failure code shared with `sculta eval --strict`.
+    Ok(ExitCode::DfmFail)
 }
 
 fn cmd_cnc_check(args: &[String]) -> std::result::Result<ExitCode, CliErr> {

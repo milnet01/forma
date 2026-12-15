@@ -113,6 +113,31 @@ fn unknown_checkpoint_lists_available_tags_when_non_empty() {
 }
 
 #[test]
+fn undo_with_nothing_to_undo_says_it_reverts_a_whole_eval() {
+    let mut s = Scene::new();
+    let e = eval_script(&mut s, Dialect::Pipe, "a = box(1, 1, 1)\na = box(2, 2, 2)\nundo()").unwrap_err();
+    assert!(s.part_names().is_empty());
+    assert!(e.contains("nothing to undo") && e.contains("eval"), "{e}");
+    assert!(
+        e.contains("checkpoint(") && e.contains("rollback("),
+        "the error must name the in-script way back: {e}"
+    );
+    let mut s = Scene::new();
+    let e = eval_script(&mut s, Dialect::Compact, "new a box 1 1 1\nnew a box 2 2 2\nundo").unwrap_err();
+    assert!(s.part_names().is_empty());
+    assert!(e.contains("nothing to undo") && e.contains("eval"), "{e}");
+    assert!(e.contains("ckpt ") && e.contains("rb "), "the error must name the in-script way back: {e}");
+
+    // The way back the error names does work inside one script.
+    let mut s = Scene::new();
+    eval_script(&mut s, Dialect::Pipe, "a = box(1, 1, 1)\ncheckpoint(\"x\")\na = box(2, 2, 2)\nrollback(\"x\")").unwrap();
+    assert!((s.get_part("a").unwrap().aabb().size().x - 1.0).abs() < 1e-9);
+    let mut s = Scene::new();
+    eval_script(&mut s, Dialect::Compact, "new a box 1 1 1\nckpt x\nnew a box 2 2 2\nrb x").unwrap();
+    assert!((s.get_part("a").unwrap().aabb().size().x - 1.0).abs() < 1e-9);
+}
+
+#[test]
 fn pipeline_readable_tokens_named_queries_line_numbers_and_fast_disjoint_at_batch() {
     let mut s = Scene::new();
     s.strict_manifold = true;
@@ -188,4 +213,32 @@ pins = cyl(0.2, 1.0, segs=16, at=pts)";
     assert!(inv.watertight && inv.non_manifold_edges == 0);
     let limit_ms = if cfg!(debug_assertions) { 3000.0 } else { 500.0 };
     assert!(dt_ms < limit_ms, "30 disjoint at=[...] primitives took {dt_ms:.2}ms (limit {limit_ms:.1}ms)");
+}
+
+#[test]
+fn issue_395_diagnostics_identify_the_part_parameter_and_scope() {
+    let mut s_diag = Scene::new();
+    let bevel_obs = eval_script(
+        &mut s_diag,
+        Dialect::Pipe,
+        "width = 0.8\nbolt = box(1, 1, 1) | bevel(all, width)",
+    )
+    .unwrap();
+    let warn_text = bevel_obs.warnings.join("\n");
+    assert!(
+        warn_text.contains("line 2 ('bolt'): bevel: width=0.8 clamped to"),
+        "expected line & part in bevel warning: {warn_text}"
+    );
+
+    let gear_err = eval_script(&mut s_diag, Dialect::Pipe, "g = gear(0.3, m=0.1, h=0.2)").unwrap_err();
+    assert!(
+        gear_err.contains("teeth (z)") && !gear_err.contains("levels"),
+        "gear error should name teeth (z): {gear_err}"
+    );
+
+    let local_err = eval_script(&mut s_diag, Dialect::Pipe, "x = box(1, 1, 1) | add(_g1)").unwrap_err();
+    assert!(
+        local_err.contains("unknown identifier '_g1'") && local_err.contains("local to a single eval"),
+        "local '_' identifier should explain scope: {local_err}"
+    );
 }

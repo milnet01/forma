@@ -368,8 +368,118 @@ fn rand_is_reserved_and_checks_its_arguments_like_its_neighbours() {
 }
 
 #[test]
+fn string_plus_joins_strings_and_numbers() {
+    // The #445 palette macro: a distinct material name per colour, built inline.
+    let s = run(
+        r#"def book(c, n) = box(1, 1, 1) | mat("book_" + n, color=c)
+b1 = book((1, 0, 0), "red")
+b2 = book((0, 0, 1), "blue") | move(2, 0, 0)"#,
+    )
+    .unwrap_or_else(|e| panic!("palette macro: {e}"));
+    let names = |part: &str| {
+        s.get_part(part)
+            .expect("book part")
+            .materials
+            .iter()
+            .map(|m| m.name.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names("b1"), ["book_red"]);
+    assert_eq!(names("b2"), ["book_blue"]);
+    // Numbers join without a trailing .0, so loop-built names read tile_0, tile_1.
+    let s = run(r#"t0 = box(1, 1, 1) | mat("tile_" + 0, color=(1, 0, 0))
+t1 = box(1, 1, 1) | mat("tile_" + 1.5, color=(0, 1, 0)) | move(2, 0, 0)"#)
+    .unwrap_or_else(|e| panic!("number joins: {e}"));
+    assert_eq!(s.get_part("t0").expect("first tile").materials[0].name, "tile_0");
+    assert_eq!(s.get_part("t1").expect("second tile").materials[0].name, "tile_1.5");
+    // `-` never joins, and a mesh operand still reports the numeric error.
+    assert_eq!(
+        err(r#"v = "a" - "b""#),
+        "line 1: arithmetic: expected number"
+    );
+    assert_eq!(
+        err(r#"v = "a" + box(1, 1, 1)"#),
+        "line 1: arithmetic: expected number"
+    );
+    assert_num("1 + 2", 3.0);
+}
+
+#[test]
 fn the_grammar_accepts_percent_and_the_new_calls() {
-    // `%` sits with `*` and `/`; the new functions are ordinary calls through the generic `call` rule.
-    assert!(SPEC_PIPE_GBNF.contains(r#"mul-expr   ::= unary-expr (ws ("*" | "/" | "%") ws unary-expr)*"#));
+    // `//` and `%` sit with `*` and `/`; the new functions are ordinary calls through the generic `call` rule.
+    assert!(SPEC_PIPE_GBNF.contains(r#"mul-expr   ::= unary-expr (ws ("*" | "//" | "/" | "%") ws unary-expr)*"#));
     assert!(SPEC_PIPE_GBNF.contains(r#"call       ::= ident "(" ws-nl arg-list? ws-nl ")""#));
+}
+
+#[test]
+fn len_counts_items_and_unicode_scalars() {
+    assert_num("len([])", 0.0);
+    assert_num("len([[1,2], [], true])", 3.0);
+    assert_num("len(xs='')", 0.0);
+    assert_num("len(\"日😀e\u{301}\")", 4.0);
+    assert_num("len(list=[i for i in range(5)])", 5.0);
+}
+
+#[test]
+fn sum_accepts_numeric_lists_and_comprehensions() {
+    assert_num("sum([])", 0.0);
+    assert_num("sum(list=[-3, 0.5, 2])", -0.5);
+    assert_num("sum(xs=[i*i for i in range(4)])", 14.0);
+    assert_num_in("sizes = [1,2,3]\nv = sum(sizes) / len(sizes)", 2.0);
+    assert_num_in("len = 7\nv = len + len([0])", 8.0);
+}
+
+#[test]
+fn list_helpers_require_one_unambiguous_argument() {
+    for name in ["len", "sum"] {
+        for args in ["[1], xs=[2]", "[1], list=[2]", "xs=[1], list=[2]"] {
+            assert_eq!(
+                err(&format!("v = {name}({args})")),
+                format!("line 1: {name}(): multiple values for argument 'xs'")
+            );
+        }
+        assert!(err(&format!("v = {name}()")).contains("missing argument 'xs'"));
+        assert!(err(&format!("v = {name}([], [])")).contains("at most 1 positional"));
+        assert!(err(&format!("v = {name}(items=[])")).contains("unknown keyword argument"));
+    }
+    assert_eq!(err("v = len(1)"), "line 1: len(): expected list or string");
+    assert_eq!(err("v = sum('12')"), "line 1: sum(): expected list of numbers");
+    for expr in ["sum([1, true])", "sum([1, [2]])", "sum([1, '2'])"] {
+        assert_eq!(err(&format!("v = {expr}")), "line 1: sum(): expected number");
+    }
+    assert_eq!(
+        err("a = 1\nv = sum([1e308, 1e308])"),
+        "line 2: sum(): non-finite numeric result (inf)"
+    );
+}
+
+
+#[test]
+fn string_joins_share_a_budget_across_statements() {
+    let script = format!("s = \"x\"\n{}", "s = s + s\n".repeat(24));
+    assert!(err(&script).contains("string joins exceed"));
+}
+
+#[test]
+fn range_limit_error_points_at_the_split() {
+    // #459: the range() cap names the workaround (two calls of 512 or fewer,
+    // the pattern the 1,000-tile roof uses) instead of only the refusal.
+    assert_eq!(
+        err("xs = [i for i in range(1000)]"),
+        "line 1: list comprehension: range count (1000) exceeds limit (512). \
+         Split into ranges of 512 or fewer, one call each"
+    );
+    assert_num_in(
+        "xs = [i for i in range(512)]\nys = [i for i in range(512)]\nv = len(ys)",
+        512.0,
+    );
+}
+
+#[test]
+fn boolean_limit_counts_every_tool_in_each_placement() {
+    let tools = "[box(1,1,1), box(1,1,1,at=(0,2,0))]";
+    let cut = |n| format!("p = box(1,1,1) | cut({tools},at=[(i+5,0,0) for i in range({n})])");
+    let msg = err(&cut(257));
+    assert!(msg.contains("2 tools x 257 placements") && msg.contains("batches of 256"), "{msg}");
+    assert_num_in(&format!("{}\nv = 1", cut(256)), 1.0);
 }

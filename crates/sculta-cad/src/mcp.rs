@@ -34,7 +34,7 @@ pub fn tools_list_json() -> Value {
         },
         {
             "name": "cad_import_step",
-            "description": "Import a STEP (.step/.stp) file into Sculta geometry (preserving analytic surfaces & colors) and optionally export to .glb/.png/.svg/.3mf/.stl/.obj/.step.",
+            "description": "Import a STEP (.step/.stp) file into Sculta geometry (preserving analytic surfaces & colors) and optionally export to .glb/.png/.svg/.3mf/.stl/.obj/.step. Check watertight, skipped_faces and open_parts. A requested export can contain incomplete geometry.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -295,6 +295,9 @@ fn tool_import_step(args: &Value, roots: &[PathBuf]) -> std::result::Result<Valu
     Ok(json!({
         "summary": imported.summary,
         "parts": parts,
+        "watertight": imported.is_watertight(),
+        "skipped_faces": imported.skipped_faces,
+        "open_parts": imported.open_parts,
         "exported": exported
     }))
 }

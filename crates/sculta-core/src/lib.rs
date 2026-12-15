@@ -12,6 +12,9 @@
 
 pub mod analytic;
 pub mod boolean;
+#[doc(hidden)]
+pub mod bvh4;
+mod cdt;
 pub mod curves;
 pub mod deform;
 pub mod export;
@@ -31,6 +34,7 @@ pub mod render;
 pub mod roots;
 pub mod scene;
 pub mod selector;
+pub(crate) mod simd;
 pub mod spatial;
 pub mod step_brep;
 pub mod units;
@@ -41,7 +45,7 @@ pub use analytic::{AnalyticSurface, SurfaceRef, MIN_ANALYTIC_CURVED_SEGS};
 pub use export_opts::{ExportSettings, GlbOptions};
 pub use features::{CylindricalFeature, MeshFeatures, PlanarRegion, WallThicknessReport};
 pub use invariants::{LintFinding, LintOptions, LintProfile, LintReport, LintSeverity, MeshInvariants};
-pub use mesh::{Face, LineageId, Material, Pivot, PolyMesh};
+pub use mesh::{DecalAnchor, Face, LineageId, Material, Pivot, PolyMesh, Tag, TangentMode, Texture};
 pub use roots::Roots;
 pub use scene::{Observation, Scene, SceneError};
 pub use selector::{EdgeSelector, FaceSelector};

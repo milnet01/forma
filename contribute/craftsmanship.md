@@ -1,9 +1,9 @@
 # Core Craftsmanship & Agent Piloting Blueprint
 
-- **Status:** Milestone #1 Implemented (Milestones #2–#5 Help Wanted)
+- **Status:** Milestone #1 implemented. Feedback welcome on milestones #2–#5.
 - **Target:** Core (`sculta-core` & `sculta-lang`)
 - **Core Impact:** Strictly zero ML weights, `< 5 ms` deterministic checks, `0` extra output tokens on clean `--critique` builds
-- **Design Review:** Required per feature PR (see [`CONTRIBUTING.md`](../CONTRIBUTING.md))
+- **Design Review:** Required for each feature. Share feedback through [GitHub Issues](https://github.com/wrong-nebula/sculta/issues).
 
 ---
 
@@ -21,7 +21,7 @@ Instead, split quality feedback into:
 
 1. **Deterministic Geometric Craftsmanship Critic (`sculta lint` / `--critique`, `invariants.rs` & `spatial.rs`) — ✅ Implemented:**
    - Emits **0 extra tokens** on clean `--critique` builds (`0.0%` FPR / `100.0%` recall verified across 28 reference + failure models; median `8.8 ms` end-to-end incl. eval).
-   - Flags `INVALID_SOLID`, `FLOATING_SHELL`, `DEGENERATE_FACES` (`> 0.5%`), `THIN_WALL` (`wall_proxy < 0.005`), `EXTREME_ASPECT` (`> 20:1`), `GRAZING_GAP` (scale-relative `5e-4 × pair_diag`), `PART_INTERSECTION`, and opt-in `RAW_BOX` (`--raw-box`).
+   - Flags `INVALID_SOLID`, `FLOATING_SHELL`, `DEGENERATE_FACES`, `THIN_WALL`, `EXTREME_ASPECT`, `OVERLAPPING_SHELLS`, `SELF_INTERSECTION`, `PART_INTERSECTION`, `GRAZING_GAP`, `CONTACT_CHECK_INCOMPLETE`, `SCULTA_BOOLEAN_APPROXIMATE`, `EMPTY_SCENE`, and opt-in `RAW_BOX` (`--raw-box`). See the profile thresholds in [the lint codes table](../docs/reference/cli.md#lint-codes).
    - **Next refinements:** upgrade `THIN_WALL` to build on `WallThicknessReport`'s inward-ray `min`/`p01` in `features.rs` (separating localized chamfer/lip knife-edges from true thin walls), reuse `boolean::check_self_intersections`, and add center-of-mass stability/tipping overhang checks.
    - **BVH-Accelerated Assembly Contact Graph (`spatial.rs`):** Computes exact pairwise part contacts (`INTERSECTING`, `CONTACT`, `NEAR_GAP`, `DISJOINT`) using `SpatialBvh` + strict-interior piercing witness & inward face-centroid winding disambiguation (distinguishing flush mating / exact pin-in-bore `CONTACT` from volumetric `INTERSECTING`). Exposed via `sculta lint [--json] [--raw-box]`, `sculta eval --critique`, MCP `inspect({ lint: true })`, and WASM/JS `session.lint()`. Semantic "missing hardware" judgment intentionally stays in **Layer B** (the host frontier LLM).
 

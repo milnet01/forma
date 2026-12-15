@@ -9,19 +9,7 @@ use crate::mesh::{edge_key, PolyMesh};
 use smallvec::{smallvec, SmallVec};
 use std::collections::HashMap;
 
-/// Subdivide edges longer than `max_edge_len` via midpoint triangle splitting (preserving watertightness).
-pub fn subdivide_for_deform(mesh: &PolyMesh, axis: char, steps: usize, op_id: u32) -> PolyMesh {
-    let steps = steps.clamp(1, 24);
-    let bb = mesh.aabb();
-    let sz = bb.size();
-    let axis_len = match axis {
-        'x' | 'X' => sz.x,
-        'y' | 'Y' => sz.y,
-        _ => sz.z,
-    };
-    let target_len = (axis_len / (steps as f64)).max(1e-4);
-
-    // Triangulate first so midpoint splits never create T-junctions across shared edges
+fn triangulate_for_deform(mesh: &PolyMesh, op_id: u32) -> PolyMesh {
     let mut cur = PolyMesh::new();
     cur.verts = mesh.verts.clone();
     cur.materials = mesh.materials.clone();
@@ -35,6 +23,23 @@ pub fn subdivide_for_deform(mesh: &PolyMesh, axis: char, steps: usize, op_id: u3
             cur.faces[nf].tags = f.tags.clone();
         }
     }
+    cur
+}
+
+/// Subdivide edges longer than `max_edge_len` via midpoint triangle splitting (preserving watertightness).
+pub fn subdivide_for_deform(mesh: &PolyMesh, axis: char, steps: usize, op_id: u32) -> PolyMesh {
+    let steps = steps.clamp(1, 24);
+    let bb = mesh.aabb();
+    let sz = bb.size();
+    let axis_len = match axis {
+        'x' | 'X' => sz.x,
+        'y' | 'Y' => sz.y,
+        _ => sz.z,
+    };
+    let target_len = (axis_len / (steps as f64)).max(1e-4);
+
+    // Triangulate first so midpoint splits never create T-junctions across shared edges
+    let mut cur = triangulate_for_deform(mesh, op_id);
 
     // Up to 4 uniform midpoint-refinement passes until longest edge <= target_len (capped at 40k tris)
     for _pass in 0..4 {
@@ -79,6 +84,126 @@ pub fn subdivide_for_deform(mesh: &PolyMesh, axis: char, steps: usize, op_id: u3
         cur = next;
     }
     cur
+}
+
+/// Refinement for deforms that move each slice across `axis` as one affine piece (twist, bend,
+/// taper, curve): a straight edge inside one slice stays straight, so the part only needs cuts at
+/// `steps - 1` evenly spaced planes across `axis`. A triangle that crosses planes is cut into
+/// convex pieces there, and a shared edge gets the same cut points from both sides, so the mesh
+/// stays watertight. A face inside one slab (a gear's end face) is left as it is. Fewer planes are
+/// used when the cuts would pass 40,000 triangles.
+fn subdivide_across_axis(mesh: &PolyMesh, axis: char, steps: usize, op_id: u32) -> PolyMesh {
+    let ax = match axis {
+        'x' | 'X' => 0,
+        'y' | 'Y' => 1,
+        _ => 2,
+    };
+    let coord = |v: Vec3| [v.x, v.y, v.z][ax];
+    let bb = mesh.aabb();
+    let (lo, len) = (coord(bb.min), coord(bb.size()));
+    let eps = 1e-9 * len.abs().max(1e-9);
+
+    let cur = triangulate_for_deform(mesh, op_id);
+
+    // The planes strictly between two axis coordinates, as a range of `planes`.
+    let between = |planes: &[f64], ta: f64, tb: f64| {
+        let start = planes.partition_point(|&q| q <= ta.min(tb) + eps);
+        let end = planes.partition_point(|&q| q < ta.max(tb) - eps);
+        start..end.max(start)
+    };
+    let span = |m: &PolyMesh, f: &[usize]| {
+        let t = [coord(m.verts[f[0]]), coord(m.verts[f[1]]), coord(m.verts[f[2]])];
+        (t[0].min(t[1]).min(t[2]), t[0].max(t[1]).max(t[2]))
+    };
+    // Each crossed plane adds at most two triangles. A cut through an existing vertex adds one.
+    let mut planes: Vec<f64> = Vec::new();
+    for slabs in (1..=steps.clamp(1, 24)).rev() {
+        planes = (1..slabs).map(|k| lo + len * k as f64 / slabs as f64).collect();
+        let tris: usize = cur
+            .faces
+            .iter()
+            .map(|f| {
+                let (t0, t1) = span(&cur, &f.verts);
+                2 * between(&planes, t0, t1).len() + 1
+            })
+            .sum();
+        if tris <= 40_000 {
+            break;
+        }
+    }
+    if planes.is_empty() {
+        return cur;
+    }
+
+    let mut out = PolyMesh::new();
+    out.verts = cur.verts.clone();
+    out.materials = cur.materials.clone();
+    out.smooth_angle_deg = cur.smooth_angle_deg;
+    out.weighted_normals = cur.weighted_normals;
+    out.pivot = cur.pivot;
+    // The cut points of an edge are consecutive vertices, in rising axis coordinate; keep the first.
+    let mut first_cut: HashMap<(usize, usize), usize> = HashMap::new();
+    let mut ring: Vec<(usize, f64)> = Vec::new();
+    let mut bounds: Vec<f64> = Vec::new();
+    let mut piece: Vec<usize> = Vec::new();
+    let mut tris: Vec<[usize; 3]> = Vec::new();
+    for f in &cur.faces {
+        let v = [f.verts[0], f.verts[1], f.verts[2]];
+        let (t0, t1) = span(&cur, &f.verts);
+        let crossed = between(&planes, t0, t1);
+        tris.clear();
+        if crossed.is_empty() {
+            tris.push(v);
+        } else {
+            // The triangle's boundary with its cut points, each with its axis coordinate.
+            ring.clear();
+            for k in 0..3 {
+                let (a, b) = (v[k], v[(k + 1) % 3]);
+                let (ta, tb) = (coord(cur.verts[a]), coord(cur.verts[b]));
+                ring.push((a, ta));
+                let cut = between(&planes, ta, tb);
+                if cut.is_empty() {
+                    continue;
+                }
+                let first = *first_cut.entry(edge_key(a, b)).or_insert_with(|| {
+                    let (lo_p, hi_p, lo_t, hi_t) = if ta <= tb {
+                        (cur.verts[a], cur.verts[b], ta, tb)
+                    } else {
+                        (cur.verts[b], cur.verts[a], tb, ta)
+                    };
+                    let first = out.verts.len();
+                    for &q in &planes[cut.clone()] {
+                        out.verts.push(lo_p + (hi_p - lo_p) * ((q - lo_t) / (hi_t - lo_t)));
+                    }
+                    first
+                });
+                let ids = (first..first + cut.len()).zip(planes[cut].iter().copied());
+                if ta <= tb {
+                    ring.extend(ids);
+                } else {
+                    ring.extend(ids.rev());
+                }
+            }
+            // Each slab holds the ring points within it, in ring order: a convex polygon to fan.
+            bounds.clear();
+            bounds.push(t0);
+            bounds.extend_from_slice(&planes[crossed]);
+            bounds.push(t1);
+            for w in bounds.windows(2) {
+                piece.clear();
+                piece.extend(ring.iter().filter(|&&(_, t)| t >= w[0] - eps && t <= w[1] + eps).map(|&(id, _)| id));
+                for i in 1..piece.len().saturating_sub(1) {
+                    tris.push([piece[0], piece[i], piece[i + 1]]);
+                }
+            }
+        }
+        for t in &tris {
+            let nf = out.add_face(SmallVec::from_slice(t), op_id, None);
+            out.faces[nf].mat_id = f.mat_id;
+            out.faces[nf].tags = f.tags.clone();
+        }
+    }
+    out
 }
 
 /// True normal-offset Solidify modifier (angle-weighted vertex pseudonormals + miter clamping).
@@ -214,6 +339,7 @@ pub fn solidify_mesh(
     let mut dir_count: std::collections::BTreeMap<(usize, usize), usize> =
         std::collections::BTreeMap::new();
     let mut has_pinched_face = false;
+    let mut turned_inside_out = false;
     for &fi in &keep_faces {
         let f = &mesh.faces[fi];
         let k = f.verts.len();
@@ -295,6 +421,18 @@ pub fn solidify_mesh(
             let a = f.verts[ci];
             let b = f.verts[(ci + 1) % k];
             *dir_count.entry((a, b)).or_insert(0) += 1;
+
+            // A rim can fold past the axis without flipping a face normal or
+            // producing a detectable intersection. Check before welding changes
+            // vertex IDs, but preserve the existing intersection error below.
+            if !turned_inside_out && inner_fac != 0.0 {
+                let orig = mesh.verts[b] - mesh.verts[a];
+                let len_sq = orig.len_sq();
+                let ia = inner_map[a].expect("kept-face vertex mapped to inner shell");
+                let ib = inner_map[b].expect("kept-face vertex mapped to inner shell");
+                turned_inside_out = len_sq >= 1e-18
+                    && (out.verts[ib] - out.verts[ia]).dot(orig) < -1e-9 * len_sq;
+            }
         }
     }
 
@@ -319,6 +457,11 @@ pub fn solidify_mesh(
     if out.faces.len() <= 8_000 && crate::boolean::has_self_intersections(&out) {
         return Err(format!(
             "solidify thickness ({thickness}) produces a self-intersecting shell; reduce thickness"
+        ));
+    }
+    if turned_inside_out {
+        return Err(format!(
+            "solidify thickness ({thickness}) turns the inner wall inside out. Reduce the thickness"
         ));
     }
     Ok(out)
@@ -885,7 +1028,7 @@ pub fn deform_simple(
     };
 
     // Subdivide along longitudinal axis for smooth curvature
-    let mut out = subdivide_for_deform(mesh, axis, auto_steps, op_id);
+    let mut out = subdivide_across_axis(mesh, axis, auto_steps, op_id);
     let bb = out.aabb();
     let c = bb.center();
     let sz = bb.size();
@@ -985,7 +1128,7 @@ pub fn deform_curve(
     if path.len() > 256 {
         return Err("deform_curve exceeds 256 path points".into());
     }
-    let mut out = subdivide_for_deform(mesh, axis, path.len().clamp(8, 24), op_id);
+    let mut out = subdivide_across_axis(mesh, axis, path.len().clamp(8, 24), op_id);
     let bb = out.aabb();
     let c = bb.center();
     let sz = bb.size();

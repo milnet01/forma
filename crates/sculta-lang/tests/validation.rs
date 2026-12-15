@@ -21,6 +21,22 @@ fn compact_err(src: &str) -> String {
 }
 
 #[test]
+fn pipe_reports_physical_lines_after_multiline_strings() {
+    assert_eq!(
+        pipe_err("label = \"first\nsecond\nthird\"\nvalue = 1 % 0"),
+        "line 4: arithmetic: '%' by zero"
+    );
+    assert_eq!(
+        pipe_err("label = 'first\r\nsecond'\r\n@"),
+        "line 3: unexpected character '@'"
+    );
+    assert_eq!(
+        pipe_err("label = 'first\nsecond'\nother = \"missing\nclose"),
+        "line 3: unterminated string literal"
+    );
+}
+
+#[test]
 fn pipe_rejects_extra_positional_arguments() {
     for src in [
         "p = box(1,1,1,1,1)",
@@ -114,6 +130,37 @@ fn pipe_valid_deform_argument_forms_still_shape_the_part() {
 }
 
 #[test]
+fn pipe_deform_refines_only_faces_that_cross_the_axis() {
+    // A twist about z turns each slice z = const rigidly, so a gear's end faces stay as they are,
+    // and subdivs= sets how finely the flanks are cut along z.
+    fn part(src: &str) -> std::sync::Arc<sculta_core::mesh::PolyMesh> {
+        let mut s = Scene::new();
+        s.strict_manifold = true;
+        if let Err(e) = eval_script(&mut s, Dialect::Pipe, src) {
+            panic!("valid script rejected: {src} -> {e}");
+        }
+        let Ok(g) = s.get_part("g") else {
+            panic!("no part g after: {src}");
+        };
+        std::sync::Arc::clone(g)
+    }
+    fn end_face_tris(m: &sculta_core::mesh::PolyMesh) -> usize {
+        let z0 = m.aabb().min.z;
+        (0..m.faces.len())
+            .filter(|&fi| m.faces[fi].verts.iter().all(|&v| (m.verts[v].z - z0).abs() < 1e-9))
+            .map(|fi| m.triangulate_face(fi).len())
+            .sum()
+    }
+    let gear = "g = gear(20, module=2, h=10)";
+    let twisted = |sd: usize| part(&format!("{gear} | deform(\"twist\", axis=z, angle=7.676, subdivs={sd})"));
+    let flat = end_face_tris(&part(gear));
+    let (coarse, fine) = (twisted(2), twisted(24));
+    assert_eq!(end_face_tris(&coarse), flat, "end faces were refined");
+    assert_eq!(end_face_tris(&fine), flat, "end faces were refined");
+    assert!(coarse.faces.len() < fine.faces.len(), "subdivs=2 gave {} triangles, subdivs=24 {}", coarse.faces.len(), fine.faces.len());
+}
+
+#[test]
 fn pipe_rejects_a_second_expression_on_the_same_line() {
     for (src, tok) in [
         ("x = 5 [2]", "'['"),
@@ -134,6 +181,21 @@ fn pipe_rejects_a_second_expression_on_the_same_line() {
     eval_script(&mut s, Dialect::Pipe, "a = box(1,1,1); b = box(2,2,2)\nc = sphere(1)").unwrap();
     assert!(eval_script(&mut s, Dialect::Pipe, "d = box(1,1,1) [2]").is_err());
     assert_eq!(s.part_names(), vec!["a".to_string(), "b".to_string(), "c".to_string()]);
+}
+
+#[test]
+fn pipe_comments_start_with_hash() {
+    // What SKILL.md and docs/reference/language-and-formats.md say about comments.
+    let mut s = Scene::new();
+    s.strict_manifold = true;
+    let src = "# a whole-line comment\nbase = box(4, 2, 0.4)  # after a statement\nlid = box(1, 1, 1)\n  # between pipe steps\n  | mat(\"lid #2\")";
+    eval_script(&mut s, Dialect::Pipe, src).expect("hash comments");
+    assert_eq!(s.part_names(), vec!["base".to_string(), "lid".to_string()]);
+    assert_eq!(s.get_part("lid").expect("lid part").materials[0].name, "lid #2", "a # inside a string is not a comment");
+
+    for src in ["// a comment\nb = box(1,1,1)", "/* a comment */\nb = box(1,1,1)"] {
+        assert!(pipe_err(src).starts_with("line 1:"), "{src:?} must not parse as a comment");
+    }
 }
 
 #[test]
@@ -252,9 +314,22 @@ fn valid_mirror_and_align_axes_act_on_that_axis() {
 }
 
 #[test]
+fn pipe_camera_and_light_names_point_to_the_render_step() {
+    for src in ["camera()", "cam = camera(fov=30)", "light()", "sun()", "key = area_light(ev=1)", "p = box(1,1,1) | light()"] {
+        let e = pipe_err(src);
+        assert!(e.contains("sculta render --camera") && e.contains("Jolteon") && !e.contains("did you mean"), "{src} -> {e}");
+        assert!(e.contains("accepted:") && e.lines().count() == 1, "{src} -> {e}");
+    }
+}
+
+#[test]
 fn pipe_unknown_names_get_a_suggestion_and_the_accepted_list() {
     let e = pipe_err("p = bx(1,1,1)");
     assert!(e.contains("unknown function 'bx'") && e.contains("did you mean 'box'") && e.contains("accepted:"), "{e}");
+    let mut seen = std::collections::HashSet::new();
+    let accepted = e.split("accepted: ").nth(1).unwrap_or_default().split(", ");
+    let repeated: Vec<&str> = accepted.filter(|name| !seen.insert(*name)).collect();
+    assert!(repeated.is_empty(), "names listed twice: {repeated:?} in {e}");
     let e = pipe_err("p = box(1,1,1) | bevell(all, 0.1)");
     assert!(e.contains("unknown pipeline op 'bevell'") && e.contains("did you mean 'bevel'"), "{e}");
     assert!(e.contains("accepted:") && e.contains("bevel") && e.lines().count() == 1, "{e}");
@@ -267,6 +342,34 @@ fn pipe_unknown_names_get_a_suggestion_and_the_accepted_list() {
 }
 
 #[test]
+fn pipe_load_of_a_step_file_names_the_sculta_cad_import() {
+    // Core load() reads .glb, .obj and .stl. STEP import lives in the opt-in sculta-cad, so the
+    // error names the command that turns the file into something load() reads.
+    for ext in ["step", "STP"] {
+        let path = std::env::temp_dir().join(format!("sculta_load_step_{}.{ext}", std::process::id()));
+        std::fs::write(&path, "ISO-10303-21;\nEND-ISO-10303-21;\n").expect("write the STEP file");
+        let e = pipe_err(&format!("p = load({:?})", path.to_string_lossy()));
+        let _ = std::fs::remove_file(&path);
+        assert!(e.contains("(supported: .glb, .obj, .stl)"), "{e}");
+        assert!(e.contains("sculta-cad import-step"), "{e}");
+    }
+}
+
+#[test]
+fn sandbox_step_load_points_to_a_glb_without_requesting_a_step_upload() {
+    let mut scene = Scene::new();
+    scene.allow_fs_import = false;
+    for ext in ["STEP", "stp"] {
+        let src = format!("p = load(\"plate.{ext}\")");
+        let err = eval_script(&mut scene, Dialect::Pipe, &src).unwrap_err();
+        assert!(err.contains("filesystem import disabled") && err.contains("sculta-cad import-step"), "{err}");
+        assert!(!err.contains("upload 'plate."), "{err}");
+    }
+    let err = eval_script(&mut scene, Dialect::Pipe, "p = load(\"plate.glb\")").unwrap_err();
+    assert!(err.contains("upload 'plate.glb'") && !err.contains("sculta-cad"), "{err}");
+}
+
+#[test]
 fn pipe_surfaces_kernel_refusals_by_operation_name() {
     assert!(pipe_err("p = text3d(\"A\u{e7}\", height=0.5, depth=0.1)").contains("text3d: unsupported character"));
     assert!(pipe_err("p = revolve([(0,0),(1,0),(-0.5,1),(0,1)])").contains("negative radius"));
@@ -275,6 +378,21 @@ fn pipe_surfaces_kernel_refusals_by_operation_name() {
     assert!(pipe_err("p = box(2,2,1) | extrude(top, -2)").contains("extrude:"));
     assert!(pipe_err("p = tube([(0,0,0),(1,0,0),(0,0.05,0)], r=0.2)").contains("tube:"));
     assert!(pipe_err("p = box(2,2,2) | cut(box(3,3,3))").contains("empty result"));
+}
+
+#[test]
+fn pipe_open_imported_surface_points_to_solidify() {
+    // A one-triangle OBJ has three boundary edges and no cutter: the hint must not talk about one.
+    let mut s = Scene::new();
+    s.strict_manifold = true;
+    s.insert_asset("sheet.obj", b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n".to_vec());
+    let load = r#"p = load("sheet.obj")"#;
+    let e = eval_script(&mut s, Dialect::Pipe, load).unwrap_err();
+    assert!(e.contains("B=3") && e.contains("| solidify(t)") && !e.contains("cutter"), "{e}");
+    assert!(s.part_names().is_empty());
+
+    eval_script(&mut s, Dialect::Pipe, &format!("{load} | solidify(0.05)")).unwrap();
+    assert_eq!(s.part_names(), ["p"]);
 }
 
 #[test]
@@ -463,6 +581,24 @@ fn valid_primitive_axes_orient_the_part() {
 }
 
 #[test]
+fn pipe_clamps_zero_loft_segments_without_enabling_exact_mode() {
+    let rings = "[(0,[(0,0),(4,0),(4,4),(0,4)]),(5,[(0,0),(4,0),(2,4)])]";
+    let mut scene = Scene::new();
+    scene.strict_manifold = true;
+    let obs = eval_script(
+        &mut scene,
+        Dialect::Pipe,
+        &format!("p = loft({rings}, segs=0)"),
+    )
+    .expect("mixed rings should resample at the minimum count");
+    assert!(obs.warnings.iter().any(|w| w.contains("segs=0 clamped to 8")));
+    assert_eq!(scene.get_part("p").expect("loft").verts.len(), 16);
+
+    let err = pipe_err(&format!("p = loft({rings}, exact=true)"));
+    assert!(err.contains("same vertex count"), "{err}");
+}
+
+#[test]
 fn pipe_rejects_duplicate_loft_elevations() {
     let e = pipe_err(
         "p = loft([(0,[(-1,-1),(1,-1),(1,1),(-1,1)]),(1,[(-1,-1),(1,-1),(1,1),(-1,1)]),(1,[(-1,-1),(1,-1),(1,1),(-1,1)])])",
@@ -518,6 +654,25 @@ fn pipe_spec_kwargs_extrude2d_z0_and_readable_syntax_errors() {
     // Parser syntax errors use readable token descriptions, not internal enum names.
     let err = pipe_err("a = box(1, 1");
     assert!(err.contains("expected ')'") && err.contains("end of input"), "err={err}");
+}
+
+#[test]
+fn pipe_nesting_limit_names_the_depth_a_script_can_write() {
+    let err = pipe_err(&format!("x = {}1{}", "(".repeat(200), ")".repeat(200)));
+    let deep: usize = err
+        .split("about ")
+        .nth(1)
+        .and_then(|rest| rest.split(" deep").next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("no 'about N deep' in: {err}"));
+    for (open, close) in [("(", ")"), ("[", "]"), ("abs(", ")")] {
+        let nested = |n: usize| format!("x = {}1{}", open.repeat(n), close.repeat(n));
+        let mut s = Scene::new();
+        if let Err(e) = eval_script(&mut s, Dialect::Pipe, &nested(deep)) {
+            panic!("{deep} levels of {open} should evaluate: {e}");
+        }
+        assert!(pipe_err(&nested(deep + 1)).contains("nesting exceeds limit"), "{open} x {}", deep + 1);
+    }
 }
 
 #[test]
@@ -787,4 +942,113 @@ fn pipe_text3d_custom_font_via_asset_and_strict_mode() {
     )
     .unwrap_err();
     assert!(err.contains("filesystem import disabled"), "{err}");
+}
+
+#[test]
+fn pipe_warns_when_mat_with_only_a_name_does_not_reuse_the_material() {
+    let eval = |s: &mut Scene, src: &str| {
+        eval_script(s, Dialect::Pipe, src)
+            .unwrap()
+            .warnings
+            .join(" | ")
+    };
+    let wood = "a = box(1,1,1) | mat(\"wood\", color=(0.6,0.4,0.2))";
+
+    // mat("wood") with only the name makes a second, grey "wood"; the export would carry both.
+    let mut s = Scene::new();
+    s.strict_manifold = true;
+    let w = eval(
+        &mut s,
+        &format!("{wood}\nb = box(1,1,1, at=(2,0,0)) | mat(\"wood\")"),
+    );
+    assert!(w.contains("line 2: mat(\"wood\") with only a name creates a default material. To reuse the material on a"), "{w}");
+    assert_eq!(
+        s.part_names(),
+        vec!["a".to_string(), "b".to_string()],
+        "a warning, not an error"
+    );
+
+    // In either order, on one part, in the call form, and in a later eval of the same scene.
+    for (setup, src, owner) in [
+        ("", "b = box(1,1,1) | mat(\"wood\")\na = box(1,1,1, at=(2,0,0)) | mat(\"wood\", color=(0.6,0.4,0.2))", "on a"),
+        ("", "c = box(1,1,1) | mat(\"wood\", color=(1,0,0), faces=\"top\") | mat(\"wood\", faces=\"side\")", "on c"),
+        ("", "a = box(1,1,1) | mat(\"wood\", color=(0.6,0.4,0.2))\nb = mat(box(1,1,1, at=(2,0,0)), \"wood\")", "on a"),
+        (wood, "b = box(1,1,1, at=(2,0,0)) | mat(\"wood\")", "on a"),
+    ] {
+        let mut s = Scene::new();
+        if !setup.is_empty() {
+            eval(&mut s, setup);
+        }
+        let w = eval(&mut s, src);
+        assert!(w.contains("with only a name") && w.contains(owner), "{src:?} -> {w}");
+    }
+
+    let repeated =
+        format!("{wood}\nb = box(1,1,1) | mat(\"wood\")\nc = box(1,1,1) | material(name=\"wood\")");
+    let w = eval(&mut Scene::new(), &repeated);
+    assert_eq!(w.matches("with only a name").count(), 1, "{w}");
+
+    // Only definitions referenced by final faces count.
+    for edit in [
+        r#"mat("wood") | mat("steel")"#,
+        r#"mat("wood", faces="missing")"#,
+        "mat(\"wood\")\ndel(\"b\")",
+        "mat(\"wood\")\na = box(1,1,1)",
+    ] {
+        let w = eval(
+            &mut Scene::new(),
+            &format!("{wood}\nb = box(1,1,1) | {edit}"),
+        );
+        assert!(!w.contains("with only a name"), "{edit:?} -> {w}");
+    }
+
+    // Repeated arguments, name-only twice, other names, a redefined part and palette
+    // variants of one name (a macro taking a colour) stay quiet.
+    for src in [
+        "a = box(1,1,1) | mat(\"mat\", color=(1,0,0))\nb = box(1,1,1) | mat()",
+        "a = box(1,1,1) | mat(\"wood\", color=(0.6,0.4,0.2))\nb = box(1,1,1, at=(2,0,0)) | mat(\"wood\", color=(0.6,0.4,0.2))",
+        "a = box(1,1,1) | mat(\"wood\")\nb = box(1,1,1, at=(2,0,0)) | mat(\"wood\")",
+        "a = box(1,1,1) | mat(\"wood\", color=(0.6,0.4,0.2))\nb = box(1,1,1, at=(2,0,0)) | mat(\"steel\")",
+        "a = box(1,1,1) | mat(\"wood\", color=(0.6,0.4,0.2))\na = box(1,1,1) | mat(\"wood\")",
+        "def book(c) = box(1,1,1) | mat(\"book\", color=c)\nb1 = book((1,0,0))\nb2 = book((0,0,1)) | move(2,0,0)",
+    ] {
+        let w = eval(&mut Scene::new(), src);
+        assert!(!w.contains("mat("), "{src:?} -> {w}");
+    }
+
+    // A later eval that assigns no material does not repeat the warning.
+    let w = eval(&mut s, "d = sphere(0.5, at=(4,0,0))");
+    assert!(!w.contains("mat("), "{w}");
+}
+
+#[test]
+fn both_dialects_accept_a_single_leading_bom() {
+    for (dialect, src) in [
+        (Dialect::Pipe, "\u{feff}p = box(1,2,3)"),
+        (Dialect::Compact, "\u{feff}new p box 1 2 3"),
+    ] {
+        let mut scene = Scene::new();
+        eval_script(&mut scene, dialect, src).unwrap();
+        assert_eq!(scene.part_names(), ["p"]);
+    }
+
+    assert!(pipe_err("\u{feff}\u{feff}p = box(1,2,3)").contains("line 1:"));
+    assert!(pipe_err("p = box(1,2,3)\n\u{feff}q = p").contains("line 2:"));
+    assert!(compact_err("new p box 1 2 3\n\u{feff}del p").contains("line 2:"));
+}
+
+#[test]
+fn box_errors_state_the_exclusive_dimension_minimum() {
+    let mut scene = Scene::new();
+    for err in [
+        pipe_err("p = box(1e-12, 1, 1)"),
+        compact_err("new p box 1 1e-9 1"),
+        scene
+            .add_box("p", 1.0, 1.0, 1e-9, sculta_core::math::Vec3::ZERO)
+            .unwrap_err()
+            .to_string(),
+    ] {
+        assert!(err.contains("box requires finite dimensions > 1e-9"), "{err}");
+        assert!(err.contains("sx=") && err.contains("sy=") && err.contains("sz="), "{err}");
+    }
 }

@@ -124,8 +124,10 @@ fn glb_import_ignores_base_color_alpha_for_opaque_materials() {
 #[test]
 fn remesh_voxel_handles_huge_and_infinite_voxel_size() {
     let b = make_box(1.0, 1.0, 1.0, 1);
-    let r_inf = remesh_voxel(&b, f64::INFINITY, 1).expect("inf voxel size must not panic");
-    assert!(!r_inf.faces.is_empty());
+    // Reject non-finite sizes and clamp huge finite sizes.
+    for vs in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+        assert!(remesh_voxel(&b, vs, 1).is_err(), "{vs} must be rejected");
+    }
 
     let mut s = Scene::new();
     let obs = eval_script(&mut s, Dialect::Pipe, "p = box(1, 1, 1) | remesh(1e308)")
@@ -440,6 +442,31 @@ fn issue_83_subsurf_levels_and_bevel_width_emit_clamp_warnings() {
         obs_c.warnings.iter().any(|w| w.contains("subsurf: levels=6 clamped to 4")),
         "compact subdiv should warn: {:?}",
         obs_c.warnings
+    );
+}
+
+#[test]
+fn vertical_bevel_reaches_half_the_shortest_footprint_edge() {
+    // A 6 mm thick plate rounded by 3 mm has full semicircular ends (a stadium footprint).
+    let mut s = Scene::new();
+    s.strict_manifold = true;
+    let obs = eval_script(&mut s, Dialect::Pipe, "plate = box(60, 6, 90) | bevel(vertical, 3, segs=4)").unwrap();
+    assert!(obs.warnings.is_empty(), "radius 3 fits a 6 mm edge: {:?}", obs.warnings);
+    let inv = MeshInvariants::compute(s.get_part("plate").unwrap());
+    assert!(inv.watertight, "{inv:?}");
+    // 54 x 6 rectangle plus two half 16-gons of radius 3 (4 segments per corner), times 90.
+    let ends = 0.5 * 16.0 * 9.0 * (2.0 * std::f64::consts::PI / 16.0).sin();
+    let expected = (54.0 * 6.0 + ends) * 90.0;
+    assert!((inv.volume - expected).abs() < 1e-6 * expected, "volume {} expected {expected}", inv.volume);
+
+    // Past half the edge it still warns, and says it stopped at the half.
+    let mut s_hi = Scene::new();
+    s_hi.strict_manifold = true;
+    let obs_hi = eval_script(&mut s_hi, Dialect::Pipe, "plate = box(60, 6, 90) | bevel(vertical, 3.5, segs=4)").unwrap();
+    assert!(
+        obs_hi.warnings.iter().any(|w| w.contains("bevel: width=3.5 clamped to 3.0000")),
+        "{:?}",
+        obs_hi.warnings
     );
 }
 
@@ -886,4 +913,190 @@ fn gpu_instance_rotation_uses_accessor_stride_and_parent_transform() {
     assert_eq!(parts.len(), 2);
     assert_eq!(parts[0].1.aabb().max.x, 12.0);
     assert_eq!(parts[1].1.aabb().min.x, 8.0);
+}
+
+#[test]
+fn default_part_follows_surviving_assignments_across_history() {
+    let mut s = Scene::new();
+    eval_script(
+        &mut s,
+        Dialect::Pipe,
+        "z = box(1,1,1)\na = box(2,2,2)\ntmp = box(3,3,3)",
+    ).unwrap();
+    s.checkpoint("before");
+    eval_script(&mut s, Dialect::Pipe, r#"del("tmp")"#).unwrap();
+    assert_eq!(s.last_part_name(), Some("a"));
+    eval_script(&mut s, Dialect::Pipe, "z = box(4,4,4)").unwrap();
+    assert_eq!(s.last_part_name(), Some("z"));
+    s.undo().unwrap();
+    assert_eq!(s.last_part_name(), Some("a"));
+    s.rollback("before").unwrap();
+    assert_eq!(s.last_part_name(), Some("tmp"));
+    let mut mapped = s.map_world_vertices(|v| v);
+    for (name, expected) in [("tmp", Some("a")), ("a", Some("z")), ("z", None)] {
+        mapped.remove_part(name).unwrap();
+        assert_eq!(mapped.last_part_name(), expected);
+    }
+}
+
+#[test]
+fn one_undo_per_eval_even_with_scripted_rollbacks() {
+    for (dialect, rollback) in [
+        (Dialect::Pipe, "rollback(\"empty\")\nrollback(\"empty\")"),
+        (Dialect::Compact, "rb empty\nrb empty"),
+    ] {
+        let mut s = Scene::new();
+        s.checkpoint("empty");
+        for i in 1..=64 {
+            eval_script(&mut s, Dialect::Pipe, &format!("p = box({i},1,1)")).unwrap();
+        }
+        eval_script(&mut s, dialect, rollback).unwrap();
+        assert!(s.part_names().is_empty());
+        for i in (1..=64).rev() {
+            s.undo().unwrap();
+            assert!((s.get_invariants("p").unwrap().volume - f64::from(i)).abs() < 1e-9);
+        }
+        assert!(s.undo().is_err());
+    }
+}
+
+/// Every mesh node of a GLB as "ancestor/.../name", read from the glTF JSON chunk.
+fn glb_mesh_node_paths(glb: &[u8]) -> Option<Vec<String>> {
+    let len = u32::from_le_bytes(glb.get(12..16)?.try_into().ok()?) as usize;
+    let doc: serde_json::Value = serde_json::from_slice(glb.get(20..20 + len)?).ok()?;
+    let nodes = doc["nodes"].as_array()?;
+    let mut out = Vec::new();
+    let mut stack = Vec::new();
+    for n in doc["scenes"][0]["nodes"].as_array()? {
+        stack.push((n.as_u64()? as usize, String::new()));
+    }
+    while let Some((i, prefix)) = stack.pop() {
+        let path = format!("{prefix}{}", nodes.get(i)?["name"].as_str().unwrap_or("?"));
+        if nodes[i].get("mesh").is_some() {
+            out.push(path.clone());
+        }
+        for c in nodes[i]["children"].as_array().into_iter().flatten() {
+            stack.push((c.as_u64()? as usize, format!("{path}/")));
+        }
+    }
+    out.sort();
+    Some(out)
+}
+
+#[test]
+fn load_scene_keeps_the_group_parents_of_each_part() {
+    let mut source = Scene::new();
+    eval_script(
+        &mut source,
+        Dialect::Pipe,
+        "_p = box(1,2,1)\na = _p | group(\"house/floor\")\nb = _p | move(3,0,0)\ngroup(\"house/roof\", [\"b\"])\nc = box(1,1,1, at=(6,0,0))",
+    )
+    .unwrap();
+    let exported = source.export_scene_glb_bytes(true).unwrap();
+    assert_eq!(glb_mesh_node_paths(&exported).unwrap(), ["c", "house/floor/a", "house/roof/b"]);
+
+    // Loading the scene back and exporting it again keeps every parent node.
+    let mut reloaded = Scene::new();
+    // An incoming root node must also clear an old group on a replaced part.
+    eval_script(&mut reloaded, Dialect::Pipe, r#"c = box(1,1,1) | group("old")"#).unwrap();
+    reloaded.insert_asset("house.glb", exported);
+    eval_script(&mut reloaded, Dialect::Pipe, "load_scene(\"house.glb\")").unwrap();
+    assert_eq!(reloaded.part_group("a"), Some("house/floor"), "load_scene dropped the parent nodes");
+    assert_eq!(reloaded.part_group("b"), Some("house/roof"));
+    assert_eq!(reloaded.part_group("c"), None);
+    let again = reloaded.export_scene_glb_bytes(true).unwrap();
+    assert_eq!(glb_mesh_node_paths(&again).unwrap(), ["c", "house/floor/a", "house/roof/b"]);
+
+    // A file from another tool: named ancestors form the path, an unnamed one is skipped, and its
+    // translation still reaches the world-space geometry.
+    let positions = [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+        .into_iter()
+        .flat_map(f32::to_le_bytes)
+        .collect::<Vec<_>>();
+    let json = r#"{
+        "asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,4]}],
+        "nodes":[{"name":"Scene","children":[1]},{"translation":[5,0,0],"children":[2]},
+                 {"name":"arm","children":[3]},{"name":"hand","mesh":0},{"name":"free","mesh":0}],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+        "buffers":[{"byteLength":36}],"bufferViews":[{"buffer":0,"byteLength":36}],
+        "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}]
+    }"#;
+    let mut other = Scene::new();
+    other.strict_manifold = false; // one open triangle
+    other.insert_asset("arm.glb", make_glb(json, &positions));
+    eval_script(&mut other, Dialect::Pipe, "load_scene(\"arm.glb\", yup=false)").unwrap();
+    assert_eq!(other.part_group("hand"), Some("Scene/arm"));
+    assert_eq!(other.part_group("free"), None);
+    assert_eq!(other.get_part("hand").unwrap().aabb().min.x, 5.0);
+    assert_eq!(glb_mesh_node_paths(&other.export_scene_glb_bytes(true).unwrap()).unwrap(), ["Scene/arm/hand", "free"]);
+}
+
+fn arm_fixture() -> (&'static str, Vec<u8>) {
+    let positions = [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+        .into_iter().flat_map(f32::to_le_bytes).collect::<Vec<_>>();
+    let json = r#"{
+        "asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],
+        "nodes":[{"name":"body","children":[1],"translation":[3,0,0]},
+                 {"name":"arm","children":[2],"matrix":[0,1,0,0,-1,0,0,0,0,0,1,0,0,2,0,1]},
+                 {"name":"hand","mesh":0}],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+        "buffers":[{"byteLength":36}],"bufferViews":[{"buffer":0,"byteLength":36}],
+        "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}]
+    }"#;
+    (json, positions)
+}
+
+#[test]
+fn load_scene_frames_preserves_local_axes_after_world_edit() {
+    let (json, positions) = arm_fixture();
+    let mut scene = Scene::new();
+    scene.strict_manifold = false; // open triangle
+    scene.insert_asset("arm.glb", make_glb(json, &positions));
+    eval_script(&mut scene, Dialect::Pipe, r#"load_scene("arm.glb", frames=true)
+hand = hand | move(1,0,0)"#).unwrap();
+    let bytes = scene.export_scene_glb_bytes(true).unwrap();
+    let len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    let doc: serde_json::Value = serde_json::from_slice(&bytes[20..20 + len]).unwrap();
+    let arm = doc["nodes"].as_array().unwrap().iter().find(|n| n["name"] == "arm").unwrap();
+    assert_eq!(arm["translation"], serde_json::json!([0.0, 2.0, 0.0]));
+    assert!((arm["rotation"][2].as_f64().unwrap().abs() - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-6);
+    assert!((read_glb_bytes(&bytes).unwrap().aabb().min.x - 3.0).abs() < 1e-6);
+    for invalid in [r#""scale":[1,2,1]"#, r#""scale":[-1,1,1]"#, r#""scale":[1,1,0]"#,
+                    r#""matrix":[1,0,0,0,0.2,1,0,0,0,0,1,0,0,0,0,1]"#] {
+        let bad = json.replace(r#""translation":[3,0,0]"#, invalid).replace("body", "new");
+        scene.insert_asset("bad.glb", make_glb(&bad, &positions));
+        let err = eval_script(&mut scene, Dialect::Pipe, r#"load_scene("bad.glb", frames=true)"#).unwrap_err();
+        assert!(err.contains("rigid"), "{err}");
+        assert_eq!(bytes, scene.export_scene_glb_bytes(true).unwrap());
+    }
+}
+
+#[test]
+fn load_scene_frames_combine_a_world_pivot_with_imported_axes() {
+    let (json, positions) = arm_fixture();
+    let mut s = Scene::new();
+    s.strict_manifold = false;
+    s.insert_asset("arm.glb", make_glb(json, &positions));
+    eval_script(&mut s, Dialect::Pipe, r#"load_scene("arm.glb", frames=true)"#).unwrap();
+    let original = s.export_scene_glb_bytes(true).unwrap();
+    eval_script(&mut s, Dialect::Pipe, r#"group("body/arm", "hand", pivot=(4,0,3))"#).unwrap();
+    let bytes = s.export_scene_glb_bytes(true).unwrap();
+    let len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    let doc: serde_json::Value = serde_json::from_slice(&bytes[20..20 + len]).unwrap();
+    let arm = doc["nodes"].as_array().unwrap().iter().find(|n| n["name"] == "arm").unwrap();
+    // New world point (4,3,0) in glTF, relative to body at (3,0,0).
+    assert_eq!(arm["translation"], serde_json::json!([1.0, 3.0, 0.0]));
+    assert!((arm["rotation"][2].as_f64().unwrap().abs() - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-6);
+    let bb = read_glb_bytes(&bytes).unwrap().aabb();
+    assert!((bb.min - Vec3::new(2., 0., 2.)).len() < 1e-6);
+    assert!((bb.max - Vec3::new(3., 0., 3.)).len() < 1e-6);
+    eval_script(&mut s, Dialect::Pipe, r#"group("body/arm", "hand", pivot="origin")"#).unwrap();
+    assert_eq!(original, s.export_scene_glb_bytes(true).unwrap());
+    eval_script(&mut s, Dialect::Pipe, r#"group("body/arm", "hand", pivot=(4,0,3))
+load_scene("arm.glb")"#).unwrap();
+    let mut baked = Scene::new();
+    baked.strict_manifold = false;
+    baked.insert_asset("arm.glb", make_glb(json, &positions));
+    eval_script(&mut baked, Dialect::Pipe, r#"load_scene("arm.glb")"#).unwrap();
+    assert_eq!(s.export_scene_glb_bytes(true).unwrap(), baked.export_scene_glb_bytes(true).unwrap());
 }

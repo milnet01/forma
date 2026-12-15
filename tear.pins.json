@@ -1,0 +1,799 @@
+{
+  "version": 1,
+  "runner": "bun",
+  "outDir": "tests/tear-regressions",
+  "pins": [
+    {
+      "id": "duplicate-rollback-undo",
+      "kind": "bug",
+      "file": "tests/undo.tear.ts",
+      "token": "tpbt1_VFBCVAEBsxiADk5zZUMEAAADAAAAAAABAwAAAAAAAgMAAAAAAAIDAAAAAGopbvE"
+    },
+    {
+      "id": "part-preview-stale",
+      "kind": "bug",
+      "file": "tests/preview.tear.ts",
+      "token": "tpbt1_VFBCVAEBAxkeFdZKI4UCAAAFAAAAAAADBQAAAABrPaqe"
+    },
+    {
+      "id": "scene-preview-stale",
+      "kind": "bug",
+      "file": "tests/preview.tear.ts",
+      "token": "tpbt1_VFBCVAEB2oQN9tTHx08CAAAFAAAAAAAEBQAAAAD7sfmT"
+    },
+    {
+      "id": "wrong-default-part",
+      "kind": "bug",
+      "file": "tests/default-export.tear.ts",
+      "token": "tpbt1_VFBCVAEBsxiADk5zZUMDAAECAAAAAAAAAwAAAAAAAgMAAAAArvNzOQ"
+    },
+    {
+      "id": "tangent-cut-preserves-volume",
+      "kind": "bug",
+      "file": "tests/contact.tear.ts",
+      "token": "tpbt1_VFBCVAEBsxiADk5zZUMCAAEDAAAAAAAAAwAAAABHouMc"
+    },
+    {
+      "id": "near-contact-union",
+      "kind": "bug",
+      "file": "tests/near-contact.tear.ts",
+      "token": "tpbt1_VFBCVAEBgBmvDXAwrpwCAAEDAAAAAAACAwAAAAABm_EO"
+    },
+    {
+      "id": "painted-boolean",
+      "kind": "bug",
+      "file": "tests/paint.tear.ts",
+      "token": "tpbt1_VFBCVAEBsxiADk5zZUMBAAIEAAAAAGR2Rn8"
+    },
+    {
+      "id": "disjoint-materials",
+      "kind": "bug",
+      "file": "tests/disjoint-materials.tear.ts",
+      "token": "tpbt1_VFBCVAEBsxiADk5zZUMBAAACAAAAAC-dh1Q"
+    },
+    {
+      "id": "decimate-thin-walls",
+      "kind": "bug",
+      "file": "tests/decimate.tear.ts",
+      "token": "tpbt1_VFBCVAEBsxiADk5zZUMBAAIEAAAAAGR2Rn8"
+    },
+    {
+      "id": "glb-groups",
+      "kind": "bug",
+      "file": "tests/glb-groups.tear.ts",
+      "token": "tpbt1_VFBCVAEBsxiADk5zZUMBAAIDAAAAAMwASDs"
+    },
+    {
+      "id": "instance-names",
+      "kind": "bug",
+      "file": "tests/instance-names.tear.ts",
+      "token": "tpbt1_VFBCVAEBsxiADk5zZUMCAAADAAAAAAABAwAAAACYQLBg"
+    },
+    {
+      "id": "rim-features",
+      "kind": "bug",
+      "file": "tests/rim-features.tear.ts",
+      "token": "tpbt1_VFBCVAEBsxiADk5zZUMBAAADAAAAABeM6Pg"
+    },
+    {
+      "id": "cavity-lint",
+      "kind": "bug",
+      "file": "tests/cavity-lint.tear.ts",
+      "token": "tpbt1_VFBCVAEBsxiADk5zZUMBAAADAAAAABeM6Pg"
+    },
+    {
+      "id": "subdivisions",
+      "kind": "bug",
+      "file": "tests/subdivisions.tear.ts",
+      "token": "tpbt1_VFBCVAEBsxiADk5zZUMBAAEDAAAAAPi8g-E"
+    },
+    {
+      "id": "half-bevel",
+      "kind": "bug",
+      "file": "tests/half-bevel.tear.ts",
+      "token": "tpbt1_VFBCVAEB1vbgYTnIFL8BAAIDAAAAAE_GPwY"
+    },
+    {
+      "id": "mcp-export-receipts",
+      "kind": "bug",
+      "file": "tests/mcp-export.tear.ts",
+      "token": "tpbt1_VFBCVAEBAAAAAAAAAAEBAAIDAAAAACoIZUU"
+    },
+    {
+      "id": "mcp-validate-before-edit",
+      "kind": "bug",
+      "file": "tests/mcp-export.tear.ts",
+      "token": "tpbt1_VFBCVAEBAAAAAAAAAAEBAAADAAAAAPGExYY"
+    },
+    {
+      "id": "fine-import",
+      "kind": "bug",
+      "file": "tests/fine-import.tear.ts",
+      "token": "tpbt1_VFBCVAEBsxiADk5zZUMBAAADAAAAABeM6Pg"
+    },
+    {
+      "id": "inspect-glb-parts",
+      "kind": "bug",
+      "file": "tests/native/inspect.tear.ts",
+      "token": "tpbt1_VFBCVAEBsxiADk5zZUMBAAAEAAAAAL_65rw"
+    },
+    {
+      "id": "mcp-arguments-type",
+      "kind": "bug",
+      "file": "tests/mcp-arguments.tear.ts",
+      "token": "tpbt1_VFBCVAEBKF0RD4F5daIBAAIDAAAAAOAf9E8"
+    },
+    {
+      "id": "mcp-arguments-conflict",
+      "kind": "bug",
+      "file": "tests/mcp-arguments.tear.ts",
+      "token": "tpbt1_VFBCVAEBF5wjsGWDy3sBAAADAAAAACsXCtk"
+    },
+    {
+      "id": "mcp-arguments-typo",
+      "kind": "bug",
+      "file": "tests/mcp-arguments.tear.ts",
+      "token": "tpbt1_VFBCVAEBOXzfkTRZYa0BAAEDAAAAAFmRS6Q"
+    },
+    {
+      "id": "cli-options-direct-png",
+      "kind": "bug",
+      "file": "tests/cli-options.tear.ts",
+      "token": "tpbt1_VFBCVAEBKF0RD4F5daIBAAIEAAAAAEhp-gs"
+    },
+    {
+      "id": "cli-options-missing",
+      "kind": "bug",
+      "file": "tests/cli-options.tear.ts",
+      "token": "tpbt1_VFBCVAEBF5wjsGWDy3sBAAAEAAAAAINhBJ0"
+    },
+    {
+      "id": "cli-options-dash",
+      "kind": "bug",
+      "file": "tests/cli-options.tear.ts",
+      "token": "tpbt1_VFBCVAEBbM9CcjMgdccBAAEEAAAAAH2_hD4"
+    },
+    {
+      "id": "preview-size-reject-lossy-size",
+      "kind": "bug",
+      "file": "tests/preview-size.tear.ts",
+      "token": "tpbt1_VFBCVAEBKF0RD4F5daIBAAADAAAAADuTVIw"
+    },
+    {
+      "id": "cli-outputs-empty",
+      "kind": "bug",
+      "file": "tests/cli-outputs.tear.ts",
+      "token": "tpbt1_VFBCVAEBKF0RD4F5daIBAAIDAAAAAOAf9E8"
+    },
+    {
+      "id": "cli-outputs-repeated",
+      "kind": "bug",
+      "file": "tests/cli-outputs.tear.ts",
+      "token": "tpbt1_VFBCVAEBF5wjsGWDy3sBAAADAAAAACsXCtk"
+    },
+    {
+      "id": "cli-outputs-comma",
+      "kind": "bug",
+      "file": "tests/cli-outputs.tear.ts",
+      "token": "tpbt1_VFBCVAEBOXzfkTRZYa0BAAEDAAAAAFmRS6Q"
+    },
+    {
+      "id": "export-warnings",
+      "kind": "bug",
+      "file": "tests/export-warnings.tear.ts",
+      "token": "tpbt1_VFBCVAEBAxkeFdZKI4UBAAAEAAAAAFa0KM8"
+    },
+    {
+      "id": "relief-band",
+      "kind": "bug",
+      "file": "tests/relief-band.tear.ts",
+      "token": "tpbt1_VFBCVAEBrRWyGHg5Xm4BAAEDAAAAAPyzV_Y"
+    },
+    {
+      "id": "blend-errors",
+      "kind": "bug",
+      "file": "tests/blend-errors.tear.ts",
+      "token": "tpbt1_VFBCVAEBsxiADk5zZUMBAAADAAAAABeM6Pg"
+    },
+    {
+      "id": "boolean-approximate",
+      "kind": "bug",
+      "file": "tests/boolean-approximate.tear.ts",
+      "token": "tpbt1_VFBCVAEBsxiADk5zZUMBAAEDAAAAAPi8g-E"
+    },
+    {
+      "id": "solid-validation-torus",
+      "kind": "bug",
+      "file": "tests/solid-validation.tear.ts",
+      "token": "tpbt1_VFBCVAEBKF0RD4F5daIBAAAIAAAAALbH7-k"
+    },
+    {
+      "id": "solid-validation-extrude",
+      "kind": "bug",
+      "file": "tests/solid-validation.tear.ts",
+      "token": "tpbt1_VFBCVAEBfm-GeODiGm4BAAQIAAAAADfJCUQ"
+    },
+    {
+      "id": "name-only-material",
+      "kind": "bug",
+      "file": "tests/name-only-material.tear.ts",
+      "token": "tpbt1_VFBCVAEBsxiADk5zZUMBAAAFAAAAAIfriRA"
+    },
+    {
+      "id": "discarded-mesh",
+      "kind": "bug",
+      "file": "tests/discarded-mesh.tear.ts",
+      "token": "tpbt1_VFBCVAEBsxiADk5zZUMBAAAIAAAAAJrYU50"
+    },
+    {
+      "id": "instance-scales",
+      "kind": "bug",
+      "file": "tests/instance-scales.tear.ts",
+      "token": "tpbt1_VFBCVAEBAxkeFdZKI4UBAAAMAAAAAJPTI14"
+    },
+    {
+      "id": "strict-boolean",
+      "kind": "bug",
+      "file": "tests/strict-boolean.tear.ts",
+      "token": "tpbt1_VFBCVAEBsxiADk5zZUMBAAADAAAAABeM6Pg"
+    },
+    {
+      "id": "glb-strips",
+      "kind": "bug",
+      "file": "tests/glb-strips.tear.ts",
+      "token": "tpbt1_VFBCVAEBAxkeFdZKI4UBAAAEAAAAAFa0KM8"
+    },
+    {
+      "id": "bisect-boundaries",
+      "kind": "bug",
+      "file": "tests/bisect-boundaries.tear.ts",
+      "token": "tpbt1_VFBCVAEBAxkeFdZKI4UBAAAIAAAAAHOWne4"
+    },
+    {
+      "id": "preview-coverage",
+      "kind": "bug",
+      "file": "tests/preview-pixels.tear.ts",
+      "token": "tpbt1_VFBCVAEBF5wjsGWDy3sBAAAEAAAAAINhBJ0"
+    },
+    {
+      "id": "preview-gradient",
+      "kind": "bug",
+      "file": "tests/preview-pixels.tear.ts",
+      "token": "tpbt1_VFBCVAEBbM9CcjMgdccBAAEEAAAAAH2_hD4"
+    },
+    {
+      "id": "preview-smooth",
+      "kind": "bug",
+      "file": "tests/preview-pixels.tear.ts",
+      "token": "tpbt1_VFBCVAEB4gU53tq262QBAAIEAAAAABcKAkw"
+    },
+    {
+      "id": "preview-translucent",
+      "kind": "bug",
+      "file": "tests/preview-pixels.tear.ts",
+      "token": "tpbt1_VFBCVAEBKF0RD4F5daIBAAMEAAAAAKdZkRI"
+    },
+    {
+      "id": "translucent-order",
+      "kind": "bug",
+      "file": "tests/translucent-order.tear.ts",
+      "token": "tpbt1_VFBCVAEBOXzfkTRZYa0BAAEJAAAAAOzUn20"
+    },
+    {
+      "id": "shell-wall",
+      "kind": "bug",
+      "file": "tests/shell-wall.tear.ts",
+      "token": "tpbt1_VFBCVAEBH1OMI09droQBAAIHAAAAAMlMlAQ"
+    },
+    {
+      "id": "solidify-wall",
+      "kind": "bug",
+      "file": "tests/shell-wall.tear.ts",
+      "token": "tpbt1_VFBCVAEBx32qYJzE-7wBAAQHAAAAAGRhZMM"
+    },
+    {
+      "id": "revolve-ring",
+      "kind": "bug",
+      "file": "tests/revolve-profile.tear.ts",
+      "token": "tpbt1_VFBCVAEBF5wjsGWDy3sBAAAMAAAAAEYGDww"
+    },
+    {
+      "id": "stl-extra",
+      "kind": "bug",
+      "file": "tests/stl-facets.tear.ts",
+      "token": "tpbt1_VFBCVAEBz96_0I_Dh5kBAAMGAAAAAP2oFxI"
+    },
+    {
+      "id": "stl-mixed",
+      "kind": "bug",
+      "file": "tests/stl-facets.tear.ts",
+      "token": "tpbt1_VFBCVAEBOXzfkTRZYa0BAAEGAAAAAIHFmrg"
+    },
+    {
+      "id": "stl-outside",
+      "kind": "bug",
+      "file": "tests/stl-facets.tear.ts",
+      "token": "tpbt1_VFBCVAEBKF0RD4F5daIBAAUGAAAAAL4C2f4"
+    },
+    {
+      "id": "stl-split",
+      "kind": "bug",
+      "file": "tests/stl-facets.tear.ts",
+      "token": "tpbt1_VFBCVAEBRgwJutMaEAEBAAIGAAAAAJRbr6o"
+    },
+    {
+      "id": "stl-unclosed",
+      "kind": "bug",
+      "file": "tests/stl-facets.tear.ts",
+      "token": "tpbt1_VFBCVAEBTngcynnD7pkBAAQGAAAAACOigEo"
+    },
+    {
+      "id": "bevel-argument",
+      "kind": "bug",
+      "file": "tests/operation-arguments.tear.ts",
+      "token": "tpbt1_VFBCVAEBRgwJutMaEAEBAAALAAAAAFLk1eQ"
+    },
+    {
+      "id": "decimate-argument",
+      "kind": "bug",
+      "file": "tests/operation-arguments.tear.ts",
+      "token": "tpbt1_VFBCVAEBF5wjsGWDy3sBAAoLAAAAAFX6uZQ"
+    },
+    {
+      "id": "remesh-argument",
+      "kind": "bug",
+      "file": "tests/operation-arguments.tear.ts",
+      "token": "tpbt1_VFBCVAEBc5J4RuamU74BAAMLAAAAAPmQGGY"
+    },
+    {
+      "id": "step-allow-partial",
+      "kind": "bug",
+      "file": "crates/sculta-cad/tests/step-import.tear.ts",
+      "token": "tpbt1_VFBCVAEBKF0RD4F5daIBAAIDAAAAAOAf9E8"
+    },
+    {
+      "id": "step-offset",
+      "kind": "bug",
+      "file": "crates/sculta-cad/tests/step-import.tear.ts",
+      "token": "tpbt1_VFBCVAEBOXzfkTRZYa0BAAEDAAAAAFmRS6Q"
+    },
+    {
+      "id": "wasm-local-source",
+      "kind": "bug",
+      "file": "tests/wasm-file-url.tear.ts",
+      "token": "tpbt1_VFBCVAEBKF0RD4F5daIBAAIDAAAAAOAf9E8"
+    },
+    {
+      "id": "binary-stl-budget",
+      "kind": "bug",
+      "file": "tests/stl-budget.tear.ts",
+      "token": "tpbt1_VFBCVAEBOXzfkTRZYa0BAAEDAAAAAFmRS6Q"
+    },
+    {
+      "id": "step-curve-bore",
+      "kind": "bug",
+      "file": "crates/sculta-cad/tests/step-curves.tear.ts",
+      "token": "tpbt1_VFBCVAEBRgwJutMaEAEBAAIGAAAAAJRbr6o"
+    },
+    {
+      "id": "step-curve-cone",
+      "kind": "bug",
+      "file": "crates/sculta-cad/tests/step-curves.tear.ts",
+      "token": "tpbt1_VFBCVAEBKF0RD4F5daIBAAUGAAAAAL4C2f4"
+    },
+    {
+      "id": "step-curve-flange",
+      "kind": "bug",
+      "file": "crates/sculta-cad/tests/step-curves.tear.ts",
+      "token": "tpbt1_VFBCVAEBz96_0I_Dh5kBAAMGAAAAAP2oFxI"
+    },
+    {
+      "id": "step-curve-frustum",
+      "kind": "bug",
+      "file": "crates/sculta-cad/tests/step-curves.tear.ts",
+      "token": "tpbt1_VFBCVAEBTngcynnD7pkBAAQGAAAAACOigEo"
+    },
+    {
+      "id": "step-curve-torus",
+      "kind": "bug",
+      "file": "crates/sculta-cad/tests/step-curves.tear.ts",
+      "token": "tpbt1_VFBCVAEBF5wjsGWDy3sBAAAGAAAAAPND28U"
+    },
+    {
+      "id": "history-inspect-note",
+      "kind": "bug",
+      "file": "tests/eval-history.tear.ts",
+      "token": "tpbt1_VFBCVAEB4gU53tq262QBAAIEAAAAABcKAkw"
+    },
+    {
+      "id": "history-section-undo",
+      "kind": "bug",
+      "file": "tests/eval-history.tear.ts",
+      "token": "tpbt1_VFBCVAEBbM9CcjMgdccBAAEEAAAAAH2_hD4"
+    },
+    {
+      "id": "history-undo-edit",
+      "kind": "bug",
+      "file": "tests/eval-history.tear.ts",
+      "token": "tpbt1_VFBCVAEBF5wjsGWDy3sBAAAEAAAAAINhBJ0"
+    },
+    {
+      "id": "placement-lint",
+      "kind": "bug",
+      "file": "tests/placement-lint.tear.ts",
+      "token": "tpbt1_VFBCVAEBKF0RD4F5daIBAAAFAAAAAKv0NWQ"
+    },
+    {
+      "id": "empty-lint",
+      "kind": "bug",
+      "file": "tests/empty-lint.tear.ts",
+      "token": "tpbt1_VFBCVAEBF5wjsGWDy3sBAAAGAAAAAPND28U"
+    },
+    {
+      "id": "print-position-byte",
+      "kind": "bug",
+      "file": "tests/native/print-positions.tear.ts",
+      "token": "tpbt1_VFBCVAEBOXzfkTRZYa0BAAEDAAAAAFmRS6Q"
+    },
+    {
+      "id": "print-position-short",
+      "kind": "bug",
+      "file": "tests/native/print-positions.tear.ts",
+      "token": "tpbt1_VFBCVAEBKF0RD4F5daIBAAIDAAAAAOAf9E8"
+    },
+    {
+      "id": "script-bom-compact",
+      "kind": "bug",
+      "file": "tests/script-bom.tear.ts",
+      "token": "tpbt1_VFBCVAEB4gU53tq262QBAAIEAAAAABcKAkw"
+    },
+    {
+      "id": "script-bom-pipe",
+      "kind": "bug",
+      "file": "tests/script-bom.tear.ts",
+      "token": "tpbt1_VFBCVAEBF5wjsGWDy3sBAAAEAAAAAINhBJ0"
+    },
+    {
+      "id": "point-coordinate-type",
+      "kind": "bug",
+      "file": "tests/point-coordinate.tear.ts",
+      "token": "tpbt1_VFBCVAEBF5wjsGWDy3sBAAAGAAAAAPND28U"
+    },
+    {
+      "id": "len-single-input",
+      "kind": "bug",
+      "file": "tests/list-helpers.tear.ts",
+      "token": "tpbt1_VFBCVAEBOXzfkTRZYa0BAAMKAAAAAH9rj1o"
+    },
+    {
+      "id": "sum-single-input",
+      "kind": "bug",
+      "file": "tests/list-helpers.tear.ts",
+      "token": "tpbt1_VFBCVAEBx32qYJzE-7wBAAgKAAAAAKuhkSY"
+    },
+    {
+      "id": "box-dimensions-compact",
+      "kind": "bug",
+      "file": "tests/box-dimensions.tear.ts",
+      "token": "tpbt1_VFBCVAEBTngcynnD7pkBAAMGAAAAAKXrfOc"
+    },
+    {
+      "id": "box-dimensions-pipe",
+      "kind": "bug",
+      "file": "tests/box-dimensions.tear.ts",
+      "token": "tpbt1_VFBCVAEBF5wjsGWDy3sBAAAGAAAAAPND28U"
+    },
+    {
+      "id": "glb-decoder-EXT_meshopt_compression",
+      "kind": "bug",
+      "file": "tests/glb-compression.tear.ts",
+      "token": "tpbt1_VFBCVAEBKF0RD4F5daIBAAMIAAAAAIJ7JDM"
+    },
+    {
+      "id": "glb-decoder-KHR_draco_mesh_compression",
+      "kind": "bug",
+      "file": "tests/glb-compression.tear.ts",
+      "token": "tpbt1_VFBCVAEBbM9CcjMgdccBAAEIAAAAAFidMR8"
+    },
+    {
+      "id": "fbx-route-part",
+      "kind": "bug",
+      "file": "tests/fbx-export.tear.ts",
+      "token": "tpbt1_VFBCVAEBF5wjsGWDy3sBAAAGAAAAAPND28U"
+    },
+    {
+      "id": "fbx-route-scene",
+      "kind": "bug",
+      "file": "tests/fbx-export.tear.ts",
+      "token": "tpbt1_VFBCVAEBTngcynnD7pkBAAMGAAAAAKXrfOc"
+    },
+    {
+      "id": "open-import-obj",
+      "kind": "bug",
+      "file": "tests/open-import.tear.ts",
+      "token": "tpbt1_VFBCVAEBF5wjsGWDy3sBAAAEAAAAAINhBJ0"
+    },
+    {
+      "id": "open-import-stl",
+      "kind": "bug",
+      "file": "tests/open-import.tear.ts",
+      "token": "tpbt1_VFBCVAEB4gU53tq262QBAAIEAAAAABcKAkw"
+    },
+    {
+      "id": "locate-open-rim",
+      "kind": "bug",
+      "file": "tests/edge-warning.tear.ts",
+      "token": "tpbt1_VFBCVAEBKF0RD4F5daIBAAAGAAAAAOPHhZA"
+    },
+    {
+      "id": "mesh-summary-flipped",
+      "kind": "bug",
+      "file": "tests/mesh-summary.tear.ts",
+      "token": "tpbt1_VFBCVAEBOXzfkTRZYa0BAAEDAAAAAFmRS6Q"
+    },
+    {
+      "id": "mesh-summary-shared",
+      "kind": "bug",
+      "file": "tests/mesh-summary.tear.ts",
+      "token": "tpbt1_VFBCVAEBKF0RD4F5daIBAAIDAAAAAOAf9E8"
+    },
+    {
+      "id": "loft-minimum-segments",
+      "kind": "bug",
+      "file": "tests/loft-segments.tear.ts",
+      "token": "tpbt1_VFBCVAEBF5wjsGWDy3sBAAAIAAAAAKZDsbw"
+    },
+    {
+      "id": "checkpoint-reports-revision",
+      "kind": "bug",
+      "file": "tests/checkpoint-revision.tear.ts",
+      "token": "tpbt1_VFBCVAEBKF0RD4F5daIBAAADAAAAADuTVIw"
+    },
+    {
+      "id": "script-undo-compact",
+      "kind": "bug",
+      "file": "tests/script-undo.tear.ts",
+      "token": "tpbt1_VFBCVAEBKF0RD4F5daIBAAMEAAAAAKdZkRI"
+    },
+    {
+      "id": "script-undo-pipe",
+      "kind": "bug",
+      "file": "tests/script-undo.tear.ts",
+      "token": "tpbt1_VFBCVAEBbM9CcjMgdccBAAEEAAAAAH2_hD4"
+    },
+    {
+      "id": "wasm-engine-exports",
+      "kind": "bug",
+      "file": "tests/wasm-exports.tear.ts",
+      "token": "tpbt1_VFBCVAEBF5wjsGWDy3sBAAAGAAAAAPND28U"
+    },
+    {
+      "id": "mcp-journal-warning",
+      "kind": "bug",
+      "file": "tests/mcp-journal.tear.ts",
+      "token": "tpbt1_VFBCVAEBKF0RD4F5daIBAAMEAAAAAKdZkRI"
+    },
+    {
+      "id": "mcp-relative-output",
+      "kind": "bug",
+      "file": "tests/mcp-relative-paths.tear.ts",
+      "token": "tpbt1_VFBCVAEBF5wjsGWDy3sBAAAEAAAAAINhBJ0"
+    },
+    {
+      "id": "unique-accepted-names",
+      "kind": "bug",
+      "file": "tests/accepted-names.tear.ts",
+      "token": "tpbt1_VFBCVAEBF5wjsGWDy3sBAAADAAAAACsXCtk"
+    },
+    {
+      "id": "bare-axis-number",
+      "kind": "bug",
+      "file": "tests/bare-axis.tear.ts",
+      "token": "tpbt1_VFBCVAEBF5wjsGWDy3sBAAAMAAAAAEYGDww"
+    },
+    {
+      "id": "placement-instance-hint",
+      "kind": "bug",
+      "file": "tests/placement-limit.tear.ts",
+      "token": "tpbt1_VFBCVAEBF5wjsGWDy3sBAAAGAAAAAPND28U"
+    },
+    {
+      "id": "nesting-depth-guidance",
+      "kind": "bug",
+      "file": "tests/nesting-limit.tear.ts",
+      "token": "tpbt1_VFBCVAEBKF0RD4F5daIBAAMGAAAAANd7Tko"
+    },
+    {
+      "id": "camera-light-guidance",
+      "kind": "bug",
+      "file": "tests/render-hint.tear.ts",
+      "token": "tpbt1_VFBCVAEBKF0RD4F5daIBAAAKAAAAAMblMLE"
+    },
+    {
+      "id": "step-load-conversion",
+      "kind": "bug",
+      "file": "tests/step-load-hint.tear.ts",
+      "token": "tpbt1_VFBCVAEBF5wjsGWDy3sBAAAIAAAAAKZDsbw"
+    },
+    {
+      "id": "sandbox-step-conversion",
+      "kind": "bug",
+      "file": "tests/step-load-hint.tear.ts",
+      "token": "tpbt1_VFBCVAEBx32qYJzE-7wBAAgKAAAAAKuhkSY"
+    },
+    {
+      "id": "overlap-recovery",
+      "kind": "bug",
+      "file": "tests/overlap-hint.tear.ts",
+      "token": "tpbt1_VFBCVAEBF5wjsGWDy3sBAAAGAAAAAPND28U"
+    },
+    {
+      "id": "contact-tolerance-help",
+      "kind": "bug",
+      "file": "tests/native/contact-tolerance.tear.ts",
+      "token": "tpbt1_VFBCVAEBKF0RD4F5daIBAAAGAAAAAOPHhZA"
+    },
+    {
+      "id": "focused-cli-help",
+      "kind": "bug",
+      "file": "tests/subcommand-help.tear.ts",
+      "token": "tpbt1_VFBCVAEBKF0RD4F5daIBAAAHAAAAANvW6jw"
+    },
+    {
+      "id": "literal-help-filename",
+      "kind": "bug",
+      "file": "tests/subcommand-help.tear.ts",
+      "token": "tpbt1_VFBCVAEBOXzfkTRZYa0BAAYHAAAAAD-dCbk"
+    },
+    {
+      "id": "group-origin-and-world-bounds",
+      "kind": "bug",
+      "file": "tests/group-pivots.tear.ts",
+      "token": "tpbt1_VFBCVAEBKF0RD4F5daIBAAAIAAAAALbH7-k"
+    },
+    {
+      "id": "preserve-rigid-group-axes",
+      "kind": "bug",
+      "file": "tests/group-frames.tear.ts",
+      "token": "tpbt1_VFBCVAEBF5wjsGWDy3sBAAAEAAAAAINhBJ0"
+    },
+    {
+      "id": "readable-quad-panels",
+      "kind": "bug",
+      "file": "tests/quad-views.tear.ts",
+      "token": "tpbt1_VFBCVAEBKF0RD4F5daIBAAIIAAAAAG1LTyo"
+    },
+    {
+      "id": "transparent-preview",
+      "kind": "bug",
+      "file": "tests/preview-cutout.tear.ts",
+      "token": "tpbt1_VFBCVAEBKF0RD4F5daIBAAAGAAAAAOPHhZA"
+    },
+    {
+      "id": "icosphere-level",
+      "kind": "bug",
+      "file": "tests/icosphere.tear.ts",
+      "token": "tpbt1_VFBCVAEBKF0RD4F5daIBAAAQAAAAAPyChas"
+    },
+    {
+      "id": "palette-material-names",
+      "kind": "bug",
+      "file": "tests/palette-names.tear.ts",
+      "token": "tpbt1_VFBCVAEBKF0RD4F5daIBAAAFAAAAAKv0NWQ"
+    },
+    {
+      "id": "unpack-and-restore",
+      "kind": "bug",
+      "file": "tests/tuple-loops.tear.ts",
+      "token": "tpbt1_VFBCVAEBKF0RD4F5daIBAAAMAAAAAFaCUVk"
+    },
+    {
+      "id": "physical-source-line",
+      "kind": "bug",
+      "file": "tests/multiline-errors.tear.ts",
+      "token": "tpbt1_VFBCVAEBKF0RD4F5daIBAAAMAAAAAFaCUVk"
+    },
+    {
+      "id": "comment-boundaries",
+      "kind": "bug",
+      "file": "tests/comments.tear.ts",
+      "token": "tpbt1_VFBCVAEBKF0RD4F5daIBAAAGAAAAAOPHhZA"
+    },
+    {
+      "id": "retain-clipped-paint",
+      "kind": "bug",
+      "file": "tests/native/clipped-paint.tear.ts",
+      "token": "tpbt1_VFBCVAEBKF0RD4F5daIBAAAGAAAAAOPHhZA"
+    },
+    {
+      "id": "hide-rear-edges-keep-flush",
+      "kind": "bug",
+      "file": "tests/native/hidden-edges.tear.ts",
+      "token": "tpbt1_VFBCVAEBKF0RD4F5daIBAAAGAAAAAOPHhZA"
+    },
+    {
+      "id": "rail-in-front",
+      "kind": "bug",
+      "file": "tests/native/rail-depth.tear.ts",
+      "token": "tpbt1_VFBCVAEBF5wjsGWDy3sBAAAIAAAAAKZDsbw"
+    },
+    {
+      "id": "paint-midpoint",
+      "kind": "bug",
+      "file": "tests/native/perspective-paint.tear.ts",
+      "token": "tpbt1_VFBCVAEBKF0RD4F5daIBAAAIAAAAALbH7-k"
+    },
+    {
+      "id": "pattern-copy-count",
+      "kind": "bug",
+      "file": "tests/pattern-lint.tear.ts",
+      "token": "tpbt1_VFBCVAEBF5wjsGWDy3sBAAAQAAAAAOwG2_4"
+    },
+    {
+      "id": "wrapped-obj-quad",
+      "kind": "bug",
+      "file": "tests/obj-continuation.tear.ts",
+      "token": "tpbt1_VFBCVAEBKF0RD4F5daIBAAAIAAAAALbH7-k"
+    },
+    {
+      "id": "atlas-uvs",
+      "kind": "bug",
+      "file": "tests/glb-transform.tear.ts",
+      "token": "tpbt1_VFBCVAEBKF0RD4F5daIBAAAIAAAAALbH7-k"
+    },
+    {
+      "id": "warn-only-dropped",
+      "kind": "bug",
+      "file": "tests/glb-warnings.tear.ts",
+      "token": "tpbt1_VFBCVAEBfm-GeODiGm4BAAEUAAAAAMAMgdg"
+    },
+    {
+      "id": "split-size",
+      "kind": "bug",
+      "file": "tests/batch-guidance.tear.ts",
+      "token": "tpbt1_VFBCVAEBKF0RD4F5daIBAAAHAAAAANvW6jw"
+    },
+    {
+      "id": "3mf-reload-guidance",
+      "kind": "bug",
+      "file": "tests/printing-roundtrip.tear.ts",
+      "token": "tpbt1_VFBCVAEBKF0RD4F5daIBAAAGAAAAAOPHhZA"
+    },
+    {
+      "id": "usable-export-route",
+      "kind": "bug",
+      "file": "tests/export-suggestions.tear.ts",
+      "token": "tpbt1_VFBCVAEBF5wjsGWDy3sBAAAMAAAAAEYGDww"
+    },
+    {
+      "id": "glb-decoder-KHR_meshopt_compression",
+      "kind": "bug",
+      "file": "tests/glb-compression.tear.ts",
+      "token": "tpbt1_VFBCVAEBKF0RD4F5daIBAAsYAAAAAG1fXf8"
+    },
+    {
+      "id": "contact-budget-counts",
+      "kind": "bug",
+      "file": "tests/contact-budget.tear.ts",
+      "token": "tpbt1_VFBCVAEBKF0RD4F5daIBAAIHAAAAAABaSv8"
+    },
+    {
+      "id": "preserve-batch-files",
+      "kind": "bug",
+      "file": "tests/batch-outputs.tear.ts",
+      "token": "tpbt1_VFBCVAEBKF0RD4F5daIBAAAQAAAAAPyChas"
+    },
+    {
+      "id": "empty-cli-no-output",
+      "kind": "bug",
+      "file": "tests/empty-cli-args.tear.ts",
+      "token": "tpbt1_VFBCVAEBKF0RD4F5daIBAAAMAAAAAFaCUVk"
+    },
+    {
+      "id": "unambiguous-export-target",
+      "kind": "bug",
+      "file": "tests/export-target.tear.ts",
+      "token": "tpbt1_VFBCVAEBKF0RD4F5daIBAAAMAAAAAFaCUVk"
+    }
+  ]
+}

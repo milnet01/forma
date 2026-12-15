@@ -48,19 +48,26 @@ fn blend_bridge_uses_private_temp_file_and_path_arguments() {
     let tmp_dir = field("DIR ");
     let tmp_glb = format!("{tmp_dir}/input.glb");
 
-    assert_eq!(args.len(), 7, "{log}");
+    assert_eq!(args.len(), 9, "{log}");
+    // --python-exit-code 1 (upstream) makes a Python error fail the run.
     assert_eq!(
-        &args[..3],
-        ["--background", "--factory-startup", "--python-expr"],
+        &args[..5],
+        [
+            "--background",
+            "--factory-startup",
+            "--python-exit-code",
+            "1",
+            "--python-expr"
+        ],
         "{log}"
     );
     assert!(
-        !args[3].contains(&tmp_dir) && !args[3].contains("out dir"),
+        !args[5].contains(&tmp_dir) && !args[5].contains("out dir"),
         "paths pasted into Python: {}",
-        args[3]
+        args[5]
     );
     assert_eq!(
-        &args[4..],
+        &args[6..],
         ["--", tmp_glb.as_str(), out.to_str().unwrap()],
         "{log}"
     );

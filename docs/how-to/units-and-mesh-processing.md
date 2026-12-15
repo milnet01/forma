@@ -50,7 +50,7 @@ sculta eval --strict --out clean.glb --render preview.png cleanup.sculta
 
 - **Give an open sheet or shell real wall thickness**: run `solidify(0.1)` to turn an open surface into a closed solid (`WT=ok NM=0 B=0`).
 - **Heal open holes or multi-shell scans with interior volume**: run `remesh(voxel_size=0.08)` (pure-Rust Surface Nets voxel remesh) to produce a watertight solid before downstream booleans. Zero-thickness flat sheets need `solidify(t)` first.
-- **Cut a flat base or split a closed model in half**: run `bisect(normal=(0, 0, 1), offset=0.0, clear_inner=false)` to slice cleanly with a watertight planar cap.
+- **Cut a flat base or split a closed model in half**: run `bisect(normal=(0, 0, 1), offset=0.0, clear_inner=false)` to slice a solid with a watertight planar cap. If an existing opening survives the cut, the clipped mesh stays uncapped. Use `--no-strict` to inspect open surfaces.
 - **Reduce triangle count for real-time engines**: run `decimate(ratio=0.5)` or `decimate(faces=2000)` (Link-Condition QEM reduction that preserves `WT=ok NM=0`).
 - **Generate clean UVs and shading normals**: run `unwrap(angle=45, margin=0.01)` followed by `smooth(angle=35, weighted=true)`.
 
@@ -80,7 +80,7 @@ Evaluating under default `--strict` fails with exit code `3`:
 
 ```bash
 printf 'cup = load("open_box.obj")\n' | sculta eval --strict -
-# ERR: line 1: invariant violation on 'cup': non-manifold result (WT=false, CW=true, NM=0, B=4, NaN=0); at (0.500, 0.500, 1.000) [4 bad edges, coplanar at z=1.000; ...] (auto-rolled back)
+# ERR: line 1: invariant violation on 'cup': non-manifold result (WT=false, CW=true, NM=0, NMV=0, B=4, NaN=0); at (0.500, 0.500, 1.000) [4 bad edges, coplanar at z=1.000]. The imported surface is open. Use | solidify(t) to give it thickness (auto-rolled back)
 # exit code: 3
 ```
 
@@ -92,9 +92,14 @@ printf 'cup = load("open_box.obj")\n' | sculta eval --no-strict --out open_box.g
 # - cup: V=8 F=5 WT=BAD NM=0 B=4 g=0 vol=0.833 bbox=[0.00,0.00,0.00]..[1.00,1.00,1.00] size=[1.00,1.00,1.00]
 #   tags: imported(5)
 # diff: +cup (vol=0.833)
-# WARN: part 'cup' invalid solid (WT=false CW=true NM=0 B=4 vol=8.333e-1)
+# WARN: part 'cup' invalid solid (WT=false CW=true NM=0 B=4 vol=8.333e-1) at (0.500, 0.500, 1.000) [4 bad edges, coplanar at z=1.000]. The imported surface is open. Use | solidify(t) to give it thickness
 # exit code: 0
 ```
+
+In the part summary, `B` counts open edges and `NM` counts non-manifold edges.
+If you see `WT=BAD NM=0 B=0`, check the next fields. `NMV` counts non-manifold vertices,
+`CW=BAD` flags inconsistent face winding, and `NaN` counts vertices with non-finite coordinates.
+These extra fields appear only when the corresponding check fails.
 
 If you want to continue in `--strict` mode, close the open shell inside the same pipeline before assigning it:
 
@@ -106,7 +111,7 @@ printf 'cup = load("open_box.obj") | solidify(0.1)\n' | sculta eval --strict -
 
 | Workflow step | Open mesh (`B > 0`) | Requirement / notes |
 | --- | --- | --- |
-| `sculta inspect file.obj\|stl\|glb` | Supported | Always exits `0` and reports `WT=BAD`, boundary edge count `B=`, and planar features. |
+| `sculta inspect file.obj\|stl\|glb` | Supported | Always exits `0` and reports `WT=BAD`, boundary edge count `B=`, and planar features. A `.glb` with several visual nodes is welded node by node and gets one line per visual node (`parts` in `--json`), so parts that only touch are not reported as one non-manifold mesh. |
 | `load(...)` with `--no-strict` | Supported | Loads the mesh, logs `WARN: ... invalid solid`, and allows transforms (`move`, `rot`, `scale`, `align`), `mat`/`smooth`/`unwrap`, and `.glb`/`.obj`/`.stl`/`.png`/`.svg` export. |
 | `load(...) \| solidify(t)` or `\| remesh(voxel_size=...)` | Supported (heals into a solid) | Produces a closed `WT=ok NM=0 B=0` solid that passes `--strict` (`remesh` requires enclosed 3D volume; use `solidify` on flat sheets). |
 | Default `sculta eval --strict` | Rejected (exit `3`) | Enforces `WT=ok NM=0 B=0`, consistent winding, positive volume, and no self-intersections. |
