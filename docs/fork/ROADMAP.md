@@ -158,8 +158,9 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: fix.
   Source: forma-0009-gate-2026-12-08.
 
-- 🚧 [FORMA-0033] **Merge upstream Sculta 0.4.7 into ants-integration.**
-  Merged upstream main at bdf8553 (v0.4.7 + 0.4.8-dev) as e34a1d4; conflicts and resolutions are in its commit body. Gate green (clippy, test, wasm, paths, occt); reviewed by vestige and doom-ants. Installed binaries rebuilt 2026-12-15. Change for users: ASCII STL import now welds only identical positions. Upstream now takes issues only, no PRs (CONTRIBUTING.md, 2026-12-15). Push held: gitleaks flags 36 test-replay tokens (tpbt1_, "TPBT" header) in upstream tear.pins.json; needs the user's say on an allowlist.
+- ✅ [FORMA-0033] **Merge upstream Sculta 0.4.7 into ants-integration.**
+  Merged upstream main at bdf8553 (v0.4.7 + 0.4.8-dev) as e34a1d4; conflicts and resolutions are in its commit body. Gate green (clippy, test, wasm, paths, occt); reviewed by vestige and doom-ants. Installed binaries rebuilt 2026-12-15. Change for users: ASCII STL import now welds only identical positions. Upstream now takes issues only, no PRs (CONTRIBUTING.md, 2026-12-15). gitleaks flagged 36 test-replay tokens (tpbt1_) in upstream tear.pins.json; .gitleaks.toml now passes exactly that token shape (user, 2026-12-15).
+  Pushed to origin/ants-integration at 2d28cad, 2026-12-15.
   **Layman:** Brings the author's latest release into our version, with our own fixes kept.
   Kind: implement.
   Source: user-2026-12-15.
