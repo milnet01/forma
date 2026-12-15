@@ -134,6 +134,16 @@ pub(crate) fn segs_properly_intersect(a: (f64, f64), b: (f64, f64), c: (f64, f64
 }
 
 fn ear_clip_2d(poly: &[(f64, f64)], indices: &[usize]) -> Vec<[usize; 3]> {
+    ear_clip_2d_counted(poly, indices).0
+}
+
+/// `ear_clip_2d`, also returning how many corner and point-in-triangle tests it ran.
+fn ear_clip_2d_counted(poly: &[(f64, f64)], indices: &[usize]) -> (Vec<[usize; 3]>, u64) {
+    let mut steps: u64 = 0;
+    // A crafted outline can make the ear search cost n^3; past this budget,
+    // every remaining corner takes the O(n) fallback below instead.
+    let n = poly.len() as u64;
+    let budget = 8 * n * n + 64;
     let mut rem: Vec<usize> = (0..poly.len()).collect();
     let mut tris = Vec::with_capacity(poly.len().saturating_sub(2));
     let mut guard = poly.len() * poly.len() + 16;
@@ -142,17 +152,22 @@ fn ear_clip_2d(poly: &[(f64, f64)], indices: &[usize]) -> Vec<[usize; 3]> {
         let m = rem.len();
         let mut clipped = false;
         for i in 0..m {
+            if steps >= budget {
+                break;
+            }
             let ip = rem[(i + m - 1) % m];
             let ic = rem[i];
             let inx = rem[(i + 1) % m];
             let a = poly[ip];
             let b = poly[ic];
             let c = poly[inx];
+            steps += 1;
             if cross2d(a, b, c) <= 1e-11 {
                 continue;
             }
             let mut has_inside = false;
             for &k in &rem {
+                steps += 1;
                 if k == ip || k == ic || k == inx { continue; }
                 let pk = poly[k];
                 // Ignore bridge duplicate coordinates
@@ -175,6 +190,7 @@ fn ear_clip_2d(poly: &[(f64, f64)], indices: &[usize]) -> Vec<[usize; 3]> {
         }
         if !clipped {
             // Degenerate/collinear fallback: clip best positive-area corner
+            steps += m as u64;
             let mut best_i = 0usize;
             let mut best_a = -1e30;
             for i in 0..m {
@@ -199,7 +215,7 @@ fn ear_clip_2d(poly: &[(f64, f64)], indices: &[usize]) -> Vec<[usize; 3]> {
             tris.push([a, b, c]);
         }
     }
-    tris
+    (tris, steps)
 }
 
 /// Ray-casting point-in-polygon test in 2D (even-odd rule).
@@ -590,4 +606,52 @@ pub fn make_sweep_advanced(
     }
     m.ensure_outward_winding();
     Ok(m)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A circle of n/2 points followed by n/2 points just inside it, each under
+    /// one rim point. Every rim corner then holds an inner point, so plain ear
+    /// clipping scans most of the polygon for each corner: about n^3 work.
+    fn rim_with_inset_copy(n: usize) -> Vec<(f64, f64)> {
+        let h = n / 2;
+        let step = std::f64::consts::TAU / h as f64;
+        let inset = 1.0 - (1.0 - step.cos()) / 4.0;
+        let mut pts = Vec::with_capacity(n);
+        for r in [1.0, inset] {
+            for i in 0..h {
+                let t = step * i as f64;
+                pts.push((r * t.cos(), r * t.sin()));
+            }
+        }
+        pts
+    }
+
+    // FORMA-0031: a crafted outline must not cost more than a small multiple of n^2.
+    #[test]
+    fn ear_clip_work_is_bounded_on_crafted_polygon() {
+        let n = 512;
+        let poly = rim_with_inset_copy(n);
+        let idx: Vec<usize> = (0..n).collect();
+        let (tris, steps) = ear_clip_2d_counted(&poly, &idx);
+        let limit = 10 * (n as u64) * (n as u64);
+        assert!(steps <= limit, "ear_clip_2d ran {steps} steps on {n} points, limit {limit}");
+        assert!(!tris.is_empty() && tris.len() <= n - 2, "got {} triangles", tris.len());
+    }
+
+    #[test]
+    fn ear_clip_triangulates_a_plain_circle_fully() {
+        let n = 512;
+        let poly: Vec<(f64, f64)> = (0..n)
+            .map(|i| {
+                let t = std::f64::consts::TAU * i as f64 / n as f64;
+                (t.cos(), t.sin())
+            })
+            .collect();
+        let idx: Vec<usize> = (0..n).collect();
+        let (tris, _) = ear_clip_2d_counted(&poly, &idx);
+        assert_eq!(tris.len(), n - 2);
+    }
 }
