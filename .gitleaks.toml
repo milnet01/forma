@@ -1,0 +1,12 @@
+# Read by gitleaks (the pre-push secret scan). Default rules, plus one exception:
+# upstream's tear.pins.json holds test-replay tokens ("tpbt1_" then a base64 "TPBT"
+# header), not credentials. A match that is exactly such a token is skipped, in
+# any file; every other finding, in tear.pins.json too, still stops the push.
+# (A paths= entry would make gitleaks skip the whole file, other secrets included.)
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "tear test-replay tokens"
+regexTarget = "match"
+regexes = ['''^token": "tpbt1_VFBCV[A-Za-z0-9_-]+"$''']
