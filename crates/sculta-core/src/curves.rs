@@ -498,6 +498,21 @@ pub fn make_extrude_2d_with_holes(
     z1: f64,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
+    let mut unbounded = u64::MAX;
+    make_extrude_2d_with_holes_budgeted(outer_in, holes_in, z0, z1, op_id, &mut unbounded)
+}
+
+/// `make_extrude_2d_with_holes`, with `retry_steps` bounding the retry at self-crossings:
+/// each retry is charged up front the most it may spend, and one that does not fit
+/// fails as too complex. text3d shares one budget across a text.
+pub(crate) fn make_extrude_2d_with_holes_budgeted(
+    outer_in: &[(f64, f64)],
+    holes_in: &[Vec<(f64, f64)>],
+    z0: f64,
+    z1: f64,
+    op_id: u32,
+    retry_steps: &mut u64,
+) -> Result<PolyMesh, String> {
     if outer_in.len() < 3 {
         return Err("extrude2d requires at least 3 outer polygon points".into());
     }
@@ -528,9 +543,9 @@ pub fn make_extrude_2d_with_holes(
 
     // An outline that crosses itself cannot be ear clipped; only then is it cut at its
     // crossings, so outlines that clip as they are keep their old result.
-    match extrude_pieces(outer.clone(), holes.clone(), false, z_lo, z_hi, op_id) {
+    match extrude_pieces(outer.clone(), holes.clone(), None, z_lo, z_hi, op_id) {
         Err(e) if e == TOO_COMPLEX => {
-            extrude_pieces(outer, holes, true, z_lo, z_hi, op_id).map_err(|_| e)
+            extrude_pieces(outer, holes, Some(retry_steps), z_lo, z_hi, op_id).map_err(|_| e)
         }
         result => result,
     }
@@ -540,7 +555,7 @@ pub fn make_extrude_2d_with_holes(
 fn extrude_pieces(
     outer: Vec<Pt2>,
     holes: Vec<Vec<Pt2>>,
-    at_crossings: bool,
+    at_crossings: Option<&mut u64>,
     z_lo: f64,
     z_hi: f64,
     op_id: u32,
@@ -548,6 +563,7 @@ fn extrude_pieces(
     let mut out: Option<PolyMesh> = None;
     // A hole that cancels the outline, wholly or in part, can leave pieces with no area.
     let pieces = split_at_touch_points(outer, holes, at_crossings)
+        .ok_or(TOO_COMPLEX)?
         .into_iter()
         .filter(|(piece, _)| piece.len() >= 3 && poly_area_2d(piece) > 0.0);
     for (piece, piece_holes) in pieces {
@@ -561,6 +577,8 @@ fn extrude_pieces(
 }
 
 type Pt2 = (f64, f64);
+/// An outline with its holes.
+type Piece = (Vec<Pt2>, Vec<Vec<Pt2>>);
 
 /// The error extrude2d gives when ear clipping fails; the retry at crossings keys on it.
 const TOO_COMPLEX: &str = "extrude2d: outline is too complex to triangulate";
@@ -572,13 +590,14 @@ const TOO_COMPLEX: &str = "extrude2d: outline is too complex to triangulate";
 /// point can cut a hole's corner as if it were solid. A hole sharing a vertex with the
 /// outline is spliced in there, then the outline is cut where it passes one point twice
 /// and both sides enclose area. An outline that touches nothing comes back whole.
-/// With `at_crossings`, it is first cut where it crosses itself too; pieces may then
-/// overlap, so two are kept apart only if neither lies inside the other.
+/// With `at_crossings` (the retry's step budget), it is first cut where it crosses
+/// itself too; pieces may then overlap, so two are kept apart only if neither lies
+/// inside the other. `None` when the retry does not fit the budget.
 fn split_at_touch_points(
     outer: Vec<Pt2>,
     mut holes: Vec<Vec<Pt2>>,
-    at_crossings: bool,
-) -> Vec<(Vec<Pt2>, Vec<Vec<Pt2>>)> {
+    at_crossings: Option<&mut u64>,
+) -> Option<Vec<Piece>> {
     let key = |p: Pt2| ((p.0 + 0.0).to_bits(), (p.1 + 0.0).to_bits());
     let mut ring = outer;
     loop {
@@ -610,7 +629,19 @@ fn split_at_touch_points(
         spliced.extend_from_slice(&ring[p + 1..]);
         ring = drop_spikes(spliced);
     }
-    let ring = if at_crossings { insert_crossings(ring) } else { ring };
+    let (ring, at_crossings) = match at_crossings {
+        Some(retry_steps) => {
+            let ring = insert_crossings(ring);
+            // The most the counted steps may come to: the split below (8m^2 + 64, plus
+            // one ear clip of up to as much that may overrun it) and the two cap ear
+            // clips of the pieces (8p^2 + 64 each, p summing to at most total).
+            let total = (ring.len() + holes.iter().map(|h| h.len() + 2).sum::<usize>()) as u64;
+            let worst = total.saturating_mul(total).saturating_mul(32).saturating_add(128 * total + 128);
+            *retry_steps = retry_steps.checked_sub(worst)?;
+            (ring, true)
+        }
+        None => (ring, false),
+    };
 
     // Each split costs a pass over the loop per repeated point, so a crafted outline is
     // bounded like ear clipping: past the budget the rest stays whole.
@@ -668,22 +699,26 @@ fn split_at_touch_points(
 
     // A hole goes with the piece around it; one inside none stays with the first, as
     // an unsplit outline would take it.
-    let mut out: Vec<(Vec<Pt2>, Vec<Vec<Pt2>>)> = pieces.into_iter().map(|p| (p, Vec::new())).collect();
+    let mut out: Vec<Piece> = pieces.into_iter().map(|p| (p, Vec::new())).collect();
     for h in holes {
         let k = out.iter().position(|(p, _)| pt_in_poly_2d(h[0], p)).unwrap_or(0);
         out[k].1.push(h);
     }
-    out
+    Some(out)
 }
 
 /// `ring` with each point where two of its edges cross added to both edges, so the
-/// outline passes it twice and `split_at_touch_points` can cut there. Skipped above
-/// 4096 points, where the pairwise test would cost too much; ear clipping then fails.
+/// outline passes it twice and `split_at_touch_points` can cut there. Skipped where the
+/// cut outline would pass 4096 points: an outline crossing itself thousands of times
+/// takes seconds to split and clip, each time it is extruded. Ear clipping then fails.
 fn insert_crossings(ring: Vec<Pt2>) -> Vec<Pt2> {
+    const MAX_POINTS: usize = 4096;
     let n = ring.len();
-    if !(4..=4096).contains(&n) {
+    if !(4..=MAX_POINTS).contains(&n) {
         return ring;
     }
+    // Each crossing adds one point to each of its two edges.
+    let mut points = n;
     let mut cuts: Vec<Vec<(f64, Pt2)>> = vec![Vec::new(); n];
     for i in 0..n {
         let (a, b) = (ring[i], ring[(i + 1) % n]);
@@ -700,6 +735,10 @@ fn insert_crossings(ring: Vec<Pt2>) -> Vec<Pt2> {
                 let u = (qx * r.1 - qy * r.0) / den;
                 // One computed point for both edges, so the two passes match exactly.
                 let p = (a.0 + t * r.0, a.1 + t * r.1);
+                points += 2;
+                if points > MAX_POINTS {
+                    return ring;
+                }
                 cuts[i].push((t, p));
                 cuts[j].push((u, p));
             }

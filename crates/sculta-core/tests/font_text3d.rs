@@ -1344,12 +1344,13 @@ fn text3d_cuts_a_hole_that_touches_the_outline_at_a_point() {
 
 #[test]
 fn text3d_falls_back_on_a_glyph_too_tangled_to_untangle() {
-    // {61/30} crosses itself about 1,800 times, past the cut cap: the glyph keeps its
+    // {101/50} crosses itself about 4,900 times, past the cut cap: the glyph keeps its
     // contours and takes the old path, which may give a mesh or an error but returns.
-    let font = build_minimal_ttf(&[SimpleGlyphSpec { ch: 'x', advance: 700, contours: vec![star(61, 30)] }]);
+    // Cutting it at every crossing took about 50 s in a debug build; now it is refused.
+    let font = build_minimal_ttf(&[SimpleGlyphSpec { ch: 'x', advance: 700, contours: vec![star(101, 50)] }]);
     let start = std::time::Instant::now();
     let _ = make_text_3d_with_font("x", 7.0, 1.0, &font, 1);
-    assert!(start.elapsed().as_secs() < 30, "took {:?}", start.elapsed());
+    assert!(start.elapsed().as_secs() < 5, "took {:?}", start.elapsed());
 }
 
 #[test]
