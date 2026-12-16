@@ -402,9 +402,9 @@ fn main() {
                     process::exit(2);
                 }
                 if is_render_cmd {
-                    render_path = Some(PathBuf::from(&args[i + 1]));
+                    set_path_once(&mut render_path, "--out", &args[i + 1]);
                 } else if is_draw_cmd {
-                    draw_path = Some(PathBuf::from(&args[i + 1]));
+                    set_path_once(&mut draw_path, "--out", &args[i + 1]);
                 } else {
                     for part in args[i + 1].split(',') {
                         let p = part.trim();
@@ -422,7 +422,7 @@ fn main() {
                     eprintln!("ERR: --render requires PNG path");
                     process::exit(2);
                 }
-                render_path = Some(PathBuf::from(&args[i + 1]));
+                set_path_once(&mut render_path, "--render", &args[i + 1]);
                 i += 2;
             }
             "--draw" => {
@@ -430,7 +430,7 @@ fn main() {
                     eprintln!("ERR: --draw requires SVG path");
                     process::exit(2);
                 }
-                draw_path = Some(PathBuf::from(&args[i + 1]));
+                set_path_once(&mut draw_path, "--draw", &args[i + 1]);
                 i += 2;
             }
             "--camera" if is_render_cmd => {
@@ -757,6 +757,19 @@ fn main() {
             process::exit(1);
         }
     }
+}
+
+/// Store a picture path, refusing a second one: each picture is written to a single file, so a
+/// repeated flag would otherwise drop the earlier path silently.
+fn set_path_once(slot: &mut Option<PathBuf>, flag: &str, value: &str) {
+    if let Some(prev) = slot {
+        eprintln!(
+            "ERR: {flag} given more than once ('{}' and '{value}'); each picture takes one path",
+            prev.display()
+        );
+        process::exit(2);
+    }
+    *slot = Some(PathBuf::from(value));
 }
 
 /// Exit with a usage error unless `path` ends in `.{ext}` (any case): the render path always

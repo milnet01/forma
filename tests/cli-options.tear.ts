@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
 
-type Action = { op: "missing" | "dash" | "part" | "scene" };
+type Action = { op: "missing" | "dash" | "repeat" | "part" | "scene" };
 const script = "a = box(1,2,3)\nb = box(1,1,1) | move(3,0,0)\n";
 const cli = fileURLToPath(new URL("../bin/sculta.mjs", import.meta.url));
 
@@ -22,6 +22,11 @@ const command = host<string, Action, boolean>({
     if (op === "missing") {
       const r = run("--out", "--json");
       return r.status === 2 && r.stderr.includes("--out requires") && !existsSync(join(cwd, "--json"));
+    }
+    if (op === "repeat") {
+      const r = run("--render", "a.png", "--render", "b.png");
+      return r.status === 2 && r.stderr.includes("given more than once")
+        && !existsSync(join(cwd, "a.png")) && !existsSync(join(cwd, "b.png"));
     }
     if (op === "dash") {
       writeFileSync(join(cwd, "-part.sculta"), script);
@@ -41,7 +46,7 @@ export default test<Action, undefined, { command: typeof command }>({
   id: "cli-options",
   hosts: { command },
   maxSteps: 2,
-  choices: () => (["missing", "dash", "part", "scene"] as const).map(op => choice<Action>({ op })),
+  choices: () => (["missing", "dash", "repeat", "part", "scene"] as const).map(op => choice<Action>({ op })),
   act(w, a) { w.hosts.command.send(a); },
   reply(_w, { action }, ok) {
     expect(ok, action.op === "part" || action.op === "scene" ? "direct-png" : action.op).toEqual(true);

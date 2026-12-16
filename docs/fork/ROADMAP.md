@@ -351,12 +351,15 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: perf.
   Source: fork-survey-2026-12-08.
 
-- 📋 [FORMA-0025] **Take upstream PR #136, refuse a repeated --out, once it merges.**
+- ✅ [FORMA-0025] **Take upstream PR #136, refuse a repeated --out, once it merges.**
   A repeated --out, --render or --draw exits 2 instead of silently
   dropping the first path. Port sooner if an agent trips on it.
   2026-12-16: upstream turned off pull requests on 2026-12-15, so this
   cannot "merge"; the PR head is still fetchable (refs/pull/N/head).
   Port it ourselves: 49 lines in sculta-cli.
+  Done 2026-12-16: eval's model --out already repeats on purpose (issue
+  393), so only the picture paths refuse a second value, in both the
+  native and the Node CLI.
   **Layman:** Stops a mistyped command from quietly losing a file.
   Kind: fix.
   Source: fork-survey-2026-12-08.

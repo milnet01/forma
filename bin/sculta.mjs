@@ -56,6 +56,12 @@ function printHelp() {
 
 class UsageError extends Error {}
 
+// Each picture is written to a single file, so a repeated flag would otherwise drop the earlier path silently.
+function setPathOnce(prev, flag, val) {
+  if (prev !== null) usageErr(`${flag} given more than once ('${prev}' and '${val}'); each picture takes one path`);
+  return val;
+}
+
 function usageErr(msg) {
   throw new UsageError(msg);
 }
@@ -182,8 +188,8 @@ async function main() {
       unit = requireVal(args, i++, a, "value (m|cm|mm|um|in|ft)");
     } else if (a === "--out" || a === "-o") {
       const val = requireVal(args, i++, a, "output path");
-      if (cmd === "render") renderPath = val;
-      else if (cmd === "draw") drawPath = val;
+      if (cmd === "render") renderPath = setPathOnce(renderPath, a, val);
+      else if (cmd === "draw") drawPath = setPathOnce(drawPath, a, val);
       else {
         for (const part of val.split(",")) {
           const trimmed = part.trim();
@@ -192,9 +198,9 @@ async function main() {
         }
       }
     } else if (a === "--render") {
-      renderPath = requireVal(args, i++, a, "PNG path");
+      renderPath = setPathOnce(renderPath, a, requireVal(args, i++, a, "PNG path"));
     } else if (a === "--draw") {
-      drawPath = requireVal(args, i++, a, "SVG path");
+      drawPath = setPathOnce(drawPath, a, requireVal(args, i++, a, "SVG path"));
     } else if (a === "--size") {
       const raw = requireVal(args, i++, a, "positive pixel integer");
       const parsed = Number.parseInt(raw, 10);
