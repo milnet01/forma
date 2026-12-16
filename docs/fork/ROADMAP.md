@@ -327,7 +327,7 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: perf.
   Source: fork-survey-2026-12-08.
 
-- 📋 [FORMA-0022] **Take upstream PRs #200 and #240, exact booleans, once they merge.**
+- ✅ [FORMA-0022] **Take upstream PRs #200 and #240, exact booleans, once they merge.**
   #200: exact results for touching solids instead of nudged retries.
   #240: weld tiny seam cracks instead of returning an open surface.
   2026-12-16: upstream turned off pull requests on 2026-12-15, so this
@@ -335,6 +335,11 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Port both: about 480 added lines in sculta-core. text3d now unions
   overlapping glyphs with boolean_op, so exact touching results help it
   too.
+  Done 2026-12-16 with no port: upstream main fixed #190 its own way
+  (split_touching_solids and the straddle check, with
+  box_boolean_fuzz.rs), and the fork has it. #240's dense-union test and
+  60 nearby variants give exact watertight results on the fork (no open
+  edges, no approximate Boolean), so its weld fallback is not needed.
   **Layman:** Stops small cracks and errors where shapes are joined or cut.
   Kind: fix.
   Source: fork-survey-2026-12-08.
