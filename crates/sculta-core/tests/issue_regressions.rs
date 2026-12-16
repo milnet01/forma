@@ -770,6 +770,19 @@ fn forma_0036_outlines_that_touch_extrude_closed() {
         100.0 - 12.5,
         "hole sharing edges",
     );
+    // clacon.ttf 'G': the bar's edge from (6, 1) to (3, 1) crosses the stem at (5, 1),
+    // and the loop it closes, wound backwards, is still solid under non-zero fill.
+    assert_touching_plate(
+        &[(0.0, 2.0), (1.0, 2.0), (1.0, 1.0), (2.0, 1.0), (2.0, 0.0), (5.0, 0.0), (5.0, 4.0), (3.0, 4.0), (3.0, 5.0), (7.0, 5.0), (7.0, 0.0), (6.0, 0.0), (6.0, 1.0), (3.0, 1.0), (3.0, 2.0), (2.0, 2.0), (2.0, 8.0), (3.0, 8.0), (3.0, 9.0), (5.0, 9.0), (5.0, 8.0), (6.0, 8.0), (6.0, 7.0), (7.0, 7.0), (7.0, 9.0), (6.0, 9.0), (6.0, 10.0), (2.0, 10.0), (2.0, 9.0), (1.0, 9.0), (1.0, 8.0), (0.0, 8.0)],
+        &[],
+        26.0 + 11.0,
+        "self-crossing outline",
+    );
+    // A hole that is the whole outline leaves nothing: an error, not a panic or a shell.
+    let square = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+    let err = sculta_core::curves::make_extrude_2d_with_holes(&square, &[square.to_vec()], 0.0, 1.0, 1)
+        .expect_err("a hole that is the outline leaves nothing to extrude");
+    assert!(err.contains("no area"), "{err}");
 }
 
 #[test]

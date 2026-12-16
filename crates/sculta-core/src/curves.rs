@@ -191,8 +191,12 @@ impl ClipWork<'_> {
     }
 
     /// Whether any corner of `rem` other than `ip`, `ic`, `inx` lies in their triangle.
+    /// The box test matters for a triangle with no area: `pt_in_tri_2d` alone counts
+    /// every point on the line through it, however far along.
     fn has_point_inside(&mut self, rem: &[usize], ip: usize, ic: usize, inx: usize) -> bool {
         let (a, b, c) = (self.poly[ip], self.poly[ic], self.poly[inx]);
+        let (lo_x, hi_x) = (a.0.min(b.0).min(c.0) - 1e-9, a.0.max(b.0).max(c.0) + 1e-9);
+        let (lo_y, hi_y) = (a.1.min(b.1).min(c.1) - 1e-9, a.1.max(b.1).max(c.1) + 1e-9);
         for &k in rem {
             self.steps += 1;
             if k == ip || k == ic || k == inx {
@@ -203,7 +207,7 @@ impl ClipWork<'_> {
             if (pk.0 - a.0).abs() < 1e-10 && (pk.1 - a.1).abs() < 1e-10 { continue; }
             if (pk.0 - b.0).abs() < 1e-10 && (pk.1 - b.1).abs() < 1e-10 { continue; }
             if (pk.0 - c.0).abs() < 1e-10 && (pk.1 - c.1).abs() < 1e-10 { continue; }
-            if pt_in_tri_2d(pk, a, b, c) {
+            if (lo_x..=hi_x).contains(&pk.0) && (lo_y..=hi_y).contains(&pk.1) && pt_in_tri_2d(pk, a, b, c) {
                 return true;
             }
         }
@@ -271,7 +275,7 @@ impl ClipWork<'_> {
                 if i == 0 && j == m - 1 {
                     continue;
                 }
-                self.steps += m as u64;
+                self.steps += 1;
                 if self.steps >= self.budget {
                     return None;
                 }
@@ -282,6 +286,8 @@ impl ClipWork<'_> {
                 {
                     continue;
                 }
+                // Only a pair that passes the corner tests pays for the edge scan.
+                self.steps += m as u64;
                 let blocked = (0..m).any(|k| {
                     let (e0, e1) = (p(k), p(k + 1));
                     segs_properly_intersect(a, b, e0, e1)
@@ -520,15 +526,38 @@ pub fn make_extrude_2d_with_holes(
         holes.push(hv);
     }
 
+    // An outline that crosses itself cannot be ear clipped; only then is it cut at its
+    // crossings, so outlines that clip as they are keep their old result.
+    match extrude_pieces(outer.clone(), holes.clone(), false, z_lo, z_hi, op_id) {
+        Err(e) if e.contains("too complex") => {
+            extrude_pieces(outer, holes, true, z_lo, z_hi, op_id).map_err(|_| e)
+        }
+        result => result,
+    }
+}
+
+/// Extrudes each piece `split_at_touch_points` gives as its own shell, in one mesh.
+fn extrude_pieces(
+    outer: Vec<Pt2>,
+    holes: Vec<Vec<Pt2>>,
+    at_crossings: bool,
+    z_lo: f64,
+    z_hi: f64,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
     let mut out: Option<PolyMesh> = None;
-    for (piece, piece_holes) in split_at_touch_points(outer, holes) {
+    // A hole that cancels the outline, wholly or in part, can leave pieces with no area.
+    let pieces = split_at_touch_points(outer, holes, at_crossings)
+        .into_iter()
+        .filter(|(piece, _)| piece.len() >= 3 && poly_area_2d(piece) > 0.0);
+    for (piece, piece_holes) in pieces {
         let solid = extrude_oriented(&piece, &piece_holes, z_lo, z_hi, op_id)?;
         match &mut out {
             Some(m) => m.append_mesh(&solid),
             None => out = Some(solid),
         }
     }
-    out.ok_or_else(|| "extrude2d: outline has no area".into())
+    out.ok_or_else(|| "extrude2d: the holes leave the outline no area".into())
 }
 
 type Pt2 = (f64, f64);
@@ -540,7 +569,13 @@ type Pt2 = (f64, f64);
 /// point can cut a hole's corner as if it were solid. A hole sharing a vertex with the
 /// outline is spliced in there, then the outline is cut where it passes one point twice
 /// and both sides enclose area. An outline that touches nothing comes back whole.
-fn split_at_touch_points(outer: Vec<Pt2>, mut holes: Vec<Vec<Pt2>>) -> Vec<(Vec<Pt2>, Vec<Vec<Pt2>>)> {
+/// With `at_crossings`, it is first cut where it crosses itself too; pieces may then
+/// overlap, so two are kept apart only if neither lies inside the other.
+fn split_at_touch_points(
+    outer: Vec<Pt2>,
+    mut holes: Vec<Vec<Pt2>>,
+    at_crossings: bool,
+) -> Vec<(Vec<Pt2>, Vec<Vec<Pt2>>)> {
     let key = |p: Pt2| ((p.0 + 0.0).to_bits(), (p.1 + 0.0).to_bits());
     let mut ring = outer;
     loop {
@@ -559,6 +594,7 @@ fn split_at_touch_points(outer: Vec<Pt2>, mut holes: Vec<Vec<Pt2>>) -> Vec<(Vec<
         spliced.extend_from_slice(&ring[p + 1..]);
         ring = drop_spikes(spliced);
     }
+    let ring = if at_crossings { insert_crossings(ring) } else { ring };
 
     // Each split costs a pass over the loop per repeated point, so a crafted outline is
     // bounded like ear clipping: past the budget the rest stays whole.
@@ -575,10 +611,36 @@ fn split_at_touch_points(outer: Vec<Pt2>, mut holes: Vec<Vec<Pt2>>) -> Vec<(Vec<
                     break;
                 }
                 budget -= r.len() as u64;
-                let inner = &r[i..j];
-                let rest: Vec<Pt2> = r[j..].iter().chain(&r[..i]).copied().collect();
-                if poly_area_2d(inner) > 0.0 && poly_area_2d(&rest) > 0.0 {
-                    todo.push(inner.to_vec());
+                let mut inner = r[i..j].to_vec();
+                let mut rest: Vec<Pt2> = r[j..].iter().chain(&r[..i]).copied().collect();
+                let (a_inner, a_rest) = (poly_area_2d(&inner), poly_area_2d(&rest));
+                // A loop wound backwards is still filled under non-zero fill where no
+                // other part of the outline covers it (a self-crossing 'G' in clacon.ttf).
+                let backwards = if a_inner < 0.0 && a_rest > 0.0 {
+                    Some((&mut inner, &rest))
+                } else if a_rest < 0.0 && a_inner > 0.0 {
+                    Some((&mut rest, &inner))
+                } else {
+                    None
+                };
+                let mut outside = |piece: &[Pt2], other: &[Pt2]| {
+                    let (inside, steps) = interior_point(piece);
+                    budget = budget.saturating_sub(steps);
+                    inside.is_some_and(|p| !pt_in_poly_2d(p, other))
+                };
+                let split = match backwards {
+                    Some((lobe, other)) if at_crossings => {
+                        lobe.reverse();
+                        outside(lobe, other)
+                    }
+                    Some(_) => false,
+                    None if a_inner > 0.0 && a_rest > 0.0 && at_crossings => {
+                        outside(&inner, &rest) && outside(&rest, &inner)
+                    }
+                    None => a_inner > 0.0 && a_rest > 0.0,
+                };
+                if split {
+                    todo.push(inner);
                     todo.push(rest);
                     continue 'loops;
                 }
@@ -596,6 +658,59 @@ fn split_at_touch_points(outer: Vec<Pt2>, mut holes: Vec<Vec<Pt2>>) -> Vec<(Vec<
         out[k].1.push(h);
     }
     out
+}
+
+/// `ring` with each point where two of its edges cross added to both edges, so the
+/// outline passes it twice and `split_at_touch_points` can cut there. Skipped above
+/// 4096 points, where the pairwise test would cost too much; ear clipping then fails.
+fn insert_crossings(ring: Vec<Pt2>) -> Vec<Pt2> {
+    let n = ring.len();
+    if !(4..=4096).contains(&n) {
+        return ring;
+    }
+    let mut cuts: Vec<Vec<(f64, Pt2)>> = vec![Vec::new(); n];
+    for i in 0..n {
+        let (a, b) = (ring[i], ring[(i + 1) % n]);
+        for j in i + 2..n {
+            if i == 0 && j == n - 1 {
+                continue;
+            }
+            let (c, d) = (ring[j], ring[(j + 1) % n]);
+            if segs_properly_intersect(a, b, c, d) {
+                let (r, s) = ((b.0 - a.0, b.1 - a.1), (d.0 - c.0, d.1 - c.1));
+                let den = r.0 * s.1 - r.1 * s.0;
+                let (qx, qy) = (c.0 - a.0, c.1 - a.1);
+                let t = (qx * s.1 - qy * s.0) / den;
+                let u = (qx * r.1 - qy * r.0) / den;
+                // One computed point for both edges, so the two passes match exactly.
+                let p = (a.0 + t * r.0, a.1 + t * r.1);
+                cuts[i].push((t, p));
+                cuts[j].push((u, p));
+            }
+        }
+    }
+    if cuts.iter().all(Vec::is_empty) {
+        return ring;
+    }
+    let mut out = Vec::with_capacity(n);
+    for (p, mut c) in ring.into_iter().zip(cuts) {
+        out.push(p);
+        c.sort_by(|x, y| x.0.total_cmp(&y.0));
+        out.extend(c.into_iter().map(|(_, q)| q));
+    }
+    out
+}
+
+/// A point inside the counter-clockwise loop `lobe` (the centre of one of its
+/// triangles), with the work spent finding it.
+fn interior_point(lobe: &[Pt2]) -> (Option<Pt2>, u64) {
+    let idx: Vec<usize> = (0..lobe.len()).collect();
+    let (tris, steps) = ear_clip_2d_counted(lobe, &idx);
+    let centre = tris.first().map(|t| {
+        let (a, b, c) = (lobe[t[0]], lobe[t[1]], lobe[t[2]]);
+        ((a.0 + b.0 + c.0) / 3.0, (a.1 + b.1 + c.1) / 3.0)
+    });
+    (centre, steps)
 }
 
 /// `ring` without its zero-width spikes: a run out and straight back along the same
