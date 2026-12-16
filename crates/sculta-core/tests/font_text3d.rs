@@ -1357,7 +1357,7 @@ fn text3d_untangling_work_is_bounded_per_text() {
     // 48 different {511/6} stars (about 2,500 crossings each, under the cut cap), so
     // the per-glyph cache does not help. A time lock only: the whole budget takes well
     // under a second, so this cannot tell one budget per text from one per glyph
-    // (nonzero's unit test a_budget_carried_across_glyphs_runs_out pins the carrying).
+    // (font.rs passing one budget to every glyph is not pinned by any test).
     let chars: Vec<char> = ('a'..='z').chain('A'..='V').collect();
     let glyphs: Vec<SimpleGlyphSpec> = chars
         .iter()

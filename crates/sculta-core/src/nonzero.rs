@@ -380,8 +380,8 @@ mod tests {
     }
 
     #[test]
-    fn a_budget_carried_across_glyphs_runs_out() {
-        // text3d passes one budget to every glyph: what one spends, the next lacks.
+    fn untangle_stops_when_its_budget_is_short() {
+        // A budget one step short of what a bow-tie needs refuses it.
         let bow = vec![(0.0, 0.0), (6.0, 6.0), (6.0, 0.0), (0.0, 6.0)];
         let mut steps = super::MAX_TEXT_STEPS;
         assert!(super::untangle(std::slice::from_ref(&bow), 1e-3, &mut steps).is_some());
