@@ -448,7 +448,7 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: test.
   Source: hearth-review-2026-12-16.
 
-- 📋 [FORMA-0036] **Stop ear_clip_2d's no-ear fallback from emitting triangles outside the outline.**
+- ✅ [FORMA-0036] **Stop ear_clip_2d's no-ear fallback from emitting triangles outside the outline.**
   When no corner passes the ear test (collinear runs, walls thinner
   than the 1e-11 tolerance, e.g. a C with wall 1e-6), curves.rs cuts
   the largest corner with no point-inside check. The hearth review saw
@@ -461,6 +461,13 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   34 times, and the unions with it are dropped as leaky. About 66 SyrCOM
   rows (x, y, ý, ÿ) now give overlapping shells where bc26c3b gave one
   wrong shell.
+  Shipped 2026-12-16, pushed at cf2199d (feefcdd, 7422b41, cf2199d),
+  reviewed by the retrodb and ants-terminal sessions: no unchecked cut;
+  outlines that touch or cross themselves are cut into pieces first.
+  70 characters over 479 installed fonts: 23 leaking glyphs before,
+  all 24421 watertight after. Open (retrodb, low): a hole edge running
+  along the outline into a point it passes twice may splice at the
+  wrong copy; not reached by the sweep.
   **Layman:** Stops some letters and very thin shapes from coming out with holes or extra bits.
   Kind: fix.
   Source: hearth-review-2026-12-16.
