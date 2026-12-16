@@ -504,8 +504,9 @@ pub fn make_extrude_2d_with_holes(
 
 /// `make_extrude_2d_with_holes`, with `retry_steps` bounding the retry at self-crossings:
 /// each retry is charged the steps it spends, and once none are left a retry fails as
-/// too complex without starting. The last one may overrun by its own work, which the
-/// 4096-point cap in `insert_crossings` bounds. text3d shares one budget across a text.
+/// too complex without starting. The last one may overrun by its own work: for a
+/// text3d glyph (2048 points at most, 4096 once cut) about ten times the budget.
+/// Hole bridging is not counted. text3d shares one budget across a text.
 pub(crate) fn make_extrude_2d_with_holes_budgeted(
     outer_in: &[(f64, f64)],
     holes_in: &[Vec<(f64, f64)>],
@@ -643,7 +644,14 @@ fn split_at_touch_points(
             // The pairwise crossing test.
             let n = ring.len() as u64;
             *retry_steps = retry_steps.saturating_sub(n * n.saturating_sub(1) / 2);
-            insert_crossings(ring)
+            let cut = insert_crossings(ring);
+            // No crossing added and no point passed twice: nothing below would cut,
+            // so the retry would repeat the first pass and fail the same way.
+            let mut keys = std::collections::HashSet::new();
+            if cut.len() as u64 == n && cut.iter().all(|&p| keys.insert(key(p))) {
+                return None;
+            }
+            cut
         }
         None => ring,
     };
