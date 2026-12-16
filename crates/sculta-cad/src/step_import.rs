@@ -14,6 +14,7 @@
 use crate::nurbs::{NurbsSurface, NurbsTessOptions};
 use crate::{CadError, Result};
 use sculta_core::analytic::{AnalyticSurface, SurfaceRef};
+use sculta_core::curves::{triangulate_polygon_with_holes_2d, HoleLoop2d};
 use sculta_core::math::Vec3;
 use sculta_core::mesh::Material;
 use sculta_core::{PolyMesh, Scene, Unit};
@@ -104,7 +105,6 @@ impl StepImportedScene {
 }
 
 type ParsedAdvancedFace = (Vec<(usize, bool)>, usize, bool);
-type HoleLoop2D = (Vec<(f64, f64)>, Vec<usize>);
 
 struct ConicFrame {
     center: Vec3,
@@ -1125,18 +1125,7 @@ fn tessellate_planar_face(
     }
     let outer_vids: Vec<usize> = outer_3d.iter().map(|&p| mesh.add_vert(p)).collect();
 
-    if loops.len() == 1 {
-        for tri in ear_clip_simple(&outer_2d, &outer_vids) {
-            let fi = mesh.add_face(SmallVec::from_slice(&tri), op_id, Some("step_plane"));
-            mesh.faces[fi].surface = Some(sr);
-            mesh.faces[fi].mat_id = mat_id;
-        }
-        return;
-    }
-
-    let mut stitched_2d = outer_2d;
-    let mut stitched_v = outer_vids;
-    let mut holes: Vec<HoleLoop2D> = Vec::new();
+    let mut holes: Vec<HoleLoop2d> = Vec::new();
     for (li, (pts, _)) in loops.iter().enumerate() {
         if li == outer_idx {
             continue;
@@ -1150,49 +1139,10 @@ fn tessellate_planar_face(
         let hv: Vec<usize> = h3.iter().map(|&p| mesh.add_vert(p)).collect();
         holes.push((h2, hv));
     }
-    holes.sort_by(|a, b| {
-        let ma = a.0.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max);
-        let mb = b.0.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max);
-        mb.total_cmp(&ma)
-    });
-
-    for (h2, hv) in holes {
-        let Some((h_start, _)) = h2
-            .iter()
-            .enumerate()
-            .max_by(|a, b| a.1 .0.total_cmp(&b.1 .0))
-        else {
-            continue;
-        };
-        let hp = h2[h_start];
-        let best_oi = stitched_2d
-            .iter()
-            .enumerate()
-            .min_by(|a, b| {
-                let da = (a.1 .0 - hp.0).hypot(a.1 .1 - hp.1);
-                let db = (b.1 .0 - hp.0).hypot(b.1 .1 - hp.1);
-                da.total_cmp(&db)
-            })
-            .map(|(i, _)| i)
-            .unwrap_or(0);
-        let mut next_2d = Vec::with_capacity(stitched_2d.len() + h2.len() + 2);
-        let mut next_v = Vec::with_capacity(stitched_v.len() + hv.len() + 2);
-        next_2d.extend_from_slice(&stitched_2d[..=best_oi]);
-        next_v.extend_from_slice(&stitched_v[..=best_oi]);
-        for k in 0..=h2.len() {
-            let idx = (h_start + k) % h2.len();
-            next_2d.push(h2[idx]);
-            next_v.push(hv[idx]);
-        }
-        next_2d.push(stitched_2d[best_oi]);
-        next_v.push(stitched_v[best_oi]);
-        next_2d.extend_from_slice(&stitched_2d[best_oi + 1..]);
-        next_v.extend_from_slice(&stitched_v[best_oi + 1..]);
-        stitched_2d = next_2d;
-        stitched_v = next_v;
-    }
-
-    for tri in ear_clip_simple(&stitched_2d, &stitched_v) {
+    // sculta-core's triangulator bridges holes along diagonals that stay inside the
+    // face and bounds its work, so a crafted face cannot stall the import; a face it
+    // cannot triangulate gets no triangles.
+    for tri in triangulate_polygon_with_holes_2d(&outer_2d, &outer_vids, &holes) {
         let fi = mesh.add_face(SmallVec::from_slice(&tri), op_id, Some("step_plane"));
         mesh.faces[fi].surface = Some(sr);
         mesh.faces[fi].mat_id = mat_id;
@@ -1674,86 +1624,6 @@ fn signed_area_2d(pts: &[(f64, f64)]) -> f64 {
     0.5 * a
 }
 
-fn cross2d(a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> f64 {
-    (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0)
-}
-
-fn ear_clip_simple(poly: &[(f64, f64)], vids: &[usize]) -> Vec<[usize; 3]> {
-    let mut rem: Vec<usize> = (0..poly.len()).collect();
-    let mut tris = Vec::with_capacity(poly.len().saturating_sub(2));
-    let mut guard = poly.len() * poly.len() + 16;
-    while rem.len() > 3 && guard > 0 {
-        guard -= 1;
-        let m = rem.len();
-        let mut clipped = false;
-        for i in 0..m {
-            let ip = rem[(i + m - 1) % m];
-            let ic = rem[i];
-            let inx = rem[(i + 1) % m];
-            let (a, b, c) = (poly[ip], poly[ic], poly[inx]);
-            if cross2d(a, b, c) <= 1e-11 {
-                continue;
-            }
-            let any_in = rem.iter().any(|&k| {
-                if k == ip || k == ic || k == inx {
-                    return false;
-                }
-                let p = poly[k];
-                if (p.0 - a.0).abs() < 1e-9 && (p.1 - a.1).abs() < 1e-9
-                    || (p.0 - b.0).abs() < 1e-9 && (p.1 - b.1).abs() < 1e-9
-                    || (p.0 - c.0).abs() < 1e-9 && (p.1 - c.1).abs() < 1e-9
-                {
-                    return false;
-                }
-                cross2d(a, b, p) >= -1e-10
-                    && cross2d(b, c, p) >= -1e-10
-                    && cross2d(c, a, p) >= -1e-10
-            });
-            if !any_in {
-                if vids[ip] != vids[ic] && vids[ic] != vids[inx] && vids[inx] != vids[ip] {
-                    tris.push([vids[ip], vids[ic], vids[inx]]);
-                }
-                rem.remove(i);
-                clipped = true;
-                break;
-            }
-        }
-        if !clipped {
-            let best_i = (0..m)
-                .max_by(|&i, &j| {
-                    let ai = cross2d(
-                        poly[rem[(i + m - 1) % m]],
-                        poly[rem[i]],
-                        poly[rem[(i + 1) % m]],
-                    );
-                    let aj = cross2d(
-                        poly[rem[(j + m - 1) % m]],
-                        poly[rem[j]],
-                        poly[rem[(j + 1) % m]],
-                    );
-                    ai.total_cmp(&aj)
-                })
-                .unwrap_or(0);
-            let (ip, ic, inx) = (
-                rem[(best_i + m - 1) % m],
-                rem[best_i],
-                rem[(best_i + 1) % m],
-            );
-            if vids[ip] != vids[ic] && vids[ic] != vids[inx] && vids[inx] != vids[ip] {
-                tris.push([vids[ip], vids[ic], vids[inx]]);
-            }
-            rem.remove(best_i);
-        }
-    }
-    if rem.len() == 3 {
-        let (a, b, c) = (vids[rem[0]], vids[rem[1]], vids[rem[2]]);
-        if a != b && b != c && c != a {
-            tris.push([a, b, c]);
-        }
-    }
-    tris
-}
-
 fn strip_step_comments(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let bytes = input.as_bytes();
@@ -1945,4 +1815,89 @@ fn extract_all_refs(s: &str) -> Vec<usize> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod planar_face_tests {
+    use super::*;
+
+    fn face_area(mesh: &PolyMesh) -> f64 {
+        mesh.faces
+            .iter()
+            .map(|f| {
+                let (a, b, c) = (mesh.verts[f.verts[0]], mesh.verts[f.verts[1]], mesh.verts[f.verts[2]]);
+                (b - a).cross(c - a).len() * 0.5
+            })
+            .sum()
+    }
+
+    fn tessellate(loops: &[(Vec<Vec3>, bool)]) -> PolyMesh {
+        let mut mesh = PolyMesh::new();
+        let sr = SurfaceRef::new(0, true);
+        tessellate_planar_face(&mut mesh, Vec3::ZERO, Vec3::Z, loops, sr, 0, 0);
+        mesh
+    }
+
+    fn lift(pts: &[(f64, f64)]) -> Vec<Vec3> {
+        pts.iter().map(|&(x, y)| Vec3::new(x, y, 0.0)).collect()
+    }
+
+    /// A circle of n/2 points followed by n/2 points just inside it, each under one
+    /// rim point: every rim corner holds an inner point, so an ear search that
+    /// restarts at the first corner costs about n^3.
+    fn rim_with_inset_copy(n: usize) -> Vec<(f64, f64)> {
+        let h = n / 2;
+        let step = std::f64::consts::TAU / h as f64;
+        let inset = 1.0 - (1.0 - step.cos()) / 4.0;
+        let mut pts = Vec::with_capacity(n);
+        for r in [1.0, inset] {
+            for i in 0..h {
+                let t = step * i as f64;
+                pts.push((r * t.cos(), r * t.sin()));
+            }
+        }
+        pts
+    }
+
+    // FORMA-0034: a crafted planar face must not freeze STEP import.
+    #[test]
+    fn planar_face_on_crafted_outline_finishes_quickly() {
+        // Measured in release before the fix: 0.15 s, 1.2 s and 9.3 s at 1000, 2000 and
+        // 4000 points.
+        let poly = rim_with_inset_copy(4000);
+        let start = std::time::Instant::now();
+        let mesh = tessellate(&[(lift(&poly), true)]);
+        let took = start.elapsed();
+        assert!(took.as_secs_f64() < 1.0, "a 4000-point face took {took:?}");
+        assert!(!mesh.faces.is_empty());
+    }
+
+    /// A "C" of radius 10 and wall `wall`, `segs` points per arc.
+    fn thin_c(wall: f64, segs: usize) -> Vec<(f64, f64)> {
+        let span = std::f64::consts::TAU - 0.2;
+        let arc = |rad: f64, i: usize| {
+            let t = 0.1 + span * i as f64 / (segs - 1) as f64;
+            (rad * t.cos(), rad * t.sin())
+        };
+        let mut pts: Vec<(f64, f64)> = (0..segs).map(|i| arc(10.0, i)).collect();
+        pts.extend((0..segs).rev().map(|i| arc(10.0 - wall, i)));
+        pts
+    }
+
+    // The triangles must cover the face exactly: no ground outside it, none missing.
+    #[test]
+    fn planar_face_covers_its_outline_exactly() {
+        for (wall, segs) in [(0.01, 64), (1e-4, 400)] {
+            let poly = thin_c(wall, segs);
+            let mesh = tessellate(&[(lift(&poly), true)]);
+            let want = signed_area_2d(&poly).abs();
+            let got = face_area(&mesh);
+            assert!((got - want).abs() <= want * 1e-9, "wall={wall}: covered {got}, face {want}");
+        }
+        let outer = [(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 4.0)];
+        let hole = [(1.0, 1.0), (1.0, 3.0), (3.0, 3.0), (3.0, 1.0)];
+        let mesh = tessellate(&[(lift(&outer), true), (lift(&hole), false)]);
+        let got = face_area(&mesh);
+        assert!((got - 12.0).abs() <= 1e-9, "square with a hole: covered {got}, face 12");
+    }
 }
