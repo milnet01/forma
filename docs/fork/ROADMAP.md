@@ -1,6 +1,6 @@
 <!-- ants-roadmap-format: 1 -->
 <!-- Generated from the Ants Terminal roadmap store. Edit it with roadmap_log; hand edits are discarded by the next write. -->
-<!-- ants-roadmap-id-high-water: FORMA=36 -->
+<!-- ants-roadmap-id-high-water: FORMA=37 -->
 # Forma (fork) — Roadmap
 
 Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.md`.
@@ -467,3 +467,16 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   **Layman:** Stops some letters and very thin shapes from coming out with holes or extra bits.
   Kind: fix.
   Source: hearth-review-2026-12-16.
+
+- 📋 [FORMA-0037] **Bound extrude2d's self-crossing retry so a heavily crossed outline cannot stall text3d.**
+  When text3d's untangling gives up on a glyph (past its cut cap or
+  budget), extrude2d's crossing retry (insert_crossings, then ear
+  clipping, curves.rs) runs on the raw outline: one {101/50} star
+  takes about 7 s, and 64 such glyphs fit MAX_TEXT_POINTS. Share a
+  budget across one text3d call, or refuse such glyphs outright.
+  Found by tests/font_text3d.rs
+  text3d_falls_back_on_a_glyph_too_tangled_to_untangle (now {61/30},
+  about 1 s).
+  **Layman:** Stops a deliberately tangled letter shape from making Sculta hang for minutes.
+  Kind: security.
+  Source: forma-0030-review-2026-12-16.
