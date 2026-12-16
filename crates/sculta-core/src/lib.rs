@@ -27,6 +27,7 @@ pub mod instancing;
 pub mod invariants;
 pub mod math;
 pub mod mesh;
+mod nonzero;
 pub mod ops;
 pub mod primitives;
 pub mod remesh;

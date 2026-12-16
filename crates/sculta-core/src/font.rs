@@ -714,11 +714,19 @@ pub fn make_text_3d_with_font(
                             "text3d: text is too complex for this font (over {MAX_TEXT_POINTS} outline points)"
                         ));
                     }
-                    let contours: Vec<Vec<(f64, f64)>> = collector
+                    let mut contours: Vec<Vec<(f64, f64)>> = collector
                         .contours
                         .iter()
                         .filter_map(|c| clean_contour(c, eps, min_area))
                         .collect();
+                    // Contours that cross or overlap (a stroke curling over itself, a
+                    // spike out and back) are redrawn as the boundary of what they fill.
+                    if let Some(loops) = crate::nonzero::untangle(&contours, upem * 1e-6) {
+                        contours = loops
+                            .iter()
+                            .filter_map(|c| clean_contour(c, eps, min_area))
+                            .collect();
+                    }
 
                     if !contours.is_empty() {
                         extrude_glyph_contours(

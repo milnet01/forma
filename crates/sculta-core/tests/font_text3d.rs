@@ -1137,6 +1137,61 @@ fn text3d_kerning_work_is_bounded_on_a_hostile_font() {
     assert!(start.elapsed().as_secs() < 30, "kerning took {:?}", start.elapsed());
 }
 
+/// Volume and shell count of glyph `x` (one unit = 0.01 at height 7, depth 1).
+fn glyph_solid(contours: Vec<Vec<TtfPt>>) -> MeshInvariants {
+    let font = build_minimal_ttf(&[SimpleGlyphSpec { ch: 'x', advance: 700, contours }]);
+    let mesh = make_text_3d_with_font("x", 7.0, 1.0, &font, 1).unwrap_or_else(|e| panic!("{e}"));
+    MeshInvariants::compute(&mesh)
+}
+
+#[test]
+fn text3d_fills_a_self_crossing_outline_once() {
+    // One contour that curls over itself: the square [200,400]^2 is inside it twice
+    // (winding 2) and is filled once. Filled: [0,600]x[0,400] and [0,400]x[400,600].
+    let curl: Vec<TtfPt> = [(0, 0), (0, 600), (400, 600), (400, 200), (200, 200), (200, 400), (600, 400), (600, 0)]
+        .iter()
+        .map(|&(x, y)| (x, y, true))
+        .collect();
+    let inv = glyph_solid(vec![curl]);
+    assert!(inv.watertight && inv.non_manifold_edges == 0, "{inv:?}");
+    assert_eq!(inv.components, 1, "{inv:?}");
+    let want = (600.0 * 400.0 + 400.0 * 200.0) * 1e-4;
+    assert!((inv.volume - want).abs() < want * 1e-6, "volume {} != {want}", inv.volume);
+}
+
+#[test]
+fn text3d_joins_a_same_wound_contour_sharing_edges_with_the_outline() {
+    // The triangle is wound like the outline and lies on its corner: it adds nothing,
+    // and the two must not stay overlapping shells.
+    let outline = vec![(0, 0, true), (0, 700, true), (600, 700, true), (600, 300, true), (600, 0, true), (300, 0, true)];
+    let triangle = vec![(300, 0, true), (600, 300, true), (600, 0, true)];
+    let inv = glyph_solid(vec![outline, triangle]);
+    assert!(inv.watertight && inv.non_manifold_edges == 0, "{inv:?}");
+    assert_eq!(inv.components, 1, "{inv:?}");
+    let want = 600.0 * 700.0 * 1e-4;
+    assert!((inv.volume - want).abs() < want * 1e-6, "volume {} != {want}", inv.volume);
+}
+
+#[test]
+fn text3d_drops_a_zero_width_spike() {
+    // The square's right side runs out to x = 900 and back along the same line, to a
+    // point short of where it left: the spike has no area and adds nothing.
+    let spiked = vec![
+        (0, 0, true),
+        (0, 600, true),
+        (600, 600, true),
+        (600, 300, true),
+        (900, 300, true),
+        (750, 300, true),
+        (600, 300, true),
+        (600, 0, true),
+    ];
+    let inv = glyph_solid(vec![spiked]);
+    assert!(inv.watertight && inv.non_manifold_edges == 0, "{inv:?}");
+    let want = 600.0 * 600.0 * 1e-4;
+    assert!((inv.volume - want).abs() < want * 1e-6, "volume {} != {want}", inv.volume);
+}
+
 /// A minimal font's table directory with a second GPOS record moved to the end, as
 /// ttf-parser reads the last GPOS while a binary search can find the first.
 fn with_second_gpos_record_last(mut font: Vec<u8>, extra: &[u8]) -> Vec<u8> {
