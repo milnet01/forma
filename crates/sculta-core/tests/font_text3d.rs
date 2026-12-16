@@ -1354,12 +1354,37 @@ fn text3d_falls_back_on_a_glyph_too_tangled_to_untangle() {
 
 #[test]
 fn text3d_untangling_work_is_bounded_per_text() {
-    // 64 copies of {512/6} (about 2,500 crossings each, under the cut cap): without a
-    // budget shared by the text, or a cache, each copy is untangled at full cost.
-    let font = build_minimal_ttf(&[SimpleGlyphSpec { ch: 'x', advance: 700, contours: vec![star(512, 6)] }]);
+    // 48 different {511/6} stars (about 2,500 crossings each, under the cut cap), so
+    // the per-glyph cache does not help: the text's one budget runs out and the rest
+    // keep their contours. A time lock only: 50M steps take well under a second, so a
+    // budget per glyph would pass too; what bounds the extruding is the point cap.
+    let chars: Vec<char> = ('a'..='z').chain('A'..='V').collect();
+    let glyphs: Vec<SimpleGlyphSpec> = chars
+        .iter()
+        .map(|&ch| SimpleGlyphSpec { ch, advance: 700, contours: vec![star(511, 6)] })
+        .collect();
+    let font = build_minimal_ttf(&glyphs);
+    let text: String = chars.iter().collect();
     let start = std::time::Instant::now();
-    let _ = make_text_3d_with_font(&"x".repeat(64), 7.0, 1.0, &font, 1);
+    let _ = make_text_3d_with_font(&text, 7.0, 1.0, &font, 1);
     assert!(start.elapsed().as_secs() < 30, "took {:?}", start.elapsed());
+}
+
+#[test]
+fn text3d_counts_untangled_points_against_the_text_cap() {
+    // 100 thin bars crossed by one bar (404 points) untangle to one outline of about
+    // 800 points, under both glyph caps. 64 copies (the most a text takes) stay under
+    // the text cap counted before untangling (25,856 of 32,768) but not after.
+    let mut contours: Vec<Vec<TtfPt>> = vec![vec![(0, 300, true), (0, 310, true), (600, 310, true), (600, 300, true)]];
+    for i in 0..100i16 {
+        let a = 1 + 6 * i;
+        contours.push(vec![(a, 0, true), (a, 600, true), (a + 3, 600, true), (a + 3, 0, true)]);
+    }
+    let font = build_minimal_ttf(&[SimpleGlyphSpec { ch: 'x', advance: 700, contours }]);
+    let Err(e) = make_text_3d_with_font(&"x".repeat(64), 7.0, 1.0, &font, 1) else {
+        panic!("a text over the cap once untangled is accepted");
+    };
+    assert!(e.contains("text is too complex"), "{e}");
 }
 
 #[test]
@@ -1380,7 +1405,9 @@ fn text3d_refuses_a_glyph_untangled_past_the_contour_cap() {
     let start = std::time::Instant::now();
     let r = make_text_3d_with_font("x", 7.0, 1.0, &font, 1);
     assert!(start.elapsed().as_secs() < 10, "took {:?}", start.elapsed());
-    let e = r.expect_err("an untangled glyph over the cap is refused");
+    let Err(e) = r else {
+        panic!("an untangled glyph over the cap is accepted");
+    };
     assert!(e.contains("too complex"), "{e}");
 }
 

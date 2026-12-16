@@ -43,8 +43,12 @@ pub(crate) fn untangle(contours: &[Vec<Pt>], eps: f64, steps: &mut u64) -> Optio
             }
         }
     }
+    // Two winding samples per piece, each over every piece: charged up front, so a
+    // glyph past the budget is refused before anything is built for it.
+    let n = pieces.len() as u64;
+    spend(steps, n.saturating_mul(n).saturating_mul(2))?;
     let lines: Vec<(Pt, Pt)> = pieces.iter().map(|&(a, b)| (point(a), point(b))).collect();
-    let grid = Grid::new(&lines);
+    let grid = Grid::new(&lines, steps)?;
 
     // Keep a piece where filled meets empty, turned so the filled side is on its left.
     let mut kept: Vec<(Key, Key)> = Vec::new();
@@ -65,7 +69,6 @@ pub(crate) fn untangle(contours: &[Vec<Pt>], eps: f64, steps: &mut u64) -> Optio
         if room <= 0.0 {
             return None;
         }
-        spend(steps, 2 * lines.len() as u64)?;
         let n = (-(b.1 - a.1) / len, (b.0 - a.0) / len);
         let left = winding(&lines, (m.0 + room * n.0, m.1 + room * n.1)) != 0;
         let right = winding(&lines, (m.0 - room * n.0, m.1 - room * n.1)) != 0;
@@ -106,7 +109,8 @@ struct Grid {
 }
 
 impl Grid {
-    fn new(lines: &[(Pt, Pt)]) -> Self {
+    /// Spends a step per cell a piece is put in.
+    fn new(lines: &[(Pt, Pt)], steps: &mut u64) -> Option<Self> {
         let (mut lo, mut hi) = ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN));
         let mut total = 0.0;
         for &(a, b) in lines {
@@ -123,13 +127,14 @@ impl Grid {
         for (i, &(a, b)) in lines.iter().enumerate() {
             let (c0, r0) = grid.at((a.0.min(b.0), a.1.min(b.1)));
             let (c1, r1) = grid.at((a.0.max(b.0), a.1.max(b.1)));
+            spend(steps, ((c1 - c0 + 1) * (r1 - r0 + 1)) as u64)?;
             for r in r0..=r1 {
                 for c in c0..=c1 {
                     grid.cells[r * cols + c].push(i);
                 }
             }
         }
-        grid
+        Some(grid)
     }
 
     fn at(&self, p: Pt) -> (usize, usize) {
@@ -139,14 +144,14 @@ impl Grid {
     }
 
     /// Calls `visit` with each piece in a cell within `radius` of `p` (a piece may
-    /// come more than once), spending a step per piece.
+    /// come more than once), spending a step per cell and per piece.
     fn near(&self, p: Pt, radius: f64, steps: &mut u64, mut visit: impl FnMut(usize)) -> Option<()> {
         let (c0, r0) = self.at((p.0 - radius, p.1 - radius));
         let (c1, r1) = self.at((p.0 + radius, p.1 + radius));
         for r in r0..=r1 {
             for c in c0..=c1 {
                 let cell = &self.cells[r * self.cols + c];
-                spend(steps, cell.len() as u64)?;
+                spend(steps, 1 + cell.len() as u64)?;
                 cell.iter().for_each(|&j| visit(j));
             }
         }
@@ -336,3 +341,33 @@ fn trace_loops(kept: &[(Key, Key)], steps: &mut u64) -> Option<Vec<Vec<Key>>> {
     }
     Some(loops)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::split_at_repeats;
+
+    fn k(x: i64) -> (i64, i64) {
+        (x, 0)
+    }
+
+    #[test]
+    fn a_loop_through_one_point_three_times_splits_in_three() {
+        // P a b P c d P e f: three loops, each starting where the walk left P.
+        let ring = [0, 1, 2, 0, 3, 4, 0, 5, 6].map(k).to_vec();
+        let mut loops = split_at_repeats(ring);
+        loops.sort();
+        assert_eq!(loops, [[0, 1, 2], [0, 3, 4], [0, 5, 6]].map(|l| l.map(k).to_vec()));
+    }
+
+    #[test]
+    fn a_repeat_at_the_start_and_a_spur_are_handled() {
+        // A repeat of the first point splits there; the two-point spur (3 back to 3
+        // via 4) is dropped, keeping each loop's order.
+        let ring = [0, 1, 2, 0, 3, 4, 3].map(k).to_vec();
+        let mut loops = split_at_repeats(ring);
+        loops.sort();
+        assert_eq!(loops, [[0, 1, 2]].map(|l| l.map(k).to_vec()));
+        assert_eq!(split_at_repeats([7, 8, 9].map(k).to_vec()), [[7, 8, 9].map(k).to_vec()]);
+    }
+}
+

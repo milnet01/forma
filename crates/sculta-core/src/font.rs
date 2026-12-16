@@ -758,6 +758,14 @@ pub fn make_text_3d_with_font(
                             .filter(|c| signed_area_2d(c).abs() >= min_area)
                             .collect(),
                     };
+                    // Untangling can add points; the text cap bounds what is extruded.
+                    let extruded: usize = contours.iter().map(Vec::len).sum();
+                    text_points += extruded.saturating_sub(collector.points);
+                    if text_points > MAX_TEXT_POINTS {
+                        return Err(format!(
+                            "text3d: text is too complex for this font (over {MAX_TEXT_POINTS} outline points)"
+                        ));
+                    }
 
                     if !contours.is_empty() {
                         extrude_glyph_contours(
