@@ -404,11 +404,15 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: fix.
   Source: forma-0010-font-check-2026-12-08.
 
-- 📋 [FORMA-0031] **Bound ear_clip_2d work so a degenerate polygon cannot stall a call.**
+- ✅ [FORMA-0031] **Bound ear_clip_2d work so a degenerate polygon cannot stall a call.**
   crates/sculta-core/src/curves.rs ear_clip_2d allows n^2 passes of
   O(n) each. A crafted 2,048-point font glyph (about 8e9 steps), or a
   large user extrude2d outline, can pin a core. Give it a guard linear
   in n, or cap outline points for extrude2d as text3d now does.
+  Shipped 2026-12-16, pushed at e5db028 (5f08a81, e8c790a), reviewed by
+  the hearth session: the ear search resumes after the last cut and
+  returns empty past an 8n^2 budget; a thin C costs 0.5 n^2. The no-ear
+  fallback it found is FORMA-0036.
   **Layman:** Stops a deliberately awkward shape from freezing Sculta.
   Kind: security.
   Source: bonedry-review-2026-12-08.
