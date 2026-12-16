@@ -491,7 +491,7 @@ impl MeshInvariants {
                 why.push_str(&format!(" NaN={}", self.nan_verts));
             }
         }
-        let mut s = format!(
+        format!(
             "- {name}: V={} F={} WT={wt} NM={} B={}{why} g={} vol={} bbox=[{:.2},{:.2},{:.2}]..[{:.2},{:.2},{:.2}] size=[{:.2},{:.2},{:.2}]",
             self.verts,
             self.faces,
@@ -508,17 +508,16 @@ impl MeshInvariants {
             self.size[0],
             self.size[1],
             self.size[2],
-        );
-        if !self.tags.is_empty() {
-            let tag_str: Vec<String> = self
-                .tags
-                .iter()
-                .take(8)
-                .map(|(k, v)| format!("{k}({v})"))
-                .collect();
-            s.push_str(&format!("\n  tags: {}", tag_str.join(" ")));
+        )
+    }
+
+    /// The face tag histogram line, shown on demand (`inspect(part=...)`, CLI `inspect`), not in every eval.
+    pub fn tags_line(&self) -> Option<String> {
+        if self.tags.is_empty() {
+            return None;
         }
-        s
+        let tag_str: Vec<String> = self.tags.iter().take(8).map(|(k, v)| format!("{k}({v})")).collect();
+        Some(format!("  tags: {}", tag_str.join(" ")))
     }
 }
 

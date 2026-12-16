@@ -294,13 +294,19 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: feature.
   Source: fork-survey-2026-12-08.
 
-- 📋 [FORMA-0019] **Take upstream PR #268, MCP tool descriptions under 800 tokens, once it merges.**
+- ✅ [FORMA-0019] **Take upstream PR #268, MCP tool descriptions under 800 tokens, once it merges.**
   Shorter tool descriptions and leaner default output (tags move to
   inspect). The author asked for a rebase.
   2026-12-16: upstream turned off pull requests on 2026-12-15, so this
   cannot "merge"; the PR head is still fetchable (refs/pull/N/head).
   Port it ourselves: 266 added lines, base 486 commits behind main, so
   rewrite against main rather than cherry-pick.
+  Done 2026-12-16 (option A, user's choice): every feature stays in the
+  summary, so the 4 tools measure 1,074 o200k tokens (was 1,131), not
+  under 800. Tags left default eval output for inspect(part=...); a
+  first eval drops its repeated diff; print MCP replies are one-line
+  JSON with the heatmap inline. Upstream's shorter 'did you mean' was
+  not taken: the accepted-names tests want the full list.
   **Layman:** Makes every AI call to Sculta cheaper.
   Kind: optimize.
   Source: fork-survey-2026-12-08.

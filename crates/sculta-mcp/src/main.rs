@@ -1,4 +1,4 @@
-//! sculta-mcp: Compact stdio JSON-RPC 2.0 MCP server (~1,000 o200k tokens across 4 tools).
+//! sculta-mcp: Compact stdio JSON-RPC 2.0 MCP server (4 tools).
 //!
 //! Tools:
 //!   1. `eval`    — Execute transactional Sculta-Pipe code; returns compact state & spatial diff
@@ -93,15 +93,15 @@ fn tools_schema() -> Value {
     json!([
         {
             "name": "eval",
-            "description": format!("Run Sculta-Pipe (strict=true default auto-rolls back; auto-lints; out[] exports + inline PNG).\n{SPEC_PIPE}"),
+            "description": format!("Sculta-Pipe; strict rolls back errors.\n{SPEC_PIPE}"),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "code": { "type": "string" },
                     "strict": { "type": "boolean" },
-                    "out": { "type": "array", "items": { "type": "string" }, "description": "Export/render paths (.png returns inline)." },
+                    "out": { "type": ["string", "array"], "items": { "type": "string" }, "description": "Export paths; .png returns inline" },
                     "part": { "type": "string" },
-                    "scene": { "type": "boolean", "description": "All parts." },
+                    "scene": { "type": "boolean" },
                     "size": { "type": "integer" },
                     "view": { "type": "string", "enum": ["quad", "front", "back", "right", "left", "top", "iso"] }
                 },
@@ -110,7 +110,7 @@ fn tools_schema() -> Value {
         },
         {
             "name": "inspect",
-            "description": "Scene invariants, single-part features, full lint/contacts, or topic spec.",
+            "description": "Scene, part (features, tags), lint, or topic",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -126,7 +126,7 @@ fn tools_schema() -> Value {
         },
         {
             "name": "tx",
-            "description": "CoW snapshot (eval strict=true already auto-rolls back errors).",
+            "description": "Snapshot; eval strict already rolls back",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -138,7 +138,7 @@ fn tools_schema() -> Value {
         },
         {
             "name": "export",
-            "description": "Export .glb/.step/.3mf/.stl/.obj/.svg/.blend/.png (PNGs return inline).",
+            "description": "Export .glb .step .3mf .stl .obj .svg .blend .png (PNG inline)",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -147,7 +147,7 @@ fn tools_schema() -> Value {
                     "part": { "type": "string" },
                     "scene": { "type": "boolean", "description": "All parts." },
                     "size": { "type": "integer", "description": "PNG px." },
-                    "view": { "type": "string", "description": "quad|front|back|right|left|top|iso" }
+                    "view": { "type": "string", "enum": ["quad", "front", "back", "right", "left", "top", "iso"] }
                 }
             }
         }
@@ -539,7 +539,7 @@ fn handle_tool_call_result(scene: &mut Scene, name: &str, args: &Value) -> Resul
                 let mut text = scene.observe_part(part).map_err(|e| format!("ERR: {e}"))?;
                 if let Ok((name, feats)) = scene.features(Some(part)) {
                     text.push('\n');
-                    text.push_str(&feats.summary(name, scene.unit));
+                    text.push_str(&feats.compact_summary(name));
                 }
                 Ok(ToolOk::text(text))
             } else {
@@ -1223,11 +1223,12 @@ mod tests {
     fn batch_export_view_inspect_part_and_staleness_lifecycle() {
         let schema = tools_schema();
         let tools = schema.as_array().unwrap();
+        let eval_tool = tools.iter().find(|t| t["name"] == "eval").unwrap();
+        assert_eq!(eval_tool["inputSchema"]["properties"]["out"]["type"], json!(["string", "array"]));
         let export = tools.iter().find(|t| t["name"] == "export").unwrap();
-        assert!(
-            export["inputSchema"]["properties"]["view"]["description"]
-                .as_str()
-                .is_some_and(|d| d.contains("quad") && d.contains("iso"))
+        assert_eq!(
+            export["inputSchema"]["properties"]["view"]["enum"],
+            json!(["quad", "front", "back", "right", "left", "top", "iso"])
         );
         assert_eq!(export["inputSchema"]["properties"]["paths"]["type"], json!("array"));
 
@@ -1242,13 +1243,18 @@ mod tests {
         );
         assert!(!r1.is_error, "{}", r1.text);
         assert!(!r1.text.contains("sync:"), "fresh unrendered eval should stay silent: {}", r1.text);
+        assert!(!r1.text.contains("diff:"), "a first eval's diff only repeats the part lines: {}", r1.text);
+        assert!(!r1.text.contains("tags:"), "tags are shown by inspect(part=...), not every eval: {}", r1.text);
         assert_eq!(scene.revision(), 1);
 
-        // On-demand single-part inspect drill-down omits unrelated parts and reports sync status
+        // On-demand single-part inspect drill-down omits unrelated parts, shows tags, prints size once
         let insp_part = handle_tool_call(&mut scene, "inspect", &json!({ "part": "top" }));
         assert!(!insp_part.is_error, "{}", insp_part.text);
         assert!(insp_part.text.contains("- top:"), "{}", insp_part.text);
         assert!(!insp_part.text.contains("- base:"), "{}", insp_part.text);
+        assert!(insp_part.text.contains("tags:"), "{}", insp_part.text);
+        assert_eq!(insp_part.text.matches("size=").count(), 1, "{}", insp_part.text);
+        assert!(!insp_part.text.contains(" d="), "{}", insp_part.text);
         assert!(insp_part.text.contains("sync: rev=r1 render=none export=none"), "{}", insp_part.text);
 
         let bad_part = handle_tool_call(&mut scene, "inspect", &json!({ "part": "missing" }));
@@ -1308,6 +1314,8 @@ mod tests {
             &json!({ "code": "base = base | cut(cyl(0.3, 2, z0=-0.5))" }),
         );
         assert!(!r2.is_error, "{}", r2.text);
+        assert!(r2.text.contains("unchanged(1): top (all WT=ok)"), "{}", r2.text);
+        assert!(r2.text.contains("diff:"), "{}", r2.text);
         assert_eq!(scene.revision(), 2);
         assert!(scene.is_stale_since_render());
         assert!(scene.is_stale_since_export());
@@ -2006,5 +2014,18 @@ p4 = cyl(0.5, 1, at=(12, 0, 0))";
         let mut r = reader(b"0123456789", 4);
         assert!(matches!(read(&mut r, 8), Frame::TooLong));
         assert!(matches!(read(&mut r, 8), Frame::Eof));
+    }
+
+    #[test]
+    fn inspect_part_prints_unit_and_size_once() {
+        let mut scene = Scene::new();
+        let r = handle_tool_call(&mut scene, "eval", &json!({ "code": "units(\"mm\")\np = box(20, 20, 4) | cut(cyl(5, 10))" }));
+        assert!(!r.is_error, "{}", r.text);
+        let insp = handle_tool_call(&mut scene, "inspect", &json!({ "part": "p" }));
+        assert!(!insp.is_error, "{}", insp.text);
+        assert!(insp.text.contains("tags:") && insp.text.contains("features(p):"), "{}", insp.text);
+        assert_eq!(insp.text.matches("size=").count(), 1, "{}", insp.text);
+        assert_eq!(insp.text.matches("unit=mm").count(), 1, "{}", insp.text);
+        assert!(!insp.text.contains(" d="), "{}", insp.text);
     }
 }

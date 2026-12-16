@@ -291,13 +291,11 @@ fn main() {
                         .file_stem()
                         .and_then(|s| s.to_str())
                         .unwrap_or("mesh");
-                    // One line per node; the tags line is left out, it only repeats `imported`.
-                    let part_lines: String = part_invs
-                        .iter()
-                        .filter_map(|(n, i)| Some(format!("\n  {}", i.summary_line(n).lines().next()?)))
-                        .collect();
+                    // One line per node, without tags: they only repeat `imported`.
+                    let part_lines: String = part_invs.iter().map(|(n, i)| format!("\n  {}", i.summary_line(n))).collect();
+                    let tags = inv.tags_line().map(|t| format!("\n{t}")).unwrap_or_default();
                     let text = format!(
-                        "OK [{ms:.2}ms]\n{}{part_lines}\n{}",
+                        "OK [{ms:.2}ms]\n{}{tags}{part_lines}\n{}",
                         inv.summary_line(name),
                         feats.summary(name, unit)
                     );

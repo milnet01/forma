@@ -890,6 +890,7 @@ pub unsafe extern "C" fn sculta_session_features(
                     "part": name,
                     "unit": scene.unit.symbol(),
                     "text": text,
+                    "compact_text": feats.compact_summary(name),
                     "features": feats,
                 })
                 .to_string();

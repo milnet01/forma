@@ -772,6 +772,9 @@ section(flange, 0.0)
     inspectTool.inputSchema.properties.topic.enum.includes("normals"),
     `inspect topic enum must advertise normals: ${JSON.stringify(inspectTool.inputSchema.properties.topic.enum)}`
   );
+  assert.deepEqual(mcpResponses[1].result.tools[0].inputSchema.properties.out.type, ["string", "array"]);
+  const exportTool = mcpResponses[1].result.tools.find((t) => t.name === "export");
+  assert.deepEqual(exportTool.inputSchema.properties.view.enum, ["quad", "front", "back", "right", "left", "top", "iso"]);
   for (let i = 2; i <= 9; i++) {
     assert.equal(
       mcpResponses[i].result.isError,
@@ -781,15 +784,19 @@ section(flange, 0.0)
   }
   // Fused eval + out[] returned text + inline iso PNG (and 0 lint tokens on clean scene)
   assert.ok(mcpResponses[2].result.content[0].text.includes("WT=ok"));
+  assert.ok(!mcpResponses[2].result.content[0].text.includes("diff:"), "a first eval's diff only repeats the part lines");
+  assert.ok(!mcpResponses[2].result.content[0].text.includes("tags:"), "tags come from inspect(part), not every eval");
   assert.ok(!mcpResponses[2].result.content[0].text.includes("lint["));
   assert.ok(mcpResponses[2].result.content[0].text.includes("scene iso preview"));
   assert.equal(mcpResponses[2].result.content.length, 2);
   assert.equal(mcpResponses[2].result.content[1].type, "image");
   assert.ok(mcpResponses[3].result.content[0].text.includes("solidify"));
-  // Single-part drill-down omits p0/p1, reports sync status, and includes compiled CAD features
+  // Single-part drill-down omits p0/p1, reports sync status and tags, and includes compiled CAD features once
   const partText = mcpResponses[4].result.content[0].text;
-  assert.ok(partText.includes("- p2:") && !partText.includes("- p0:") && partText.includes("sync: rev=r1"), partText);
+  assert.ok(partText.includes("- p2:") && !partText.includes("- p0:") && partText.includes("tags:") && partText.includes("sync: rev=r1"), partText);
   assert.ok(partText.includes("features(p2):") && partText.includes("boss axis=+z r=0.500") && partText.includes("wall_p01="), partText);
+  assert.equal(partText.split("size=").length - 1, 1, partText);
+  assert.ok(!partText.includes(" d="), partText);
   // Delta-first incremental eval collapses unchanged p0, p2 and reports stale render/export
   const incText = mcpResponses[6].result.content[0].text;
   assert.ok(incText.includes("unchanged(2): p0, p2 (all WT=ok)"), incText);

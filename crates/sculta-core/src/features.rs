@@ -66,6 +66,15 @@ pub struct MeshFeatures {
 impl MeshFeatures {
     /// Format a compact, agent-readable geometric fact sheet (~60–180 tokens).
     pub fn summary(&self, name: &str, unit: Unit) -> String {
+        self.format_summary(name, Some(unit))
+    }
+
+    /// The fact sheet for `inspect(part=...)`, which already printed the part's size and unit.
+    pub fn compact_summary(&self, name: &str) -> String {
+        self.format_summary(name, None)
+    }
+
+    fn format_summary(&self, name: &str, unit: Option<Unit>) -> String {
         #[inline]
         fn z0(v: f64) -> f64 {
             if v.abs() < 5e-4 { 0.0 } else { v }
@@ -87,10 +96,13 @@ impl MeshFeatures {
                 s
             }
         };
-        let unit_suffix = if unit == Unit::Meter {
-            String::new()
-        } else {
-            format!(" unit={}", unit.symbol())
+        let size_prefix = match unit {
+            Some(_) => format!(" size=[{:.3},{:.3},{:.3}]", z0(self.size[0]), z0(self.size[1]), z0(self.size[2])),
+            None => String::new(),
+        };
+        let unit_suffix = match unit {
+            Some(u) if u != Unit::Meter => format!(" unit={}", u.symbol()),
+            _ => String::new(),
         };
         let wall_suffix = match &self.wall_thickness {
             Some(w) => format!(
@@ -104,10 +116,7 @@ impl MeshFeatures {
 
         let mut lines = Vec::new();
         lines.push(format!(
-            "features({name}): size=[{:.3},{:.3},{:.3}] center=[{:.3},{:.3},{:.3}] sym={sym_str}{wall_suffix}{unit_suffix}",
-            z0(self.size[0]),
-            z0(self.size[1]),
-            z0(self.size[2]),
+            "features({name}):{size_prefix} center=[{:.3},{:.3},{:.3}] sym={sym_str}{wall_suffix}{unit_suffix}",
             z0(self.center[0]),
             z0(self.center[1]),
             z0(self.center[2]),
@@ -166,10 +175,9 @@ impl MeshFeatures {
                     c.axis_label.clone()
                 };
                 lines.push(format!(
-                    "    {} axis={axis_desc} r={:.3} d={:.3} h={:.3} center=[{:.3},{:.3},{:.3}] arc={:.0}deg",
+                    "    {} axis={axis_desc} r={:.3} h={:.3} center=[{:.3},{:.3},{:.3}] arc={:.0}deg",
                     c.kind,
                     z0(c.radius),
-                    z0(c.diameter),
                     z0(c.height),
                     z0(c.center[0]),
                     z0(c.center[1]),

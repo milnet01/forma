@@ -42,7 +42,7 @@ Review changes on Mondays while development is active. Skip the release if there
 ## Four Rules to Keep in Mind
 
 1. **Keep core tiny:** Core `sculta` stays ~1.7–1.8 MB native / ~0.8 MB WASM (pure Rust, minimal deps).
-2. **Keep MCP compact:** Core `sculta-mcp` stays under **800 `o200k` tokens** (currently 723).
+2. **Keep MCP compact:** Core `sculta-mcp` stays under **800 `o200k` tokens** (this fork measures 1,074: its language summary lists more features).
 3. **Strict watertightness by default:** `--strict` must reject non-manifold, open-boundary, inverted-winding, `NaN`, or zero-volume results and roll back cleanly.
 4. **Domain pipelines live in opt-in crates:** Big domain workflows (3D printing, UE5, etc.) go in their own workspace crate excluded from `default-members` (`0` bytes / `0` tokens added to core). Rigging, animation, map baking, and full PBR/EEVEE-class rendering are separate companion apps, not part of core Sculta.
 

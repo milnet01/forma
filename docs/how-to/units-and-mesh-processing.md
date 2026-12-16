@@ -90,8 +90,6 @@ Evaluating with `--no-strict` exits `0`, prints the open-mesh warning, and still
 printf 'cup = load("open_box.obj")\n' | sculta eval --no-strict --out open_box.glb --render open_box.png -
 # ERR [0.77ms] parts=1
 # - cup: V=8 F=5 WT=BAD NM=0 B=4 g=0 vol=0.833 bbox=[0.00,0.00,0.00]..[1.00,1.00,1.00] size=[1.00,1.00,1.00]
-#   tags: imported(5)
-# diff: +cup (vol=0.833)
 # WARN: part 'cup' invalid solid (WT=false CW=true NM=0 B=4 vol=8.333e-1) at (0.500, 0.500, 1.000) [4 bad edges, coplanar at z=1.000]. The imported surface is open. Use | solidify(t) to give it thickness
 # exit code: 0
 ```

@@ -42,16 +42,15 @@ Sculta runs with strict manifold checking enabled by default and prints a compac
 ```text
 OK [7.81ms] parts=1
 - bracket: V=8 F=6 WT=ok NM=0 B=0 g=0 vol=3.200 bbox=[-2.00,-1.00,-0.20]..[2.00,1.00,0.20] size=[4.00,2.00,0.40]
-  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)
-diff: +bracket (vol=3.200)
 ```
 
-Notice four fields in that line:
+Notice three fields in that line:
 
 - `WT=ok`: the mesh is watertight (closed solid with zero holes).
 - `NM=0`: zero non-manifold edges.
 - `B=0`: zero open boundary edges.
-- `tags`: Sculta automatically tagged each semantic face (`top`, `bottom`, `front`, `back`, `left`, `right`).
+
+Sculta also tags each semantic face (`top`, `bottom`, `front`, `back`, `left`, `right`). `sculta eval --json` lists the tags per part, and the MCP `inspect` tool shows them for one part.
 
 ## Step 2: Cut holes, bevel vertical edges, and inspect a cross-section
 
@@ -82,8 +81,6 @@ Sculta validates the resulting solid and prints the updated invariants plus the 
 ```text
 OK [189.23ms] parts=1
 - bracket: V=336 F=520 WT=ok NM=0 B=0 g=5 vol=2.677 bbox=[-2.00,-1.00,-0.20]..[2.00,1.00,0.20] size=[4.00,2.00,0.40]
-  tags: bevel(520) bottom(176) hole(160) side(8) top(176)
-diff: +bracket (vol=2.677)
 query: section(part, z=0.000): loops=6 area=6.6914 perim=19.8738 xy=[-2.000,-1.000]..[2.000,1.000] size=[4.000,2.000]
 ```
 
@@ -126,8 +123,6 @@ Sculta confirms `unit=mm` in the header and embeds `unit="millimeter"` inside th
 ```text
 OK [65.88ms] parts=1 unit=mm
 - bracket: V=336 F=520 WT=ok NM=0 B=0 g=5 vol=21980.009 bbox=[-40.00,-20.00,-4.00]..[40.00,20.00,4.00] size=[80.00,40.00,8.00]
-  tags: bevel(520) bottom(176) hole(160) side(8) top(176)
-diff: +bracket (vol=21980.009)
 ```
 
 ## What you achieved

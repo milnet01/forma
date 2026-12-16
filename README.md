@@ -15,7 +15,7 @@ Sculta replaces headless Blender's 3D mesh modeling, boolean, and studio-preview
 | **Pass Rate (12 models / 9 labs)** | 79.1% (`bpy`) | **95.5% – 100%** | **+16.4 pp** |
 | **Binary / Install Footprint** | 953 MB | **~1.7–1.8 MB** native (**~0.8–0.99 MB** WASM) | **~530× smaller** |
 | **Peak Memory RSS** | 223 MB | **~6–14 MB** (`6.1 MB` macOS / `13.5 MB` Linux) | **~16×–36× less RAM** |
-| **MCP Tool Schema Budget** | — | **900 `o200k` tokens** (4 tools, Native = WASM) | Fused 1-turn `eval+out[]` |
+| **MCP Tool Schema Budget** | — | **1,074 `o200k` tokens** (4 tools, Native = WASM) | Fused 1-turn `eval+out[]` |
 
 ---
 
@@ -88,7 +88,7 @@ Available engines include Sculta for geometry and CAD export, [Hullyeah](https:/
 
 ### MCP Server Setup (`sculta-mcp` / `npx -p sculta-3d sculta-mcp`)
 
-Add Sculta's MCP server (4 tools: `eval`, `inspect`, `tx`, `export` — **900 `o200k` tokens** total, with fused `eval(out=[])`, batched `export(paths=[])`, named `view`, `inspect(part/lint)`, delta-first `observe()`, staleness `sync:`, and opt-in `--log` JSONL session journaling across native & WASM) to any MCP client:
+Add Sculta's MCP server (4 tools: `eval`, `inspect`, `tx`, `export` — **1,074 `o200k` tokens** total, with fused `eval(out=[])`, batched `export(paths=[])`, named `view`, `inspect(part/lint)`, delta-first `observe()`, staleness `sync:`, and opt-in `--log` JSONL session journaling across native & WASM) to any MCP client:
 
 ```json
 {
@@ -103,7 +103,7 @@ Add Sculta's MCP server (4 tools: `eval`, `inspect`, `tx`, `export` — **900 `o
 
 Or invoke directly from any shell-capable agent:
 ```bash
-sculta spec                                                # ~485-token language reference
+sculta spec                                                # 690-token language reference
 sculta eval --strict --critique --out out.glb script.sculta # transactional eval + 0-tok clean critique
 sculta inspect part.stl                                    # invariants + compiled CAD facts (planes, bores, wall thickness)
 sculta lint --json script.sculta                            # Layer A geometric lint + contact graph

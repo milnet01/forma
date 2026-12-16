@@ -65,6 +65,17 @@ fn assert_png_valid(bytes: &[u8]) {
     assert!(bytes.windows(4).any(|w| w == b"IEND"));
 }
 
+/// The reply's second block is the heatmap written to `path`, base64-encoded (4 chars per 3 bytes).
+fn assert_inline_png(reply: &Value, path: &std::path::Path) {
+    let content = reply["result"]["content"].as_array().expect("content array");
+    assert_eq!(content.len(), 2, "{content:?}");
+    assert_eq!(content[1]["type"], "image");
+    assert_eq!(content[1]["mimeType"], "image/png");
+    let data = content[1]["data"].as_str().expect("image data");
+    let file_len = std::fs::metadata(path).expect("heatmap file").len() as usize;
+    assert!(data.starts_with("iVBORw0KGgo") && data.len() == file_len.div_ceil(3) * 4, "{} chars for {file_len} bytes", data.len());
+}
+
 fn zip_entry_names(zip_bytes: &[u8]) -> Vec<String> {
     let eocd_pos = zip_bytes
         .windows(4)
@@ -521,10 +532,12 @@ fn test_mcp_stdio_all_4_tools_and_protocol_boundaries() {
         .to_string(),
     );
     assert_eq!(fail_chk["result"]["isError"], false);
-    let fail_rep: Value =
-        serde_json::from_str(fail_chk["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let fail_text = fail_chk["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(!fail_text.contains('\n'), "MCP replies are single-line JSON: {fail_text}");
+    let fail_rep: Value = serde_json::from_str(fail_text).unwrap();
     assert_eq!(fail_rep["printable"], false);
     assert_png_valid(&std::fs::read(&hm_mcp).unwrap());
+    assert_inline_png(&fail_chk, &hm_mcp);
 
     // 8. print_prep (auto-orient + out .3mf + heatmap_out)
     let prep_out = dir.join("prep.3mf");
@@ -553,8 +566,17 @@ fn test_mcp_stdio_all_4_tools_and_protocol_boundaries() {
         serde_json::from_str(prep["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(prep_json["rotated_from_input"], true);
     assert_eq!(prep_json["report"]["printable"], true);
+    // The runners-up, best first, without repeating `best`.
+    let best_idx = prep_json["best"]["index"].as_u64().unwrap();
+    let best_score = prep_json["best"]["score"].as_f64().unwrap();
+    let runners: Vec<&Value> = prep_json["top_candidates"].as_array().unwrap().iter().collect();
+    assert!(!runners.is_empty() && runners.len() <= 4, "{runners:?}");
+    assert!(runners.iter().all(|c| c["index"].as_u64().unwrap() != best_idx), "{runners:?}");
+    let scores: Vec<f64> = runners.iter().map(|c| c["score"].as_f64().unwrap()).collect();
+    assert!(scores.windows(2).all(|w| w[0] <= w[1]) && scores[0] >= best_score, "{scores:?} best {best_score}");
     assert_eq!(zip_entry_names(&std::fs::read(&prep_out).unwrap()).len(), 8);
     assert_png_valid(&std::fs::read(&prep_hm).unwrap());
+    assert_inline_png(&prep, &prep_hm);
 
     // 9. print_export (.3mf multi-part + orient: true, and .step)
     let exp_3mf = dir.join("exp.3mf");

@@ -2302,7 +2302,7 @@ impl Scene {
         let mut lines = vec![String::new()];
 
         let mut all_manifold = true;
-        let collapse_unchanged = prev.is_some() && self.parts.len() > 2;
+        let collapse_unchanged = prev.is_some() && self.parts.len() > 1;
         let mut unchanged_names: Vec<&str> = Vec::new();
         for (name, entry) in &self.parts {
             let inv = &entry.inv;
@@ -2529,6 +2529,7 @@ impl Scene {
             .get(name)
             .ok_or_else(|| SceneError::UnknownPart(name.to_string(), self.part_list_str()))?;
         let mut lines = vec![entry.inv.summary_line(name)];
+        lines.extend(entry.inv.tags_line());
         if self.unit != Unit::default() {
             lines.push(format!("unit={}", self.unit));
         }

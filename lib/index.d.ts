@@ -125,6 +125,8 @@ export interface ScultaFeaturesResult {
   part: string;
   unit: ScultaUnit | string;
   text: string;
+  /** `text` without the size and unit lines `inspectPart` already prints; absent from wasm builds before FORMA-0019. */
+  compact_text?: string;
   features: ScultaMeshFeatures;
 }
 
