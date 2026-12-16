@@ -482,7 +482,7 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: fix.
   Source: hearth-review-2026-12-16.
 
-- 📋 [FORMA-0037] **Bound extrude2d's self-crossing retry so a heavily crossed outline cannot stall text3d.**
+- ✅ [FORMA-0037] **Bound extrude2d's self-crossing retry so a heavily crossed outline cannot stall text3d.**
   When text3d's untangling gives up on a glyph (past its cut cap or
   budget), extrude2d's crossing retry (insert_crossings, then ear
   clipping, curves.rs) runs on the raw outline: one {101/50} star
@@ -491,6 +491,13 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Found by tests/font_text3d.rs
   text3d_falls_back_on_a_glyph_too_tangled_to_untangle (now {61/30},
   about 1 s).
+  Shipped 2026-12-16, pushed at 52a7b3b (1c2ccc7, a1e0b7d, 52a7b3b),
+  reviewed by the hearth session: insert_crossings refuses once the cut
+  outline would pass 4096 points; the retry is charged its counted steps
+  against a budget text3d shares across a text, and one that cannot cut
+  is skipped. {101/50} 50 s to 2 ms (debug); the worst left is one retry
+  per text, about 0.7 s release. 479-font sweep unchanged. Not counted:
+  hole bridging, and the uncharged first pass.
   **Layman:** Stops a deliberately tangled letter shape from making Sculta hang for minutes.
   Kind: security.
   Source: forma-0030-review-2026-12-16.
