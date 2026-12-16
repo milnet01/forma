@@ -14,7 +14,7 @@
 use crate::nurbs::{NurbsSurface, NurbsTessOptions};
 use crate::{CadError, Result};
 use sculta_core::analytic::{AnalyticSurface, SurfaceRef};
-use sculta_core::curves::{triangulate_polygon_with_holes_2d, HoleLoop2d};
+use sculta_core::curves::ear_clip_2d;
 use sculta_core::math::Vec3;
 use sculta_core::mesh::Material;
 use sculta_core::{PolyMesh, Scene, Unit};
@@ -105,6 +105,7 @@ impl StepImportedScene {
 }
 
 type ParsedAdvancedFace = (Vec<(usize, bool)>, usize, bool);
+type HoleLoop2D = (Vec<(f64, f64)>, Vec<usize>);
 
 struct ConicFrame {
     center: Vec3,
@@ -1125,7 +1126,18 @@ fn tessellate_planar_face(
     }
     let outer_vids: Vec<usize> = outer_3d.iter().map(|&p| mesh.add_vert(p)).collect();
 
-    let mut holes: Vec<HoleLoop2d> = Vec::new();
+    if loops.len() == 1 {
+        for tri in ear_clip_2d(&outer_2d, &outer_vids) {
+            let fi = mesh.add_face(SmallVec::from_slice(&tri), op_id, Some("step_plane"));
+            mesh.faces[fi].surface = Some(sr);
+            mesh.faces[fi].mat_id = mat_id;
+        }
+        return;
+    }
+
+    let mut stitched_2d = outer_2d;
+    let mut stitched_v = outer_vids;
+    let mut holes: Vec<HoleLoop2D> = Vec::new();
     for (li, (pts, _)) in loops.iter().enumerate() {
         if li == outer_idx {
             continue;
@@ -1139,10 +1151,49 @@ fn tessellate_planar_face(
         let hv: Vec<usize> = h3.iter().map(|&p| mesh.add_vert(p)).collect();
         holes.push((h2, hv));
     }
-    // sculta-core's triangulator bridges holes along diagonals that stay inside the
-    // face and bounds its work, so a crafted face cannot stall the import; a face it
-    // cannot triangulate gets no triangles.
-    for tri in triangulate_polygon_with_holes_2d(&outer_2d, &outer_vids, &holes) {
+    holes.sort_by(|a, b| {
+        let ma = a.0.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max);
+        let mb = b.0.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max);
+        mb.total_cmp(&ma)
+    });
+
+    for (h2, hv) in holes {
+        let Some((h_start, _)) = h2
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1 .0.total_cmp(&b.1 .0))
+        else {
+            continue;
+        };
+        let hp = h2[h_start];
+        let best_oi = stitched_2d
+            .iter()
+            .enumerate()
+            .min_by(|a, b| {
+                let da = (a.1 .0 - hp.0).hypot(a.1 .1 - hp.1);
+                let db = (b.1 .0 - hp.0).hypot(b.1 .1 - hp.1);
+                da.total_cmp(&db)
+            })
+            .map(|(i, _)| i)
+            .unwrap_or(0);
+        let mut next_2d = Vec::with_capacity(stitched_2d.len() + h2.len() + 2);
+        let mut next_v = Vec::with_capacity(stitched_v.len() + hv.len() + 2);
+        next_2d.extend_from_slice(&stitched_2d[..=best_oi]);
+        next_v.extend_from_slice(&stitched_v[..=best_oi]);
+        for k in 0..=h2.len() {
+            let idx = (h_start + k) % h2.len();
+            next_2d.push(h2[idx]);
+            next_v.push(hv[idx]);
+        }
+        next_2d.push(stitched_2d[best_oi]);
+        next_v.push(stitched_v[best_oi]);
+        next_2d.extend_from_slice(&stitched_2d[best_oi + 1..]);
+        next_v.extend_from_slice(&stitched_v[best_oi + 1..]);
+        stitched_2d = next_2d;
+        stitched_v = next_v;
+    }
+
+    for tri in ear_clip_2d(&stitched_2d, &stitched_v) {
         let fi = mesh.add_face(SmallVec::from_slice(&tri), op_id, Some("step_plane"));
         mesh.faces[fi].surface = Some(sr);
         mesh.faces[fi].mat_id = mat_id;
@@ -1870,6 +1921,28 @@ mod planar_face_tests {
         let took = start.elapsed();
         assert!(took.as_secs_f64() < 1.0, "a 4000-point face took {took:?}");
         assert!(!mesh.faces.is_empty());
+    }
+
+    // The hole bridges must stay cheap too: sculta-core's visibility search costs
+    // about 4.6 s on this face in release, where nearest-corner bridging is linear.
+    #[test]
+    fn planar_face_with_many_holes_finishes_quickly() {
+        let (h, side) = (800usize, 29usize);
+        let size = side as f64 * 2.0 + 1.0;
+        let outer = [(0.0, 0.0), (size, 0.0), (size, size), (0.0, size)];
+        let mut loops = vec![(lift(&outer), true)];
+        for i in 0..h {
+            let (cx, cy) = ((i % side) as f64 * 2.0 + 1.5, (i / side) as f64 * 2.0 + 1.5);
+            let hole = [(cx - 0.4, cy - 0.4), (cx - 0.4, cy + 0.4), (cx + 0.4, cy + 0.4), (cx + 0.4, cy - 0.4)];
+            loops.push((lift(&hole), false));
+        }
+        let start = std::time::Instant::now();
+        let mesh = tessellate(&loops);
+        let took = start.elapsed();
+        assert!(took.as_secs_f64() < 1.0, "an 800-hole face took {took:?}");
+        let want = size * size - h as f64 * 0.64;
+        let got = face_area(&mesh);
+        assert!((got - want).abs() <= want * 1e-9, "covered {got}, face {want}");
     }
 
     /// A "C" of radius 10 and wall `wall`, `segs` points per arc.

@@ -133,7 +133,9 @@ pub(crate) fn segs_properly_intersect(a: (f64, f64), b: (f64, f64), c: (f64, f64
         && ((d3 > 1e-11 && d4 < -1e-11) || (d3 < -1e-11 && d4 > 1e-11))
 }
 
-fn ear_clip_2d(poly: &[(f64, f64)], indices: &[usize]) -> Vec<[usize; 3]> {
+/// Triangulates one simple CCW outline (holes already bridged in), returning triples of
+/// `indices` entries. Empty when it cannot: see `ear_clip_2d_counted`.
+pub fn ear_clip_2d(poly: &[(f64, f64)], indices: &[usize]) -> Vec<[usize; 3]> {
     ear_clip_2d_counted(poly, indices).0
 }
 
@@ -323,8 +325,7 @@ pub(crate) fn pt_in_poly_2d(p: (f64, f64), poly: &[(f64, f64)]) -> bool {
     inside
 }
 
-/// One hole for `triangulate_polygon_with_holes_2d`: its 2D points and their mesh indices.
-pub type HoleLoop2d = (Vec<(f64, f64)>, Vec<usize>);
+pub(crate) type HoleLoop2d = (Vec<(f64, f64)>, Vec<usize>);
 
 /// Whether `p` lies on the open segment `a`-`b` (not at its ends), within a scale-relative tolerance.
 fn pt_on_open_seg_2d(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> bool {
@@ -432,9 +433,8 @@ fn choose_hole_bridge(
 }
 
 /// Triangulate a CCW 2D outer polygon with zero or more CW inner holes, returning
-/// triangle index triples using the caller's mesh vertex indices. Empty when the
-/// polygon cannot be triangulated within the work budget `ear_clip_2d_counted` sets.
-pub fn triangulate_polygon_with_holes_2d(
+/// triangle index triples using the caller's mesh vertex indices.
+pub(crate) fn triangulate_polygon_with_holes_2d(
     outer_pts: &[(f64, f64)],
     outer_idx: &[usize],
     holes: &[HoleLoop2d],
