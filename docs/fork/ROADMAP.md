@@ -519,20 +519,27 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: security.
   Source: review-code-2026-12-16.
 
-- 📋 [FORMA-0039] **Cap the points per planar face in sculta-cad STEP import.**
+- ✅ [FORMA-0039] **Cap the points per planar face in sculta-cad STEP import.**
   ear_clip_2d's budget is 8n^2; collect_face_loops caps nothing, so a face
   of 2.5e5 points could run about 3e10 steps (review estimate, not
   measured). Skip a face past a cap and count it in skipped_faces, as
   text3d caps glyph points.
+  Shipped 2026-12-16 (0d523c1): a planar face over 16,384 points across
+  its loops gets no triangles and is counted in skipped_faces. Measured
+  in release: a crafted face takes 0.6 s at 16,000 points and 28 s at
+  32,000.
   **Layman:** Stops one enormous flat face in a CAD file from stalling the import for minutes.
   Kind: security.
   Source: review-code-2026-12-16.
 
-- 📋 [FORMA-0040] **Pick the largest loop as outer when a STEP face has no FACE_OUTER_BOUND.**
+- ✅ [FORMA-0040] **Pick the largest loop as outer when a STEP face has no FACE_OUTER_BOUND.**
   tessellate_planar_face takes loop 0 as outer when no bound is flagged
   outer (ISO 10303-42 allows this), so a hole listed first becomes the
   outer loop. Choose the loop with the largest projected area. Found by
   the FORMA-0034 review; pre-dates it.
+  Shipped 2026-12-16 (0d523c1): with no bound flagged outer, the loop of
+  largest finite projected area is the outline; a NaN loop never wins,
+  ties keep the first.
   **Layman:** Imports some valid CAD faces correctly instead of as wrong or missing triangles.
   Kind: fix.
   Source: review-code-2026-12-16.
