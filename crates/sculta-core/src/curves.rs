@@ -138,23 +138,28 @@ fn ear_clip_2d(poly: &[(f64, f64)], indices: &[usize]) -> Vec<[usize; 3]> {
 }
 
 /// `ear_clip_2d`, also returning how many corner and point-in-triangle tests it ran.
+///
+/// As in earcut, the search resumes at the corner after the last ear cut instead of
+/// restarting at the first corner, so a thin wall costs O(n^2) rather than O(n^3).
+/// A crafted outline can still cost more: past the budget the result is empty, which
+/// every caller reads as "could not triangulate", rather than guessed triangles.
 fn ear_clip_2d_counted(poly: &[(f64, f64)], indices: &[usize]) -> (Vec<[usize; 3]>, u64) {
     let mut steps: u64 = 0;
-    // A crafted outline can make the ear search cost n^3; past this budget,
-    // every remaining corner takes the O(n) fallback below instead.
     let n = poly.len() as u64;
     let budget = 8 * n * n + 64;
     let mut rem: Vec<usize> = (0..poly.len()).collect();
     let mut tris = Vec::with_capacity(poly.len().saturating_sub(2));
     let mut guard = poly.len() * poly.len() + 16;
+    let mut start = 0usize;
     while rem.len() > 3 && guard > 0 {
         guard -= 1;
         let m = rem.len();
         let mut clipped = false;
-        for i in 0..m {
+        for off in 0..m {
             if steps >= budget {
-                break;
+                return (Vec::new(), steps);
             }
+            let i = (start + off) % m;
             let ip = rem[(i + m - 1) % m];
             let ic = rem[i];
             let inx = rem[(i + 1) % m];
@@ -184,6 +189,9 @@ fn ear_clip_2d_counted(poly: &[(f64, f64)], indices: &[usize]) -> (Vec<[usize; 3
                     tris.push([indices[ip], indices[ic], indices[inx]]);
                 }
                 rem.remove(i);
+                // Both neighbours of the cut corner may have become ears; start at
+                // the one before it, so the sweep stays where the outline changed.
+                start = (i + rem.len() - 1) % rem.len();
                 clipped = true;
                 break;
             }
@@ -207,6 +215,7 @@ fn ear_clip_2d_counted(poly: &[(f64, f64)], indices: &[usize]) -> (Vec<[usize; 3
                 tris.push([indices[ip], indices[ic], indices[inx]]);
             }
             rem.remove(best_i);
+            start = best_i % rem.len();
         }
     }
     if rem.len() == 3 {
@@ -533,6 +542,9 @@ pub fn make_extrude_2d_with_holes(
     // Triangulate top cap (CCW -> +Z) and bottom cap (CW -> -Z)
     let top_tris = ear_clip_2d(&stitched_pts, &stitched_top);
     let bot_tris = ear_clip_2d(&stitched_pts, &stitched_bot);
+    if top_tris.is_empty() || bot_tris.is_empty() {
+        return Err("extrude2d: outline is too complex to triangulate".into());
+    }
     let s_top = m.add_surface(AnalyticSurface::plane(Vec3::new(0.0, 0.0, z_hi), Vec3::Z));
     let s_bot = m.add_surface(AnalyticSurface::plane(Vec3::new(0.0, 0.0, z_lo), -Vec3::Z));
     let side_count = m.faces.len();
@@ -639,6 +651,49 @@ mod tests {
         let limit = 10 * (n as u64) * (n as u64);
         assert!(steps <= limit, "ear_clip_2d ran {steps} steps on {n} points, limit {limit}");
         assert!(!tris.is_empty() && tris.len() <= n - 2, "got {} triangles", tris.len());
+    }
+
+    /// A "C" of radius `r` and wall `wall`: `segs` points on the outer arc, then
+    /// `segs` back along the inner arc, leaving a gap of 0.2 rad.
+    fn thin_c(r: f64, wall: f64, segs: usize) -> Vec<(f64, f64)> {
+        let span = std::f64::consts::TAU - 0.2;
+        let arc = |rad: f64, i: usize| {
+            let t = 0.1 + span * i as f64 / (segs - 1) as f64;
+            (rad * t.cos(), rad * t.sin())
+        };
+        let mut pts: Vec<(f64, f64)> = (0..segs).map(|i| arc(r, i)).collect();
+        pts.extend((0..segs).rev().map(|i| arc(r - wall, i)));
+        pts
+    }
+
+    // FORMA-0031 review (hearth): a thin wall must still triangulate exactly, never
+    // into triangles that cover more than the outline.
+    #[test]
+    fn ear_clip_covers_a_thin_c_exactly() {
+        for (r, wall, segs) in [
+            (10.0, 0.01, 64),
+            (10.0, 0.02, 200),
+            (10.0, 0.01, 400),
+            (100.0, 0.2, 64),
+            (10.0, 1e-4, 1000),
+        ] {
+            let poly = thin_c(r, wall, segs);
+            let n = poly.len();
+            let idx: Vec<usize> = (0..n).collect();
+            let (tris, steps) = ear_clip_2d_counted(&poly, &idx);
+            // Measured at 0.5 n^2 for every wall: the cost must not grow as the wall thins.
+            assert!(steps <= (n * n) as u64, "r={r} wall={wall} segs={segs}: {steps} steps");
+            let covered: f64 = tris
+                .iter()
+                .map(|t| cross2d(poly[t[0]], poly[t[1]], poly[t[2]]).abs() * 0.5)
+                .sum();
+            let want = poly_area_2d(&poly).abs();
+            assert_eq!(tris.len(), n - 2, "r={r} wall={wall} segs={segs}");
+            assert!(
+                (covered - want).abs() <= want * 1e-9,
+                "r={r} wall={wall} segs={segs}: covered {covered}, outline {want}"
+            );
+        }
     }
 
     #[test]
