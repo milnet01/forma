@@ -12,7 +12,8 @@ type Cuts = Vec<Vec<(f64, Pt)>>;
 
 /// Pair tests, distance tests, winding samples and trace steps for one text's
 /// glyphs together. A tangled real glyph needs a few million; past this, glyphs keep
-/// their contours as they are.
+/// their contours as they are. text3d gives extrude2d's retry at crossings a second
+/// budget of the same size.
 pub(crate) const MAX_TEXT_STEPS: u64 = 50_000_000;
 
 /// The non-zero boundary of `contours` as simple loops, or `None` when no two edges

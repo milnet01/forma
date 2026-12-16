@@ -503,8 +503,9 @@ pub fn make_extrude_2d_with_holes(
 }
 
 /// `make_extrude_2d_with_holes`, with `retry_steps` bounding the retry at self-crossings:
-/// each retry is charged up front the most it may spend, and one that does not fit
-/// fails as too complex. text3d shares one budget across a text.
+/// each retry is charged the steps it spends, and once none are left a retry fails as
+/// too complex without starting. The last one may overrun by its own work, which the
+/// 4096-point cap in `insert_crossings` bounds. text3d shares one budget across a text.
 pub(crate) fn make_extrude_2d_with_holes_budgeted(
     outer_in: &[(f64, f64)],
     holes_in: &[Vec<(f64, f64)>],
@@ -562,12 +563,18 @@ fn extrude_pieces(
 ) -> Result<PolyMesh, String> {
     let mut out: Option<PolyMesh> = None;
     // A hole that cancels the outline, wholly or in part, can leave pieces with no area.
-    let pieces = split_at_touch_points(outer, holes, at_crossings)
+    let mut at_crossings = at_crossings;
+    let pieces = split_at_touch_points(outer, holes, at_crossings.as_deref_mut())
         .ok_or(TOO_COMPLEX)?
         .into_iter()
         .filter(|(piece, _)| piece.len() >= 3 && poly_area_2d(piece) > 0.0);
     for (piece, piece_holes) in pieces {
-        let solid = extrude_oriented(&piece, &piece_holes, z_lo, z_hi, op_id)?;
+        let mut clip_steps = 0;
+        let solid = extrude_oriented(&piece, &piece_holes, z_lo, z_hi, op_id, &mut clip_steps);
+        if let Some(retry_steps) = at_crossings.as_deref_mut() {
+            *retry_steps = retry_steps.saturating_sub(clip_steps);
+        }
+        let solid = solid?;
         match &mut out {
             Some(m) => m.append_mesh(&solid),
             None => out = Some(solid),
@@ -590,9 +597,9 @@ const TOO_COMPLEX: &str = "extrude2d: outline is too complex to triangulate";
 /// point can cut a hole's corner as if it were solid. A hole sharing a vertex with the
 /// outline is spliced in there, then the outline is cut where it passes one point twice
 /// and both sides enclose area. An outline that touches nothing comes back whole.
-/// With `at_crossings` (the retry's step budget), it is first cut where it crosses
-/// itself too; pieces may then overlap, so two are kept apart only if neither lies
-/// inside the other. `None` when the retry does not fit the budget.
+/// With `at_crossings` (the retry's step budget, charged what the cutting spends), it
+/// is first cut where it crosses itself too; pieces may then overlap, so two are kept
+/// apart only if neither lies inside the other. `None` when the budget is spent.
 fn split_at_touch_points(
     outer: Vec<Pt2>,
     mut holes: Vec<Vec<Pt2>>,
@@ -629,19 +636,19 @@ fn split_at_touch_points(
         spliced.extend_from_slice(&ring[p + 1..]);
         ring = drop_spikes(spliced);
     }
-    let (ring, at_crossings) = match at_crossings {
+    let mut retry = at_crossings;
+    let ring = match retry.as_deref_mut() {
+        Some(0) => return None,
         Some(retry_steps) => {
-            let ring = insert_crossings(ring);
-            // The most the counted steps may come to: the split below (8m^2 + 64, plus
-            // one ear clip of up to as much that may overrun it) and the two cap ear
-            // clips of the pieces (8p^2 + 64 each, p summing to at most total).
-            let total = (ring.len() + holes.iter().map(|h| h.len() + 2).sum::<usize>()) as u64;
-            let worst = total.saturating_mul(total).saturating_mul(32).saturating_add(128 * total + 128);
-            *retry_steps = retry_steps.checked_sub(worst)?;
-            (ring, true)
+            // The pairwise crossing test.
+            let n = ring.len() as u64;
+            *retry_steps = retry_steps.saturating_sub(n * n.saturating_sub(1) / 2);
+            insert_crossings(ring)
         }
-        None => (ring, false),
+        None => ring,
     };
+    let at_crossings = retry.is_some();
+    let mut spent = 0u64;
 
     // Each split costs a pass over the loop per repeated point, so a crafted outline is
     // bounded like ear clipping: past the budget the rest stays whole.
@@ -658,6 +665,7 @@ fn split_at_touch_points(
                     break;
                 }
                 budget -= r.len() as u64;
+                spent += r.len() as u64;
                 let mut inner = r[i..j].to_vec();
                 let mut rest: Vec<Pt2> = r[j..].iter().chain(&r[..i]).copied().collect();
                 let (a_inner, a_rest) = (poly_area_2d(&inner), poly_area_2d(&rest));
@@ -673,6 +681,7 @@ fn split_at_touch_points(
                 let mut outside = |piece: &[Pt2], other: &[Pt2]| {
                     let (inside, steps) = interior_point(piece);
                     budget = budget.saturating_sub(steps);
+                    spent += steps;
                     inside.is_some_and(|p| !pt_in_poly_2d(p, other))
                 };
                 let split = match backwards {
@@ -695,6 +704,9 @@ fn split_at_touch_points(
             earlier.push(j);
         }
         pieces.push(r);
+    }
+    if let Some(retry_steps) = retry {
+        *retry_steps = retry_steps.saturating_sub(spent);
     }
 
     // A hole goes with the piece around it; one inside none stays with the first, as
@@ -804,6 +816,7 @@ fn extrude_oriented(
     z_lo: f64,
     z_hi: f64,
     op_id: u32,
+    clip_steps: &mut u64,
 ) -> Result<PolyMesh, String> {
     // Add all bottom and top vertices directly to PolyMesh
     let mut m = PolyMesh::new();
@@ -895,9 +908,16 @@ fn extrude_oriented(
     }
 
     // Triangulate top cap (CCW -> +Z) and bottom cap (CW -> -Z)
-    let top_tris = ear_clip_2d(&stitched_pts, &stitched_top);
-    let bot_tris = ear_clip_2d(&stitched_pts, &stitched_bot);
-    if top_tris.is_empty() || bot_tris.is_empty() {
+    // Ear clipping work is added to `clip_steps`; the bottom cap is not tried once the
+    // top cap has failed.
+    let (top_tris, steps) = ear_clip_2d_counted(&stitched_pts, &stitched_top);
+    *clip_steps += steps;
+    if top_tris.is_empty() {
+        return Err(TOO_COMPLEX.into());
+    }
+    let (bot_tris, steps) = ear_clip_2d_counted(&stitched_pts, &stitched_bot);
+    *clip_steps += steps;
+    if bot_tris.is_empty() {
         return Err(TOO_COMPLEX.into());
     }
     let s_top = m.add_surface(AnalyticSurface::plane(Vec3::new(0.0, 0.0, z_hi), Vec3::Z));
