@@ -449,6 +449,12 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   it fire in 292 font/character runs, 119 not watertight (the © in
   clacon.ttf and gallant12x22.ttf). Pre-dates FORMA-0031. Fix as
   earcut does (cure local crossings, then split), or fail.
+  2026-12-16, hearth re-review of 6343746: over 479 fonts, leaking
+  glyphs fell from 81 to 27, but SyrCOM 'x' (all 18 SyrCOM fonts) went
+  from watertight to leaking: its third contour now takes this fallback
+  34 times, and the unions with it are dropped as leaky. About 66 SyrCOM
+  rows (x, y, ý, ÿ) now give overlapping shells where bc26c3b gave one
+  wrong shell.
   **Layman:** Stops some letters and very thin shapes from coming out with holes or extra bits.
   Kind: fix.
   Source: hearth-review-2026-12-16.
