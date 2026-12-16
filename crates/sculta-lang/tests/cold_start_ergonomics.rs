@@ -259,3 +259,14 @@ fn spec_and_gbnf_document_cold_start_ergonomics() {
     assert!(SPEC_PIPE_GBNF.contains("\"//\""));
     assert!(SPEC_PIPE_GBNF.contains("| expr"));
 }
+
+#[test]
+fn first_eval_keeps_the_json_diff_but_not_the_repeated_text_line() {
+    let mut s = Scene::new();
+    let obs = eval_script(&mut s, Dialect::Pipe, "a = box(1,1,1)").expect("eval");
+    // JSON readers (CLI --json, sculta-server /v1/eval) still get the added parts.
+    assert_eq!(obs.diff, "+a (vol=1.000)", "{obs:?}");
+    assert!(!obs.text.contains("diff:"), "the text already lists every new part: {}", obs.text);
+    let obs = eval_script(&mut s, Dialect::Pipe, "b = box(2,2,2)").expect("eval");
+    assert!(obs.text.contains("diff: +b"), "{}", obs.text);
+}

@@ -150,7 +150,7 @@ Query via `sculta spec --topic <name>`, `npx sculta-3d spec --topic <name>`, `GE
 | `nan_verts` | Included in `ok` | Must be `0` (all vertex coordinates finite). |
 | `degenerate_faces` | Included in `ok` | Area below `1e-12` or fewer than 3 vertices. |
 | `volume`, `surface_area` | `vol=...` | Positive volume; compactness `volume / surface_area^1.5 >= 1e-9` (`MIN_COMPACTNESS`). |
-| `verts`, `faces`, `genus` | `V=`, `F=`, `g=` | Reported for every named part along with `bbox`, `size`, and `tags`. |
+| `verts`, `faces`, `genus` | `V=`, `F=`, `g=` | Reported for every named part along with `bbox` and `size`. Face `tags` appear in `--json` and `inspect(part=...)`. |
 
 ## Unit conversion table (`crates/sculta-core/src/units.rs`)
 

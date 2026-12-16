@@ -152,8 +152,7 @@ pub fn eval_script_with_unit_typed(
     let ms = t0.elapsed().as_secs_f64() * 1000.0;
     #[cfg(target_arch = "wasm32")]
     let ms = 0.0;
-    // With no earlier parts every part is new, and the diff would only repeat the part lines.
-    let obs = scene.observe(ms, (!prev.is_empty()).then_some(&prev));
+    let obs = scene.observe(ms, Some(&prev));
     scene.take_notes();
     scene.take_warnings();
     Ok(obs)

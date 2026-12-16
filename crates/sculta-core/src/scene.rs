@@ -2498,7 +2498,9 @@ impl Scene {
             }
         }
         let diff = diff_parts.join("; ");
-        if !diff.is_empty() {
+        // With no earlier parts every part is new: the text diff would only repeat the part lines.
+        // The `diff` field keeps it for JSON readers (CLI --json, sculta-server).
+        if !diff.is_empty() && prev.is_some_and(|p| !p.is_empty()) {
             lines.push(format!("diff: {diff}"));
         }
         if !warnings.is_empty() {
