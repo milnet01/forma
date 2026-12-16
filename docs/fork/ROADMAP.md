@@ -388,7 +388,7 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: fix.
   Source: fork-survey-2026-12-08.
 
-- 🚧 [FORMA-0030] **Fix two text3d font gaps found on real system fonts.**
+- ✅ [FORMA-0030] **Fix two text3d font gaps found on real system fonts.**
   Script fonts whose letters touch (Z003-MediumItalic.otf) fail the
   overlap check; union the glyphs or space them. Variable CJK fonts
   (NotoSansCJKjp-VF.otf, CFF2) gave "no visible glyphs": fixed 2026-12-15 by building ttf-parser with variable-fonts (tests/font_text3d.rs). From the
