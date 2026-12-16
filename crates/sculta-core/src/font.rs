@@ -256,26 +256,37 @@ fn contour_sample_point(pts: &[(f64, f64)]) -> (f64, f64) {
 }
 
 /// The OpenType script of a letter, for choosing kerning lookups as HarfBuzz does;
-/// `None` for a character every script shares (digits, spaces, punctuation), which
-/// takes its neighbour's. A letter of a script not listed here gets `DFLT`.
+/// `None` for a character every script shares (digits, spaces, punctuation, marks and
+/// Common letters such as µ or ℓ), which takes its neighbour's. A letter of a script
+/// not listed here gets `DFLT`, so two such scripts side by side count as one.
 fn ot_script(ch: char) -> Option<ttf_parser::Tag> {
     let tag: &[u8; 4] = match u32::from(ch) {
-        0x41..=0x5A | 0x61..=0x7A | 0xAA | 0xBA | 0xC0..=0xD6 | 0xD8..=0xF6 | 0xF8..=0x2AF => {
+        // Common or inherited inside the blocks below.
+        0xB5 | 0x2B9..=0x2DF | 0x345 | 0x374 | 0x37E | 0x385 | 0x387 => return None,
+        0x60C | 0x61B | 0x61F | 0x640 | 0x3099..=0x309C | 0x30FB | 0x30FC | 0xFF70 => {
+            return None
+        }
+        0x2100..=0x214F => return None,
+        0x41..=0x5A | 0x61..=0x7A | 0xAA | 0xBA | 0xC0..=0xD6 | 0xD8..=0xF6 | 0xF8..=0x2B8 => {
             b"latn"
         }
-        0x1E00..=0x1EFF | 0x2C60..=0x2C7F | 0xA720..=0xA7FF | 0xFF21..=0xFF3A | 0xFF41..=0xFF5A => {
-            b"latn"
-        }
+        0x1D00..=0x1DBF | 0x1E00..=0x1EFF | 0x2071 | 0x207F | 0x2090..=0x209C => b"latn",
+        0x2160..=0x2188 | 0x2C60..=0x2C7F | 0xA720..=0xA7FF | 0xAB30..=0xAB6F => b"latn",
+        0xFB00..=0xFB06 | 0xFF21..=0xFF3A | 0xFF41..=0xFF5A => b"latn",
+        0x3E2..=0x3EF => b"copt",
         0x370..=0x3FF | 0x1F00..=0x1FFF => b"grek",
-        0x400..=0x52F | 0x2DE0..=0x2DFF | 0xA640..=0xA69F => b"cyrl",
-        0x530..=0x58F => b"armn",
-        0x590..=0x5FF => b"hebr",
-        0x600..=0x6FF | 0x750..=0x77F => b"arab",
+        0x400..=0x52F | 0x1C80..=0x1C8F | 0x2DE0..=0x2DFF | 0xA640..=0xA69F => b"cyrl",
+        0x530..=0x58F | 0xFB13..=0xFB17 => b"armn",
+        0x590..=0x5FF | 0xFB1D..=0xFB4F => b"hebr",
+        0x600..=0x6FF | 0x750..=0x77F | 0x8A0..=0x8FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFF => {
+            b"arab"
+        }
         0xE00..=0xE7F => b"thai",
-        0x10A0..=0x10FF => b"geor",
-        0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF => b"hang",
-        0x3040..=0x30FF => b"kana",
-        0x3400..=0x4DBF | 0x4E00..=0x9FFF => b"hani",
+        0x10A0..=0x10FF | 0x1C90..=0x1CBF | 0x2D00..=0x2D2F => b"geor",
+        0x1100..=0x11FF | 0x3130..=0x318F | 0xA960..=0xA97F | 0xAC00..=0xD7FF => b"hang",
+        0x3040..=0x30FF | 0x31F0..=0x31FF | 0xFF66..=0xFF9F => b"kana",
+        0x2E80..=0x2FDF | 0x3005..=0x3007 | 0x3400..=0x4DBF | 0x4E00..=0x9FFF => b"hani",
+        0xF900..=0xFAFF | 0x20000..=0x3FFFF => b"hani",
         _ if ch.is_alphabetic() => b"DFLT",
         _ => return None,
     };
@@ -283,7 +294,7 @@ fn ot_script(ch: char) -> Option<ttf_parser::Tag> {
 }
 
 /// Each character's script, with shared characters taking the script before them, or
-/// after them at the start of the text (HarfBuzz's run splitting).
+/// after them at the start of the text, as a shaping client splits text into runs.
 fn text_scripts(chars: &[char]) -> Vec<ttf_parser::Tag> {
     let own: Vec<Option<ttf_parser::Tag>> = chars.iter().map(|&c| ot_script(c)).collect();
     let first = own
@@ -301,81 +312,191 @@ fn text_scripts(chars: &[char]) -> Vec<ttf_parser::Tag> {
         .collect()
 }
 
-/// The lookups of the font's GPOS `kern` feature for `script` (else `DFLT`, else
-/// Latin, as HarfBuzz falls back) and its default language. `None` when that script
-/// has no `kern` feature, so the legacy `kern` table applies instead.
+// A crafted GPOS can name 65,535 lookups of 65,535 subtables each from a few hundred
+// kilobytes, so kerning one text is allowed this many steps (a feature or lookup
+// index read, or a subtable tried). Real fonts use a few thousand.
+const MAX_KERN_STEPS: usize = 200_000;
+
+fn be16(data: &[u8], at: usize) -> Option<usize> {
+    let b = data.get(at..at.checked_add(2)?)?;
+    Some(usize::from(u16::from_be_bytes([b[0], b[1]])))
+}
+
+fn be32(data: &[u8], at: usize) -> Option<usize> {
+    let b = data.get(at..at.checked_add(4)?)?;
+    usize::try_from(u32::from_be_bytes([b[0], b[1], b[2], b[3]])).ok()
+}
+
+/// One GPOS kern lookup: the subtables (by index) safe to hand to ttf-parser, each
+/// with whether it changes the second glyph (then HarfBuzz uses that glyph up for
+/// this lookup, so it does not start the next pair).
+struct PairLookup<'a> {
+    lookup: ttf_parser::opentype_layout::Lookup<'a>,
+    subtables: Vec<(u16, bool)>,
+}
+
+/// Reads lookup `index` of the raw GPOS table and keeps its pair-adjustment
+/// subtables, directly (type 2) or through an extension (type 9) naming type 2.
+/// ttf-parser 0.25 follows an extension naming another extension without end, so
+/// this check comes before any subtable reaches it. A class matrix too big for the
+/// table is dropped too (its size overflows on 32-bit targets). `None` when the
+/// lookup is not a pair lookup or the work budget runs out.
+fn vet_pair_lookup(gpos: &[u8], index: u16, steps: &mut usize) -> Option<Vec<(u16, bool)>> {
+    let list = be16(gpos, 8)?;
+    let lookup = list + be16(gpos, list + 2 + 2 * usize::from(index))?;
+    let kind = be16(gpos, lookup)?;
+    if kind != 2 && kind != 9 {
+        return None;
+    }
+    let count = be16(gpos, lookup + 4)?;
+    let mut kept = Vec::new();
+    for i in 0..count {
+        *steps = steps.checked_sub(1)?;
+        let Some(mut sub) = be16(gpos, lookup + 6 + 2 * i).map(|o| lookup + o) else {
+            continue;
+        };
+        if kind == 9 {
+            if be16(gpos, sub) != Some(1) || be16(gpos, sub + 2) != Some(2) {
+                continue;
+            }
+            let Some(target) = be32(gpos, sub + 4).and_then(|o| sub.checked_add(o)) else {
+                continue;
+            };
+            sub = target;
+        }
+        let (Some(format), Some(vf1), Some(vf2)) =
+            (be16(gpos, sub), be16(gpos, sub + 4), be16(gpos, sub + 6))
+        else {
+            continue;
+        };
+        if format == 2 {
+            let (Some(c1), Some(c2)) = (be16(gpos, sub + 12), be16(gpos, sub + 14)) else {
+                continue;
+            };
+            let record = 2 * ((vf1 & 0xFF).count_ones() + (vf2 & 0xFF).count_ones()) as u64;
+            let matrix = (c1 as u64) * (c2 as u64) * record;
+            if (sub as u64) + 16 + matrix > gpos.len() as u64 {
+                continue;
+            }
+        }
+        // i < count <= u16::MAX.
+        kept.push((i as u16, vf2 != 0));
+    }
+    Some(kept)
+}
+
+/// The lookups of the font's GPOS `kern` feature for `script` (else `DFLT`, `dflt`,
+/// then Latin, as HarfBuzz falls back) and its default language, in lookup order.
+/// `None` when that script has no `kern` feature, so the legacy `kern` table
+/// applies instead; empty when the work budget runs out.
 fn gpos_kern_lookups<'a>(
     face: &ttf_parser::Face<'a>,
     script: ttf_parser::Tag,
-) -> Option<Vec<ttf_parser::opentype_layout::Lookup<'a>>> {
+    steps: &mut usize,
+) -> Option<Vec<PairLookup<'a>>> {
     let gpos = face.tables().gpos?;
+    let raw = face.raw_face().table(ttf_parser::Tag::from_bytes(b"GPOS"))?;
     let kern = ttf_parser::Tag::from_bytes(b"kern");
-    let lang = gpos
-        .scripts
-        .find(script)
-        .or_else(|| gpos.scripts.find(ttf_parser::Tag::from_bytes(b"DFLT")))
-        .or_else(|| gpos.scripts.find(ttf_parser::Tag::from_bytes(b"latn")))?
+    let lang = [b"DFLT", b"dflt", b"latn"]
+        .iter()
+        .fold(gpos.scripts.find(script), |found, t| {
+            found.or_else(|| gpos.scripts.find(ttf_parser::Tag::from_bytes(t)))
+        })?
         .default_language?;
-    let mut indices: Vec<u16> = Vec::new();
+    // Seen-sets, so a feature or lookup named many times is read once.
+    let mut feature_seen = vec![false; 1 << 16];
+    let mut lookup_seen = vec![false; 1 << 16];
     let mut has_kern = false;
     for fi in lang.feature_indices {
-        if let Some(f) = gpos.features.get(fi).filter(|f| f.tag == kern) {
-            has_kern = true;
-            indices.extend(f.lookup_indices);
+        let Some(left) = steps.checked_sub(1) else {
+            return Some(Vec::new());
+        };
+        *steps = left;
+        if std::mem::replace(&mut feature_seen[usize::from(fi)], true) {
+            continue;
+        }
+        let Some(f) = gpos.features.get(fi).filter(|f| f.tag == kern) else {
+            continue;
+        };
+        has_kern = true;
+        for li in f.lookup_indices {
+            let Some(left) = steps.checked_sub(1) else {
+                return Some(Vec::new());
+            };
+            *steps = left;
+            lookup_seen[usize::from(li)] = true;
         }
     }
     if !has_kern {
         return None;
     }
-    indices.sort_unstable();
-    indices.dedup();
-    Some(indices.iter().filter_map(|&i| gpos.lookups.get(i)).collect())
+    let mut lookups = Vec::new();
+    for li in (0..=u16::MAX).filter(|&i| lookup_seen[usize::from(i)]) {
+        if *steps == 0 {
+            return Some(Vec::new());
+        }
+        if let (Some(lookup), Some(subtables)) = (gpos.lookups.get(li), vet_pair_lookup(raw, li, steps)) {
+            lookups.push(PairLookup { lookup, subtables });
+        }
+    }
+    Some(lookups)
 }
 
-/// The first subtable of a pair-adjustment lookup that applies to `left` then `right`,
-/// as HarfBuzz picks it: a glyph-pair subtable applies when it lists the pair, a
-/// class subtable whenever it covers `left`.
+/// The first subtable of a pair lookup that applies to `left` then `right`, as
+/// HarfBuzz picks it: a glyph-pair subtable applies when it lists the pair, a class
+/// subtable whenever it covers `left` and both classes fall in its matrix; one that
+/// fails to parse is skipped. With whether it uses up `right`.
 fn gpos_pair_values<'a>(
-    lookup: &ttf_parser::opentype_layout::Lookup<'a>,
+    pair_lookup: &PairLookup<'a>,
     left: ttf_parser::GlyphId,
     right: ttf_parser::GlyphId,
+    steps: &mut usize,
 ) -> Option<(
     ttf_parser::gpos::ValueRecord<'a>,
     ttf_parser::gpos::ValueRecord<'a>,
+    bool,
 )> {
     use ttf_parser::gpos::{PairAdjustment, PositioningSubtable};
-    for sub in lookup.subtables.into_iter::<PositioningSubtable>() {
-        let PositioningSubtable::Pair(pair) = sub else {
+    for &(i, uses_right) in &pair_lookup.subtables {
+        *steps = steps.checked_sub(1)?;
+        let Some(PositioningSubtable::Pair(pair)) = pair_lookup.lookup.subtables.get(i) else {
             continue;
         };
-        match pair {
-            PairAdjustment::Format1 { coverage, sets } => {
-                let found = coverage
-                    .get(left)
-                    .and_then(|i| sets.get(i))
-                    .and_then(|set| set.get(right));
-                if found.is_some() {
-                    return found;
-                }
-            }
+        let found = match pair {
+            PairAdjustment::Format1 { coverage, sets } => coverage
+                .get(left)
+                .and_then(|i| sets.get(i))
+                .and_then(|set| set.get(right)),
             PairAdjustment::Format2 {
                 coverage,
                 classes,
                 matrix,
-            } => {
-                if coverage.contains(left) {
-                    return matrix.get((classes.0.get(left), classes.1.get(right)));
-                }
-            }
+            } => coverage
+                .contains(left)
+                .then(|| matrix.get((classes.0.get(left), classes.1.get(right))))
+                .flatten(),
+        };
+        if let Some((first, second)) = found {
+            return Some((first, second, uses_right));
         }
     }
     None
 }
 
-/// A face's kerning, with each script's GPOS lookups found once.
+/// A face's kerning, read pair by pair along one text: each script's GPOS lookups are
+/// found once, and the whole text shares one work budget, past which it stops.
+///
+/// Horizontal kerning only: the change to the left glyph's advance and to the right
+/// glyph's advance, in font units. The script's GPOS `kern` lookups win; the legacy
+/// `kern` table is read only when there are none, as HarfBuzz does. Not applied:
+/// placement offsets, device (size or variation) deltas, and lookup flags, so a
+/// combining mark between two letters stops them kerning.
 struct Kerning<'a> {
     face: &'a ttf_parser::Face<'a>,
-    by_script: Vec<(ttf_parser::Tag, Option<Vec<ttf_parser::opentype_layout::Lookup<'a>>>)>,
+    by_script: Vec<(ttf_parser::Tag, Option<Vec<PairLookup<'a>>>)>,
+    /// For the previous pair's script, the lookups that used up its right glyph.
+    used_right: Vec<bool>,
+    steps: usize,
 }
 
 impl<'a> Kerning<'a> {
@@ -383,10 +504,16 @@ impl<'a> Kerning<'a> {
         Self {
             face,
             by_script: Vec::new(),
+            used_right: Vec::new(),
+            steps: MAX_KERN_STEPS,
         }
     }
 
-    /// See `kerning_advance`.
+    /// The next pair is not joined to the last one (a gap or a change of script).
+    fn break_chain(&mut self) {
+        self.used_right.clear();
+    }
+
     fn pair(
         &mut self,
         script: ttf_parser::Tag,
@@ -396,38 +523,42 @@ impl<'a> Kerning<'a> {
         let i = match self.by_script.iter().position(|(t, _)| *t == script) {
             Some(i) => i,
             None => {
-                self.by_script
-                    .push((script, gpos_kern_lookups(self.face, script)));
+                let lookups = gpos_kern_lookups(self.face, script, &mut self.steps);
+                self.by_script.push((script, lookups));
                 self.by_script.len() - 1
             }
         };
-        kerning_advance(self.face, self.by_script[i].1.as_deref(), left, right)
+        let Some(lookups) = &self.by_script[i].1 else {
+            self.used_right.clear();
+            return (legacy_kerning(self.face, left, right), 0.0);
+        };
+        let mut delta = (0.0, 0.0);
+        let mut used = vec![false; lookups.len()];
+        for (j, pair_lookup) in lookups.iter().enumerate() {
+            if self.used_right.get(j) == Some(&true) {
+                continue;
+            }
+            if let Some((first, second, uses_right)) =
+                gpos_pair_values(pair_lookup, left, right, &mut self.steps)
+            {
+                delta.0 += f64::from(first.x_advance);
+                delta.1 += f64::from(second.x_advance);
+                used[j] = uses_right;
+            }
+        }
+        self.used_right = used;
+        delta
     }
 }
 
-/// Horizontal kerning between two glyphs, in font units: the change to the left
-/// glyph's advance and to the right glyph's advance. The script's GPOS `kern`
-/// lookups win; the legacy `kern` table is read only when there are none, as
-/// HarfBuzz does. Placement offsets and device (size or variation) deltas are not
-/// applied.
-fn kerning_advance(
+/// Horizontal kerning from the legacy `kern` table, in font units.
+fn legacy_kerning(
     face: &ttf_parser::Face<'_>,
-    gpos_lookups: Option<&[ttf_parser::opentype_layout::Lookup<'_>]>,
     left: ttf_parser::GlyphId,
     right: ttf_parser::GlyphId,
-) -> (f64, f64) {
-    if let Some(gpos_lookups) = gpos_lookups {
-        let mut delta = (0.0, 0.0);
-        for lookup in gpos_lookups {
-            if let Some((first, second)) = gpos_pair_values(lookup, left, right) {
-                delta.0 += f64::from(first.x_advance);
-                delta.1 += f64::from(second.x_advance);
-            }
-        }
-        return delta;
-    }
+) -> f64 {
     let Some(kern) = face.tables().kern else {
-        return (0.0, 0.0);
+        return 0.0;
     };
     let mut delta = 0.0;
     for sub in kern.subtables {
@@ -437,7 +568,7 @@ fn kerning_advance(
             }
         }
     }
-    (delta, 0.0)
+    delta
 }
 
 /// Watertight 3D extruded typography from a TrueType (`.ttf`) or OpenType (`.otf`) font,
@@ -533,12 +664,15 @@ pub fn make_text_3d_with_font(
 
     for (idx, &ch) in chars.iter().enumerate() {
         let gid_opt = glyph_ids[idx];
-        // A pair across a change of script is two runs to HarfBuzz, so is not kerned.
+        // A pair across a change of script is two runs to a shaping client, so is not
+        // kerned.
         let same_script = idx > 0 && scripts[idx - 1] == scripts[idx];
         if let (Some(prev), Some(curr), true) = (prev_gid, gid_opt, same_script) {
             let (left, right) = kerning.pair(scripts[idx], prev, curr);
             cursor_x += left;
             pending_advance = right;
+        } else {
+            kerning.break_chain();
         }
 
         if let Some(gid) = gid_opt {
@@ -707,4 +841,32 @@ fn join_if_overlapping(a: &PolyMesh, b: &PolyMesh, op_id: u32) -> Option<PolyMes
     MeshInvariants::compute(&joined)
         .watertight
         .then_some(joined)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn script(ch: char) -> Option<[u8; 4]> {
+        ot_script(ch).map(|t| t.to_bytes())
+    }
+
+    #[test]
+    fn shared_letters_take_their_neighbours_script() {
+        for ch in ['µ', 'ℓ', 'ℕ', 'ー', '・', '1', ' ', '.', '\u{301}', '\u{345}', ';', '·'] {
+            assert_eq!(script(ch), None, "{ch:?} should be shared");
+        }
+        assert_eq!(script('々'), Some(*b"hani"));
+        assert_eq!(script('\u{20000}'), Some(*b"hani"));
+        assert_eq!(script('ᴀ'), Some(*b"latn"));
+        assert_eq!(script('ﬁ'), Some(*b"latn"));
+        assert_eq!(script('ϣ'), Some(*b"copt"));
+        assert_eq!(script('Ж'), Some(*b"cyrl"));
+        assert_eq!(script('ﺍ'), Some(*b"arab"));
+        let tags: Vec<[u8; 4]> = text_scripts(&['1', 'µ', 'm', ' ', 'Ж'])
+            .iter()
+            .map(|t| t.to_bytes())
+            .collect();
+        assert_eq!(tags, [*b"latn", *b"latn", *b"latn", *b"latn", *b"cyrl"]);
+    }
 }

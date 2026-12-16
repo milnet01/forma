@@ -719,9 +719,12 @@ fn text3d_contours_sharing_edges_with_the_outline_stay_one_solid() {
 }
 
 /// A GPOS table. Each script's default language names features by index; every
-/// feature is `kern` and lists lookups by index; each lookup is a pair adjustment
-/// (type 2) holding the one subtable given.
-fn gpos_table(scripts: &[(&[u8; 4], &[u16])], features: &[&[u16]], lookups: &[&[u8]]) -> Vec<u8> {
+/// feature is `kern` and lists lookups by index; each lookup is (type, subtables).
+fn gpos_table(
+    scripts: &[(&[u8; 4], &[u16])],
+    features: &[&[u16]],
+    lookups: &[(u16, Vec<Vec<u8>>)],
+) -> Vec<u8> {
     let be = |v: u16| v.to_be_bytes();
     // ScriptList: records, then each Script table with its default LangSys.
     let mut script_list = be(scripts.len() as u16).to_vec();
@@ -758,13 +761,21 @@ fn gpos_table(scripts: &[(&[u8; 4], &[u16])], features: &[&[u16]], lookups: &[&[
     let mut lookup_list = be(lookups.len() as u16).to_vec();
     let mut lookup_tables = Vec::new();
     let records_len = 2 + 2 * lookups.len();
-    for sub in lookups {
+    for (kind, subs) in lookups {
         lookup_list.extend(be((records_len + lookup_tables.len()) as u16));
-        lookup_tables.extend(be(2)); // lookupType
-        lookup_tables.extend(be(0)); // lookupFlag
-        lookup_tables.extend(be(1));
-        lookup_tables.extend(be(8));
-        lookup_tables.extend_from_slice(sub);
+        let mut table = Vec::new();
+        table.extend(be(*kind));
+        table.extend(be(0)); // lookupFlag
+        table.extend(be(subs.len() as u16));
+        let mut at = 6 + 2 * subs.len();
+        for s in subs {
+            table.extend(be(at as u16));
+            at += s.len();
+        }
+        for s in subs {
+            table.extend_from_slice(s);
+        }
+        lookup_tables.extend(table);
     }
     lookup_list.extend(lookup_tables);
 
@@ -783,32 +794,121 @@ fn gpos_table(scripts: &[(&[u8; 4], &[u16])], features: &[&[u16]], lookups: &[&[
     out
 }
 
+/// One pair-adjustment lookup (type 2) holding the given subtables.
+fn pair_lookup(subtables: Vec<Vec<u8>>) -> (u16, Vec<Vec<u8>>) {
+    (2, subtables)
+}
+
 /// A format 1 pair-adjustment subtable: for each (first, second, value), the first
-/// glyph's advance changes by value before the second. Each first glyph appears once.
+/// glyph's advance changes by value before the second.
 fn pair_format1(pairs: &[(u16, u16, i16)]) -> Vec<u8> {
+    let full: Vec<(u16, u16, i16, i16)> = pairs.iter().map(|&(a, b, v)| (a, b, v, 0)).collect();
+    pair_format1_values(&full, false)
+}
+
+/// As `pair_format1`, each pair also changing the second glyph's advance when
+/// `with_second` (valueFormat2 = XAdvance).
+fn pair_format1_values(pairs: &[(u16, u16, i16, i16)], with_second: bool) -> Vec<u8> {
     let be = |v: u16| v.to_be_bytes();
-    let n = pairs.len() as u16;
+    let mut by_first: std::collections::BTreeMap<u16, Vec<(u16, i16, i16)>> = Default::default();
+    for &(a, b, v1, v2) in pairs {
+        by_first.entry(a).or_default().push((b, v1, v2));
+    }
+    let n = by_first.len();
+    let record = if with_second { 6 } else { 4 };
+    let mut sets = Vec::new();
+    let mut set_offsets = Vec::new();
     let header = 10 + 2 * n;
-    let coverage_off = header + 6 * n;
+    for seconds in by_first.values_mut() {
+        seconds.sort_by_key(|s| s.0);
+        set_offsets.push((header + sets.len()) as u16);
+        sets.extend(be(seconds.len() as u16));
+        for &(b, v1, v2) in seconds.iter() {
+            sets.extend(be(b));
+            sets.extend(v1.to_be_bytes());
+            if with_second {
+                sets.extend(v2.to_be_bytes());
+            }
+        }
+    }
+    let _ = record;
     let mut out = Vec::new();
     out.extend(be(1)); // format
-    out.extend(be(coverage_off));
+    out.extend(be((header + sets.len()) as u16)); // coverage offset
+    out.extend(be(0x0004)); // valueFormat1: XAdvance
+    out.extend(be(if with_second { 0x0004 } else { 0 })); // valueFormat2
+    out.extend(be(n as u16));
+    for o in set_offsets {
+        out.extend(be(o));
+    }
+    out.extend(sets);
+    out.extend(be(1)); // Coverage format 1, glyphs ascending
+    out.extend(be(n as u16));
+    for &a in by_first.keys() {
+        out.extend(be(a));
+    }
+    out
+}
+
+/// A format 2 pair-adjustment subtable (first glyph's XAdvance only): `coverage`
+/// glyphs ascending; class definitions as (glyph, class); `matrix` row-major,
+/// `class1_count` rows of `class2_count`.
+fn pair_format2(
+    coverage: &[u16],
+    class1: &[(u16, u16)],
+    class2: &[(u16, u16)],
+    class1_count: u16,
+    class2_count: u16,
+    matrix: &[i16],
+) -> Vec<u8> {
+    let be = |v: u16| v.to_be_bytes();
+    let class_def = |pairs: &[(u16, u16)]| {
+        let mut d = Vec::new();
+        d.extend(be(2)); // ClassDef format 2: ranges
+        d.extend(be(pairs.len() as u16));
+        let mut sorted = pairs.to_vec();
+        sorted.sort();
+        for (g, c) in sorted {
+            d.extend(be(g));
+            d.extend(be(g));
+            d.extend(be(c));
+        }
+        d
+    };
+    let cd1 = class_def(class1);
+    let cd2 = class_def(class2);
+    let cov_off = 16 + 2 * matrix.len();
+    let cov_len = 4 + 2 * coverage.len();
+    let mut out = Vec::new();
+    out.extend(be(2)); // format
+    out.extend(be(cov_off as u16));
     out.extend(be(0x0004)); // valueFormat1: XAdvance
     out.extend(be(0)); // valueFormat2
-    out.extend(be(n));
-    for i in 0..n {
-        out.extend(be(header + 6 * i));
+    out.extend(be((cov_off + cov_len) as u16)); // classDef1
+    out.extend(be((cov_off + cov_len + cd1.len()) as u16)); // classDef2
+    out.extend(be(class1_count));
+    out.extend(be(class2_count));
+    for v in matrix {
+        out.extend(v.to_be_bytes());
     }
-    for &(_, second, value) in pairs {
-        out.extend(be(1)); // PairSet: count
-        out.extend(be(second));
-        out.extend(value.to_be_bytes());
+    out.extend(be(1)); // Coverage format 1
+    out.extend(be(coverage.len() as u16));
+    for &g in coverage {
+        out.extend(be(g));
     }
-    out.extend(be(1)); // Coverage format 1, glyphs sorted
-    out.extend(be(n));
-    for &(first, _, _) in pairs {
-        out.extend(be(first));
-    }
+    out.extend(cd1);
+    out.extend(cd2);
+    out
+}
+
+/// An extension subtable (lookup type 9) naming `kind` at `offset` from its start;
+/// the target, if any, follows it.
+fn extension(kind: u16, offset: u32, target: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend(1u16.to_be_bytes());
+    out.extend(kind.to_be_bytes());
+    out.extend(offset.to_be_bytes());
+    out.extend_from_slice(target);
     out
 }
 
@@ -820,10 +920,13 @@ fn legacy_kern_table(pairs: &[(u16, u16, i16)]) -> Vec<u8> {
     sub.extend(be(0)); // version
     sub.extend(be(14 + 6 * n)); // length
     sub.extend(be(0x0001)); // coverage: horizontal, format 0
+    // Binary-search fields as the spec defines them (ttf-parser does not read them).
+    let entry_selector = 15 - n.max(1).leading_zeros() as u16;
+    let search_range = 6 * (1u16 << entry_selector);
     sub.extend(be(n));
-    sub.extend(be(6)); // searchRange
-    sub.extend(be(0)); // entrySelector
-    sub.extend(be(0)); // rangeShift
+    sub.extend(be(search_range));
+    sub.extend(be(entry_selector));
+    sub.extend(be(6 * n - search_range));
     for &(l, r, v) in pairs {
         sub.extend(be(l));
         sub.extend(be(r));
@@ -867,79 +970,94 @@ fn text_width(text: &str, font: &[u8]) -> f64 {
 
 #[test]
 fn text3d_applies_gpos_pair_kerning() {
-    let be = |v: u16| v.to_be_bytes();
+    let gpos_font = |lookups: Vec<(u16, Vec<Vec<u8>>)>| {
+        build_minimal_ttf_with_tables(&av_glyphs(), vec![(*b"GPOS", gpos_table(&[(b"DFLT", &[0])], &[&[0]], &lookups))])
+    };
     let plain = build_minimal_ttf(&av_glyphs());
     assert!((text_width("AV", &plain) - 13.0).abs() < 1e-6);
 
     // Format 1 (glyph pairs): A then V, first glyph's advance -200.
-    let font1 = build_minimal_ttf_with_tables(
-        &av_glyphs(),
-        vec![(*b"GPOS", gpos_table(&[(b"DFLT", &[0])], &[&[0]], &[&pair_format1(&[(1, 2, -200)])]))],
-    );
+    let font1 = gpos_font(vec![pair_lookup(vec![pair_format1(&[(1, 2, -200)])])]);
     let w = text_width("AV", &font1);
     assert!((w - 11.0).abs() < 1e-6, "format 1 kerned width {w}, want 11");
     // The pair is ordered: V then A is not kerned.
     assert!((text_width("VA", &font1) - 13.0).abs() < 1e-6);
 
     // Format 2 (classes): class 1 (A) then class 1 (V), first glyph's advance -150.
-    let mut f2 = Vec::new();
-    f2.extend(be(2)); // format
-    f2.extend(be(24)); // coverage offset
-    f2.extend(be(0x0004)); // valueFormat1: XAdvance
-    f2.extend(be(0)); // valueFormat2
-    f2.extend(be(30)); // classDef1 offset
-    f2.extend(be(38)); // classDef2 offset
-    f2.extend(be(2)); // class1Count
-    f2.extend(be(2)); // class2Count
-    for v in [0i16, 0, 0, -150] {
-        f2.extend(v.to_be_bytes());
-    }
-    f2.extend(be(1)); // Coverage format 1: glyph A
-    f2.extend(be(1));
-    f2.extend(be(1));
-    for gid in [1u16, 2] {
-        f2.extend(be(1)); // ClassDef format 1
-        f2.extend(be(gid)); // startGlyph
-        f2.extend(be(1)); // glyphCount
-        f2.extend(be(1)); // class 1
-    }
-    let font2 =
-        build_minimal_ttf_with_tables(&av_glyphs(), vec![(*b"GPOS", gpos_table(&[(b"DFLT", &[0])], &[&[0]], &[&f2]))]);
+    let f2 = pair_format2(&[1], &[(1, 1)], &[(2, 1)], 2, 2, &[0, 0, 0, -150]);
+    let font2 = gpos_font(vec![pair_lookup(vec![f2])]);
     let w = text_width("AV", &font2);
-    assert!(
-        (w - 11.5).abs() < 1e-6,
-        "format 2 kerned width {w}, want 11.5"
-    );
+    assert!((w - 11.5).abs() < 1e-6, "format 2 kerned width {w}, want 11.5");
+
+    // In one lookup the first subtable that applies wins: format 1 lists A V, so the
+    // class subtable after it is not used for A V, but is for A A, which format 1 misses.
+    let class_aa = pair_format2(&[1], &[(1, 1)], &[(1, 1), (2, 1)], 2, 2, &[0, 0, 0, -150]);
+    let font3 = gpos_font(vec![pair_lookup(vec![pair_format1(&[(1, 2, -200)]), class_aa])]);
+    let w = text_width("AV", &font3);
+    assert!((w - 11.0).abs() < 1e-6, "first subtable width {w}, want 11");
+    let w = text_width("AA", &font3);
+    assert!((w - 11.5).abs() < 1e-6, "fall-through width {w}, want 11.5");
+
+    // A class past the matrix (class 1 of 1) does not apply; the next subtable does.
+    let short = pair_format2(&[1], &[(1, 1)], &[(2, 1)], 1, 2, &[0, -999]);
+    let font4 = gpos_font(vec![pair_lookup(vec![short, pair_format1(&[(1, 2, -200)])])]);
+    let w = text_width("AV", &font4);
+    assert!((w - 11.0).abs() < 1e-6, "out-of-range class width {w}, want 11");
+
+    // A value on the second glyph moves the glyphs after it, and uses that glyph up
+    // for this lookup: in A V A the V A pair is not looked up (as HarfBuzz does).
+    let both = pair_format1_values(&[(1, 2, -200, 100), (2, 1, -300, 0)], true);
+    let font5 = gpos_font(vec![pair_lookup(vec![both])]);
+    let w = text_width("AVA", &font5);
+    assert!((w - 19.0).abs() < 1e-6, "A V A width {w}, want 19 (20 - 2 + 1)");
+
+    // An extension lookup (type 9) pointing at a pair subtable kerns like one.
+    let ext = extension(2, 8, &pair_format1(&[(1, 2, -200)]));
+    let font6 = gpos_font(vec![(9, vec![ext])]);
+    let w = text_width("AV", &font6);
+    assert!((w - 11.0).abs() < 1e-6, "extension width {w}, want 11");
 }
 
 #[test]
 fn text3d_kerns_by_the_script_of_the_text() {
-    // As in DejaVu Sans: DFLT's kern feature names lookup 1, latn's names lookups 0
-    // and 1, and the Latin pair is only in lookup 0.
+    // As in DejaVu Sans: DFLT's kern feature names lookup 1 and latn's names lookup 0;
+    // the Latin pair is only in lookup 0 and the Cyrillic pair only in lookup 1.
     let gpos = gpos_table(
         &[(b"DFLT", &[0]), (b"latn", &[1])],
-        &[&[1], &[0, 1]],
-        &[&pair_format1(&[(1, 2, -200)]), &pair_format1(&[(1, 3, -100), (3, 3, -100)])],
+        &[&[1], &[0]],
+        &[
+            pair_lookup(vec![pair_format1(&[(1, 2, -200)])]),
+            pair_lookup(vec![pair_format1(&[(1, 3, -100), (3, 3, -100)])]),
+        ],
     );
     let font = build_minimal_ttf_with_tables(&av_glyphs(), vec![(*b"GPOS", gpos)]);
     let w = text_width("AV", &font);
     assert!((w - 11.0).abs() < 1e-6, "Latin pair width {w}, want 11 (latn lookups)");
-    // After a Cyrillic letter and a space the Latin pair starts a new run and kerns.
-    let w = text_width("Д AV", &font) - text_width("Д A V", &font);
-    // The second text's extra space is 2.5 wide; the kerning is 2.
-    assert!((w + 4.5).abs() < 1e-6, "Latin pair after Cyrillic: {w}, want -4.5");
-    // Cyrillic is not in the font, so it falls back to DFLT: Д Д kerns there.
+    // Cyrillic is not in the font, so it falls back to DFLT, not latn.
     let w = text_width("ДД", &font);
     assert!((w - 12.0).abs() < 1e-6, "Cyrillic pair width {w}, want 12 (DFLT lookups)");
-    // A pair across a change of script is not kerned, though DFLT lists A Д.
+    // A pair across a change of script is not kerned, though DFLT lists A Д; the Latin
+    // pair after the Cyrillic letter is.
     let w = text_width("AД", &font);
     assert!((w - 13.0).abs() < 1e-6, "cross-script pair width {w}, want 13");
+    let w = text_width("ДAV", &font);
+    assert!((w - 18.0).abs() < 1e-6, "Д A V width {w}, want 18 (20 - 2)");
+
+    // A font whose only script is the lowercase 'dflt' some fonts use.
+    let gpos = gpos_table(&[(b"dflt", &[0])], &[&[0]], &[pair_lookup(vec![pair_format1(&[(1, 2, -200)])])]);
+    let font = build_minimal_ttf_with_tables(&av_glyphs(), vec![(*b"GPOS", gpos)]);
+    let w = text_width("AV", &font);
+    assert!((w - 11.0).abs() < 1e-6, "dflt script width {w}, want 11");
 }
 
 #[test]
 fn text3d_reads_the_legacy_kern_table_only_where_gpos_has_no_kern() {
     // GPOS kerns Latin only; DFLT has no kern feature, so Cyrillic uses the kern table.
-    let gpos = gpos_table(&[(b"DFLT", &[]), (b"latn", &[0])], &[&[0]], &[&pair_format1(&[(1, 2, -200)])]);
+    let gpos = gpos_table(
+        &[(b"DFLT", &[]), (b"latn", &[0])],
+        &[&[0]],
+        &[pair_lookup(vec![pair_format1(&[(1, 2, -200)])])],
+    );
     let kern = legacy_kern_table(&[(1, 2, -50), (3, 3, -100)]);
     let font = build_minimal_ttf_with_tables(&av_glyphs(), vec![(*b"GPOS", gpos), (*b"kern", kern)]);
     let w = text_width("AV", &font);
@@ -948,3 +1066,75 @@ fn text3d_reads_the_legacy_kern_table_only_where_gpos_has_no_kern() {
     assert!((w - 12.0).abs() < 1e-6, "legacy pair width {w}, want 12");
 }
 
+#[test]
+fn text3d_survives_an_extension_lookup_that_names_itself() {
+    // An extension whose target is an extension at offset 0, itself: ttf-parser 0.25
+    // follows it until the stack overflows. Such a lookup is not used.
+    let looped = vec![0, 1, 0, 9, 0, 0, 0, 0];
+    let gpos = gpos_table(&[(b"DFLT", &[0])], &[&[0, 1]], &[(9, vec![looped]), pair_lookup(vec![pair_format1(&[(1, 2, -200)])])]);
+    let font = build_minimal_ttf_with_tables(&av_glyphs(), vec![(*b"GPOS", gpos)]);
+    let w = text_width("AV", &font);
+    assert!((w - 11.0).abs() < 1e-6, "width {w}, want 11 (the good lookup still kerns)");
+}
+
+#[test]
+fn text3d_kerning_work_is_bounded_on_a_hostile_font() {
+    // 10,000 kern lookups (all one table of 30,000 copies of a subtable that never
+    // applies), named by a feature its LangSys lists 10,000 times: 3e8 subtable reads
+    // per pair if nothing bounds the work, and 1e8 lookup indices if features repeat.
+    let be = |v: u16| v.to_be_bytes();
+    let (n_feat_refs, n_lookups, n_subs) = (10_000usize, 10_000usize, 30_000usize);
+    let mut scripts = Vec::new();
+    scripts.extend(be(1));
+    scripts.extend(*b"DFLT");
+    scripts.extend(be(8));
+    scripts.extend(be(4));
+    scripts.extend(be(0));
+    scripts.extend(be(0));
+    scripts.extend(be(0xFFFF));
+    scripts.extend(be(n_feat_refs as u16));
+    for _ in 0..n_feat_refs {
+        scripts.extend(be(0));
+    }
+    let mut features = Vec::new();
+    features.extend(be(1));
+    features.extend(*b"kern");
+    features.extend(be(8));
+    features.extend(be(0));
+    features.extend(be(n_lookups as u16));
+    for i in 0..n_lookups {
+        features.extend(be(i as u16));
+    }
+    let mut lookups = Vec::new();
+    lookups.extend(be(n_lookups as u16));
+    let table_at = 2 + 2 * n_lookups;
+    for _ in 0..n_lookups {
+        lookups.extend(be(table_at as u16));
+    }
+    lookups.extend(be(2));
+    lookups.extend(be(0));
+    lookups.extend(be(n_subs as u16));
+    let sub_at = 6 + 2 * n_subs;
+    for _ in 0..n_subs {
+        lookups.extend(be(sub_at as u16));
+    }
+    lookups.extend(pair_format1(&[(3, 3, -100)])); // Д Д: never in the text below
+    let mut gpos = Vec::new();
+    let script_off = 10;
+    let feature_off = script_off + scripts.len();
+    let lookup_off = feature_off + features.len();
+    assert!(lookup_off < 65_536);
+    for v in [1, 0, script_off as u16, feature_off as u16, lookup_off as u16] {
+        gpos.extend(be(v));
+    }
+    gpos.extend(scripts);
+    gpos.extend(features);
+    gpos.extend(lookups);
+    let font = build_minimal_ttf_with_tables(&av_glyphs(), vec![(*b"GPOS", gpos)]);
+    let text: String = "AV".repeat(32);
+    let start = std::time::Instant::now();
+    let mesh = make_text_3d_with_font(&text, 7.0, 1.0, &font, 1).expect("text3d");
+    assert!(MeshInvariants::compute(&mesh).watertight);
+    // Generous for a slow runner; unbounded, this takes hours.
+    assert!(start.elapsed().as_secs() < 30, "kerning took {:?}", start.elapsed());
+}
