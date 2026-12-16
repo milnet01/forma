@@ -1098,6 +1098,11 @@ fn sample_conic_arc(
         .collect()
 }
 
+/// The most points one planar face may hold across its loops. The ear clipper's budget is
+/// 8n^2, so a crafted face at this cap can still take seconds (measured 2026-12-16: 28 s at
+/// 32,000 points); a face past it is left untriangulated and counted as skipped.
+const MAX_PLANAR_FACE_POINTS: usize = 16_384;
+
 fn tessellate_planar_face(
     mesh: &mut PolyMesh,
     origin: Vec3,
@@ -1107,7 +1112,8 @@ fn tessellate_planar_face(
     mat_id: u16,
     op_id: u32,
 ) {
-    if loops.is_empty() {
+    let points: usize = loops.iter().map(|(pts, _)| pts.len()).sum();
+    if loops.is_empty() || points > MAX_PLANAR_FACE_POINTS {
         return;
     }
     let u = {
@@ -1117,7 +1123,11 @@ fn tessellate_planar_face(
     let v = normal.cross(u).normalized();
     let proj = |p: Vec3| ((p - origin).dot(u), (p - origin).dot(v));
 
-    let outer_idx = loops.iter().position(|&(_, is_out)| is_out).unwrap_or(0);
+    // ISO 10303-42 lets a face flag no bound as outer: then the loop of largest area is the outline.
+    let outer_idx = loops.iter().position(|&(_, is_out)| is_out).unwrap_or_else(|| {
+        let area = |pts: &[Vec3]| signed_area_2d(&pts.iter().map(|&p| proj(p)).collect::<Vec<_>>()).abs();
+        largest_finite(loops.iter().map(|(pts, _)| area(pts)))
+    });
     let mut outer_2d: Vec<(f64, f64)> = loops[outer_idx].0.iter().map(|&p| proj(p)).collect();
     let mut outer_3d = loops[outer_idx].0.clone();
     if signed_area_2d(&outer_2d) < 0.0 {
@@ -1198,6 +1208,17 @@ fn tessellate_planar_face(
         mesh.faces[fi].surface = Some(sr);
         mesh.faces[fi].mat_id = mat_id;
     }
+}
+
+/// Index of the first largest finite value, or 0 when none is finite.
+fn largest_finite(values: impl Iterator<Item = f64>) -> usize {
+    let mut best: Option<(usize, f64)> = None;
+    for (i, v) in values.enumerate() {
+        if v.is_finite() && best.is_none_or(|(_, b)| v > b) {
+            best = Some((i, v));
+        }
+    }
+    best.map_or(0, |(i, _)| i)
 }
 
 // Measure around the axis, keeping the original samples so adjacent faces
@@ -1972,5 +1993,34 @@ mod planar_face_tests {
         let mesh = tessellate(&[(lift(&outer), true), (lift(&hole), false)]);
         let got = face_area(&mesh);
         assert!((got - 12.0).abs() <= 1e-9, "square with a hole: covered {got}, face 12");
+    }
+
+    // FORMA-0040: with no loop flagged outer, a hole listed first must not become the outline.
+    #[test]
+    fn planar_face_without_outer_bound_takes_the_largest_loop() {
+        let outer = [(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 4.0)];
+        let hole = [(1.0, 1.0), (1.0, 3.0), (3.0, 3.0), (3.0, 1.0)];
+        let mesh = tessellate(&[(lift(&hole), false), (lift(&outer), false)]);
+        let got = face_area(&mesh);
+        assert!((got - 12.0).abs() <= 1e-9, "covered {got}, face 12");
+        // A broken loop's NaN area never wins, and of equal areas the first does.
+        assert_eq!(largest_finite([f64::NAN, 4.0, 16.0, f64::INFINITY, 16.0].into_iter()), 2);
+        assert_eq!(largest_finite([f64::NAN].into_iter()), 0);
+    }
+
+    // FORMA-0039: a face past the point cap gets no triangles (tessellate_solid then counts it
+    // as skipped).
+    #[test]
+    fn planar_face_over_the_point_cap_is_skipped() {
+        let circle = |n: usize| -> Vec<(f64, f64)> {
+            let step = std::f64::consts::TAU / n as f64;
+            (0..n).map(|i| ((step * i as f64).cos(), (step * i as f64).sin())).collect()
+        };
+        let hole = |n: usize| -> Vec<Vec3> { lift(&circle(n)).iter().rev().map(|&p| p * 0.5).collect() };
+        let half = MAX_PLANAR_FACE_POINTS / 2;
+        let fits = tessellate(&[(lift(&circle(half)), true), (hole(half), false)]);
+        assert!(!fits.faces.is_empty(), "a face at the cap must still be tessellated");
+        let over = tessellate(&[(lift(&circle(half)), true), (hole(half + 1), false)]);
+        assert!(over.faces.is_empty(), "a face one point past the cap must be skipped");
     }
 }
