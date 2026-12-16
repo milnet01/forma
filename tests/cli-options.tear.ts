@@ -24,9 +24,11 @@ const command = host<string, Action, boolean>({
       return r.status === 2 && r.stderr.includes("--out requires") && !existsSync(join(cwd, "--json"));
     }
     if (op === "repeat") {
-      const r = run("--render", "a.png", "--render", "b.png");
-      return r.status === 2 && r.stderr.includes("given more than once")
-        && !existsSync(join(cwd, "a.png")) && !existsSync(join(cwd, "b.png"));
+      const named = (r: ReturnType<typeof run>, a: string, b: string) => r.status === 2
+        && r.stderr.includes("given more than once") && r.stderr.includes(a) && r.stderr.includes(b);
+      return named(run("--render", "a.png", "--render", "b.png"), "a.png", "b.png")
+        && named(run("--draw", "a.svg", "--draw", "b.svg"), "a.svg", "b.svg")
+        && ["a.png", "b.png", "a.svg", "b.svg"].every(f => !existsSync(join(cwd, f)));
     }
     if (op === "dash") {
       writeFileSync(join(cwd, "-part.sculta"), script);

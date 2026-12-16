@@ -188,8 +188,8 @@ async function main() {
       unit = requireVal(args, i++, a, "value (m|cm|mm|um|in|ft)");
     } else if (a === "--out" || a === "-o") {
       const val = requireVal(args, i++, a, "output path");
-      if (cmd === "render") renderPath = setPathOnce(renderPath, a, val);
-      else if (cmd === "draw") drawPath = setPathOnce(drawPath, a, val);
+      if (cmd === "render") renderPath = setPathOnce(renderPath, "--out", val);
+      else if (cmd === "draw") drawPath = setPathOnce(drawPath, "--out", val);
       else {
         for (const part of val.split(",")) {
           const trimmed = part.trim();
