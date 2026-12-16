@@ -1259,7 +1259,8 @@ fn text3d_skips_unusable_pair_subtables_and_keeps_going() {
 #[test]
 fn text3d_kerning_stops_when_pairs_use_up_the_budget() {
     // Five lookups of 30,000 subtables that never apply pass vetting (150,000 steps)
-    // and then use up the budget on the first pairs; the rest of the text is not kerned.
+    // and then use up the budget on the first pair, before the sixth lookup, which
+    // kerns A V, is reached: no pair is kerned.
     let be = |v: u16| v.to_be_bytes();
     let n_subs = 30_000usize;
     let mut table = Vec::new();
@@ -1271,11 +1272,16 @@ fn text3d_kerning_stops_when_pairs_use_up_the_budget() {
         table.extend(be(sub_at as u16));
     }
     table.extend(pair_format1(&[(3, 3, -100)])); // Д Д: never in the text below
-    let mut lookups = be(5).to_vec();
+    // A sixth lookup kerns A V: reached only if the budget does not stop pairs.
+    let kerning: Vec<u8> = [be(2), be(0), be(1), be(8)].concat();
+    let mut lookups = be(6).to_vec();
     for _ in 0..5 {
-        lookups.extend(be(12)); // all five share the one table after the list
+        lookups.extend(be(14)); // the five heavy ones share the table after the list
     }
+    lookups.extend(be((14 + table.len()) as u16));
     lookups.extend(table);
+    lookups.extend(kerning);
+    lookups.extend(pair_format1(&[(1, 2, -200)]));
     let mut scripts = be(1).to_vec();
     scripts.extend(*b"DFLT");
     for v in [8u16, 4, 0, 0, 0xFFFF, 1, 0] {
@@ -1283,7 +1289,7 @@ fn text3d_kerning_stops_when_pairs_use_up_the_budget() {
     }
     let mut features = be(1).to_vec();
     features.extend(*b"kern");
-    for v in [8u16, 0, 5, 0, 1, 2, 3, 4] {
+    for v in [8u16, 0, 6, 0, 1, 2, 3, 4, 5] {
         features.extend(be(v));
     }
     let script_off = 10;
@@ -1301,5 +1307,80 @@ fn text3d_kerning_stops_when_pairs_use_up_the_budget() {
     let w = text_width(&"AV".repeat(32), &font);
     assert!((w - (64.0 * 7.0 - 1.0)).abs() < 1e-6, "width {w}");
     assert!(start.elapsed().as_secs() < 30, "kerning took {:?}", start.elapsed());
+}
+
+/// A star polygon {n/k} around (350, 350) as one contour: each edge crosses
+/// 2(k - 1) others.
+fn star(n: usize, k: usize) -> Vec<TtfPt> {
+    (0..n)
+        .map(|i| {
+            let a = std::f64::consts::TAU * ((i * k) % n) as f64 / n as f64;
+            ((350.0 + 300.0 * a.cos()).round() as i16, (350.0 + 300.0 * a.sin()).round() as i16, true)
+        })
+        .collect()
+}
+
+#[test]
+fn text3d_fills_a_bow_tie_as_two_touching_triangles() {
+    // One contour crossing itself once: both lobes are filled (winding +1 and -1).
+    let bow: Vec<TtfPt> = [(0, 0), (600, 600), (600, 0), (0, 600)].iter().map(|&(x, y)| (x, y, true)).collect();
+    let inv = glyph_solid(vec![bow]);
+    assert!(inv.watertight && inv.non_manifold_edges == 0, "{inv:?}");
+    let want = 2.0 * (600.0 * 300.0 / 2.0) * 1e-4;
+    assert!((inv.volume - want).abs() < want * 1e-6, "volume {} != {want}", inv.volume);
+}
+
+#[test]
+fn text3d_cuts_a_hole_that_touches_the_outline_at_a_point() {
+    // A diamond hole whose bottom corner lies on the middle of the outline's bottom
+    // edge: the filled area wraps around it and meets itself at that one point.
+    let outline = vec![(0, 0, true), (0, 600, true), (600, 600, true), (600, 0, true)];
+    let hole = vec![(300, 0, true), (400, 100, true), (300, 200, true), (200, 100, true)];
+    let inv = glyph_solid(vec![outline, hole]);
+    assert!(inv.watertight && inv.non_manifold_edges == 0, "{inv:?}");
+    let want = (600.0 * 600.0 - 200.0 * 200.0 / 2.0) * 1e-4;
+    assert!((inv.volume - want).abs() < want * 1e-6, "volume {} != {want}", inv.volume);
+}
+
+#[test]
+fn text3d_falls_back_on_a_glyph_too_tangled_to_untangle() {
+    // {61/30} crosses itself about 1,800 times, past the cut cap: the glyph keeps its
+    // contours and takes the old path, which may give a mesh or an error but returns.
+    let font = build_minimal_ttf(&[SimpleGlyphSpec { ch: 'x', advance: 700, contours: vec![star(61, 30)] }]);
+    let start = std::time::Instant::now();
+    let _ = make_text_3d_with_font("x", 7.0, 1.0, &font, 1);
+    assert!(start.elapsed().as_secs() < 30, "took {:?}", start.elapsed());
+}
+
+#[test]
+fn text3d_untangling_work_is_bounded_per_text() {
+    // 64 copies of {512/6} (about 2,500 crossings each, under the cut cap): without a
+    // budget shared by the text, or a cache, each copy is untangled at full cost.
+    let font = build_minimal_ttf(&[SimpleGlyphSpec { ch: 'x', advance: 700, contours: vec![star(512, 6)] }]);
+    let start = std::time::Instant::now();
+    let _ = make_text_3d_with_font(&"x".repeat(64), 7.0, 1.0, &font, 1);
+    assert!(start.elapsed().as_secs() < 30, "took {:?}", start.elapsed());
+}
+
+#[test]
+fn text3d_refuses_a_glyph_untangled_past_the_contour_cap() {
+    // A comb of 250 teeth crossed by one bar: untangling cuts it into about 250 loops,
+    // past the 128-contour cap, which must hold for the untangled glyph too.
+    let mut comb: Vec<TtfPt> = vec![(0, 0, true)];
+    for t in 0..250i16 {
+        let x = 10 + 2 * t;
+        comb.extend([(x, 0, true), (x, 600, true), (x + 1, 600, true), (x + 1, 0, true)]);
+    }
+    comb.push((520, 0, true));
+    comb.push((520, -10, true));
+    comb.push((0, -10, true));
+    let comb: Vec<TtfPt> = comb.into_iter().rev().collect();
+    let bar = vec![(0, 300, true), (0, 310, true), (520, 310, true), (520, 300, true)];
+    let font = build_minimal_ttf(&[SimpleGlyphSpec { ch: 'x', advance: 700, contours: vec![comb, bar] }]);
+    let start = std::time::Instant::now();
+    let r = make_text_3d_with_font("x", 7.0, 1.0, &font, 1);
+    assert!(start.elapsed().as_secs() < 10, "took {:?}", start.elapsed());
+    let e = r.expect_err("an untangled glyph over the cap is refused");
+    assert!(e.contains("too complex"), "{e}");
 }
 

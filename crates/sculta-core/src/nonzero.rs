@@ -10,26 +10,28 @@ type Key = (i64, i64);
 /// For each edge, the points where it is cut, with their fraction along it.
 type Cuts = Vec<Vec<(f64, Pt)>>;
 
-// Pair tests, distance tests, winding samples and trace steps for one glyph. A tangled
-// real glyph needs a few million; past this the glyph keeps its contours as they are.
-const MAX_STEPS: u64 = 50_000_000;
+/// Pair tests, distance tests, winding samples and trace steps for one text's
+/// glyphs together. A tangled real glyph needs a few million; past this, glyphs keep
+/// their contours as they are.
+pub(crate) const MAX_TEXT_STEPS: u64 = 50_000_000;
 
 /// The non-zero boundary of `contours` as simple loops, or `None` when no two edges
 /// cross, overlap or touch mid-edge (the contours are then left as they are), or when
-/// the glyph is too tangled for the work budget. `eps` is the distance under which
-/// two points are one; points are snapped to a grid of that size.
-pub(crate) fn untangle(contours: &[Vec<Pt>], eps: f64) -> Option<Vec<Vec<Pt>>> {
+/// `steps` (the text's remaining budget, spent here) runs out. `eps` is the distance
+/// under which two points are one; points are snapped to a grid of that size.
+pub(crate) fn untangle(contours: &[Vec<Pt>], eps: f64, steps: &mut u64) -> Option<Vec<Vec<Pt>>> {
     let edges: Vec<(Pt, Pt)> = contours
         .iter()
         .flat_map(|c| (0..c.len()).map(move |i| (c[i], c[(i + 1) % c.len()])))
         .filter(|(a, b)| a != b)
         .collect();
-    let mut steps = 0u64;
-    let cuts = find_cuts(&edges, eps, &mut steps)?;
+    let cuts = find_cuts(&edges, eps, steps)?;
     let snap = |p: Pt| -> Key { ((p.0 / eps).round() as i64, (p.1 / eps).round() as i64) };
     let point = |k: Key| -> Pt { (k.0 as f64 * eps, k.1 as f64 * eps) };
 
-    // Each edge, split at its cuts, as pieces between snapped points.
+    // Each edge, split at its cuts, as pieces between snapped points. The pieces keep
+    // the edges' direction and number, so winding is counted on them: the side samples
+    // below are measured from the same lines they are tested against.
     let mut pieces: Vec<(Key, Key)> = Vec::new();
     for (&(a, b), mut c) in edges.iter().zip(cuts) {
         c.sort_by(|x, y| x.0.total_cmp(&y.0));
@@ -41,31 +43,32 @@ pub(crate) fn untangle(contours: &[Vec<Pt>], eps: f64) -> Option<Vec<Vec<Pt>>> {
             }
         }
     }
+    let lines: Vec<(Pt, Pt)> = pieces.iter().map(|&(a, b)| (point(a), point(b))).collect();
+    let grid = Grid::new(&lines);
 
     // Keep a piece where filled meets empty, turned so the filled side is on its left.
     let mut kept: Vec<(Key, Key)> = Vec::new();
     let mut seen: HashSet<(Key, Key)> = HashSet::new();
     for (i, &(ka, kb)) in pieces.iter().enumerate() {
-        let (a, b) = (point(ka), point(kb));
+        let (a, b) = lines[i];
         let len = (b.0 - a.0).hypot(b.1 - a.1);
         let m = (0.5 * (a.0 + b.0), 0.5 * (a.1 + b.1));
         // Sample no farther out than half the way to any other piece, so the sample
         // stays in the face beside this one.
         let mut room = 0.25 * len;
-        for (j, &(kc, kd)) in pieces.iter().enumerate() {
-            steps += 1;
-            if j == i || (kc, kd) == (ka, kb) || (kc, kd) == (kb, ka) {
-                continue;
+        grid.near(m, room, steps, |j| {
+            let (kc, kd) = pieces[j];
+            if j != i && (kc, kd) != (ka, kb) && (kc, kd) != (kb, ka) {
+                room = room.min(0.5 * dist_to_seg(m, lines[j].0, lines[j].1));
             }
-            room = room.min(0.5 * dist_to_seg(m, point(kc), point(kd)));
-        }
-        if steps > MAX_STEPS || room <= 0.0 {
+        })?;
+        if room <= 0.0 {
             return None;
         }
+        spend(steps, 2 * lines.len() as u64)?;
         let n = (-(b.1 - a.1) / len, (b.0 - a.0) / len);
-        steps += 2 * edges.len() as u64;
-        let left = winding(&edges, (m.0 + room * n.0, m.1 + room * n.1)) != 0;
-        let right = winding(&edges, (m.0 - room * n.0, m.1 - room * n.1)) != 0;
+        let left = winding(&lines, (m.0 + room * n.0, m.1 + room * n.1)) != 0;
+        let right = winding(&lines, (m.0 - room * n.0, m.1 - room * n.1)) != 0;
         let piece = match (left, right) {
             (true, false) => (ka, kb),
             (false, true) => (kb, ka),
@@ -76,13 +79,99 @@ pub(crate) fn untangle(contours: &[Vec<Pt>], eps: f64) -> Option<Vec<Vec<Pt>>> {
         }
     }
 
-    let loops = trace_loops(&kept, &mut steps)?;
+    let loops = trace_loops(&kept, steps)?;
     Some(
         loops
             .into_iter()
+            .flat_map(split_at_repeats)
             .map(|l| l.into_iter().map(point).collect())
             .collect(),
     )
+}
+
+/// Takes `n` steps from the budget, or `None` if it cannot.
+fn spend(steps: &mut u64, n: u64) -> Option<()> {
+    *steps = steps.checked_sub(n)?;
+    Some(())
+}
+
+/// Pieces bucketed by a uniform grid over their bounding boxes, so the pieces near a
+/// point are found without testing them all.
+struct Grid {
+    origin: Pt,
+    cell: f64,
+    cols: usize,
+    rows: usize,
+    cells: Vec<Vec<usize>>,
+}
+
+impl Grid {
+    fn new(lines: &[(Pt, Pt)]) -> Self {
+        let (mut lo, mut hi) = ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN));
+        let mut total = 0.0;
+        for &(a, b) in lines {
+            lo = (lo.0.min(a.0).min(b.0), lo.1.min(a.1).min(b.1));
+            hi = (hi.0.max(a.0).max(b.0), hi.1.max(a.1).max(b.1));
+            total += (b.0 - a.0).hypot(b.1 - a.1);
+        }
+        // About one piece per cell, and at most 512 cells a side.
+        let span = (hi.0 - lo.0).max(hi.1 - lo.1).max(f64::MIN_POSITIVE);
+        let cell = (total / lines.len().max(1) as f64).max(span / 512.0);
+        let cols = ((hi.0 - lo.0) / cell) as usize + 1;
+        let rows = ((hi.1 - lo.1) / cell) as usize + 1;
+        let mut grid = Self { origin: lo, cell, cols, rows, cells: vec![Vec::new(); cols * rows] };
+        for (i, &(a, b)) in lines.iter().enumerate() {
+            let (c0, r0) = grid.at((a.0.min(b.0), a.1.min(b.1)));
+            let (c1, r1) = grid.at((a.0.max(b.0), a.1.max(b.1)));
+            for r in r0..=r1 {
+                for c in c0..=c1 {
+                    grid.cells[r * cols + c].push(i);
+                }
+            }
+        }
+        grid
+    }
+
+    fn at(&self, p: Pt) -> (usize, usize) {
+        let c = ((p.0 - self.origin.0) / self.cell).max(0.0) as usize;
+        let r = ((p.1 - self.origin.1) / self.cell).max(0.0) as usize;
+        (c.min(self.cols - 1), r.min(self.rows - 1))
+    }
+
+    /// Calls `visit` with each piece in a cell within `radius` of `p` (a piece may
+    /// come more than once), spending a step per piece.
+    fn near(&self, p: Pt, radius: f64, steps: &mut u64, mut visit: impl FnMut(usize)) -> Option<()> {
+        let (c0, r0) = self.at((p.0 - radius, p.1 - radius));
+        let (c1, r1) = self.at((p.0 + radius, p.1 + radius));
+        for r in r0..=r1 {
+            for c in c0..=c1 {
+                let cell = &self.cells[r * self.cols + c];
+                spend(steps, cell.len() as u64)?;
+                cell.iter().for_each(|&j| visit(j));
+            }
+        }
+        Some(())
+    }
+}
+
+/// `ring` cut into loops wherever it passes one point twice, so a hole that touches
+/// the outline at a point comes out as its own loop.
+fn split_at_repeats(ring: Vec<Key>) -> Vec<Vec<Key>> {
+    let mut out = Vec::new();
+    let mut todo = vec![ring];
+    while let Some(r) = todo.pop() {
+        let mut first: HashMap<Key, usize> = HashMap::new();
+        let repeat = r.iter().enumerate().find_map(|(j, k)| first.insert(*k, j).map(|i| (i, j)));
+        match repeat {
+            Some((i, j)) => {
+                todo.push(r[i..j].to_vec());
+                todo.push(r[j..].iter().chain(&r[..i]).copied().collect());
+            }
+            None if r.len() >= 3 => out.push(r),
+            None => {}
+        }
+    }
+    out
 }
 
 /// For each edge, the points (with their position along it) where another edge
@@ -106,8 +195,8 @@ fn find_cuts(edges: &[(Pt, Pt)], eps: f64, steps: &mut u64) -> Option<Cuts> {
             if x_lo(j) > x_hi(i) + eps {
                 break;
             }
-            *steps += 1;
-            if *steps > MAX_STEPS || found > max_cuts {
+            spend(steps, 1)?;
+            if found > max_cuts {
                 return None;
             }
             let (e, f) = (edges[i], edges[j]);
@@ -166,6 +255,10 @@ fn proper_crossing(e: (Pt, Pt), f: (Pt, Pt)) -> Option<(f64, f64, Pt)> {
     let (qx, qy) = (c.0 - a.0, c.1 - a.1);
     let t = (qx * s.1 - qy * s.0) / den;
     let u = (qx * r.1 - qy * r.0) / den;
+    // The sign tests imply den != 0 only in exact arithmetic.
+    if !(t.is_finite() && u.is_finite()) {
+        return None;
+    }
     // One computed point for both edges, so their pieces meet exactly.
     Some((t, u, (a.0 + t * r.0, a.1 + t * r.1)))
 }
@@ -195,9 +288,11 @@ fn winding(edges: &[(Pt, Pt)], p: Pt) -> i32 {
     w
 }
 
-/// Joins directed pieces into closed loops. Where several leave one point (shapes
-/// touching there), each loop takes the first clockwise from the way it came in, so
-/// it keeps to one face and the loops stay simple. `None` if a loop cannot close.
+/// Joins directed pieces into closed loops. Where several leave one point, each loop
+/// takes the first clockwise from the way it came in, keeping to one filled face: two
+/// shapes touching at a point give two loops, but a hole touching the outline gives
+/// one loop through that point twice (`split_at_repeats` then cuts it). `None` if
+/// a loop cannot close.
 fn trace_loops(kept: &[(Key, Key)], steps: &mut u64) -> Option<Vec<Vec<Key>>> {
     let mut leaving: HashMap<Key, Vec<usize>> = HashMap::new();
     for (i, &(a, _)) in kept.iter().enumerate() {
@@ -217,8 +312,9 @@ fn trace_loops(kept: &[(Key, Key)], steps: &mut u64) -> Option<Vec<Vec<Key>>> {
             let (from, at) = kept[cur];
             ring.push(from);
             let back = angle(at, from);
-            let next = leaving
-                .get(&at)?
+            let out = leaving.get(&at)?;
+            spend(steps, out.len() as u64)?;
+            let next = out
                 .iter()
                 .copied()
                 .filter(|&e| !used[e] || e == start)
@@ -229,15 +325,8 @@ fn trace_loops(kept: &[(Key, Key)], steps: &mut u64) -> Option<Vec<Vec<Key>>> {
                     };
                     turn(x).total_cmp(&turn(y))
                 })?;
-            *steps += 1;
-            if *steps > MAX_STEPS {
-                return None;
-            }
             if next == start {
                 break;
-            }
-            if used[next] {
-                return None;
             }
             cur = next;
         }

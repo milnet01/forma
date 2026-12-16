@@ -16,6 +16,9 @@ const MAX_GLYPH_POINTS: usize = 2_048;
 const MAX_GLYPH_CONTOURS: usize = 128;
 const MAX_TEXT_POINTS: usize = 32_768;
 
+/// A glyph's closed outlines, in font units.
+type Contours = Vec<Vec<(f64, f64)>>;
+
 struct GlyphOutlineCollector {
     contours: Vec<Vec<(f64, f64)>>,
     current: Vec<(f64, f64)>,
@@ -407,11 +410,16 @@ fn gpos_kern_lookups<'a>(
     // ttf-parser parses the last GPOS record, while `table` may find another: with more
     // than one the vetted bytes might not be the parsed ones, so GPOS is not used.
     let gpos_tag = ttf_parser::Tag::from_bytes(b"GPOS");
-    let records = face.raw_face().table_records;
-    if records.into_iter().filter(|r| r.tag == gpos_tag).count() != 1 {
+    // The one GPOS record's bytes, sliced as ttf-parser slices them (a binary search
+    // by tag can miss it in a directory not sorted by tag).
+    let raw_face = face.raw_face();
+    let mut records = raw_face.table_records.into_iter().filter(|r| r.tag == gpos_tag);
+    let (Some(record), None) = (records.next(), records.next()) else {
         return None;
-    }
-    let raw = face.raw_face().table(gpos_tag)?;
+    };
+    let start = usize::try_from(record.offset).ok()?;
+    let end = start.checked_add(usize::try_from(record.length).ok()?)?;
+    let raw = raw_face.data.get(start..end)?;
     let kern = ttf_parser::Tag::from_bytes(b"kern");
     let lang = [b"DFLT", b"dflt", b"latn"]
         .iter()
@@ -680,6 +688,10 @@ pub fn make_text_3d_with_font(
     let mut text_points = 0usize;
     let scripts = text_scripts(&chars);
     let mut kerning = Kerning::new(&face);
+    // Untangling is done once per glyph and shares one budget across the text.
+    let mut untangled_by_glyph: std::collections::HashMap<ttf_parser::GlyphId, Option<Contours>> =
+        std::collections::HashMap::new();
+    let mut untangle_steps = crate::nonzero::MAX_TEXT_STEPS;
     // The right glyph's own kerning change to its advance, added after it.
     let mut pending_advance = 0.0_f64;
 
@@ -714,19 +726,38 @@ pub fn make_text_3d_with_font(
                             "text3d: text is too complex for this font (over {MAX_TEXT_POINTS} outline points)"
                         ));
                     }
+                    // The area filter waits until after untangling: a contour crossing
+                    // itself can enclose real area with a signed area near zero (a bow-tie).
                     let mut contours: Vec<Vec<(f64, f64)>> = collector
                         .contours
                         .iter()
-                        .filter_map(|c| clean_contour(c, eps, min_area))
+                        .filter_map(|c| clean_contour(c, eps, 0.0))
                         .collect();
                     // Contours that cross or overlap (a stroke curling over itself, a
                     // spike out and back) are redrawn as the boundary of what they fill.
-                    if let Some(loops) = crate::nonzero::untangle(&contours, upem * 1e-6) {
-                        contours = loops
+                    let untangled = untangled_by_glyph.entry(gid).or_insert_with(|| {
+                        crate::nonzero::untangle(&contours, upem * 1e-6, &mut untangle_steps)
+                    });
+                    contours = match untangled {
+                        // Cuts add points and splits add loops: the caps hold for the
+                        // untangled glyph too, since extruding it is what they bound.
+                        Some(loops)
+                            if loops.len() > MAX_GLYPH_CONTOURS
+                                || loops.iter().map(Vec::len).sum::<usize>() > MAX_GLYPH_POINTS =>
+                        {
+                            return Err(format!(
+                                "text3d: glyph '{ch}' is too complex (over {MAX_GLYPH_POINTS} outline points or {MAX_GLYPH_CONTOURS} contours)"
+                            ));
+                        }
+                        Some(loops) => loops
                             .iter()
                             .filter_map(|c| clean_contour(c, eps, min_area))
-                            .collect();
-                    }
+                            .collect(),
+                        None => contours
+                            .into_iter()
+                            .filter(|c| signed_area_2d(c).abs() >= min_area)
+                            .collect(),
+                    };
 
                     if !contours.is_empty() {
                         extrude_glyph_contours(
