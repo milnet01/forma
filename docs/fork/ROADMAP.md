@@ -1,6 +1,6 @@
 <!-- ants-roadmap-format: 1 -->
 <!-- Generated from the Ants Terminal roadmap store. Edit it with roadmap_log; hand edits are discarded by the next write. -->
-<!-- ants-roadmap-id-high-water: FORMA=33 -->
+<!-- ants-roadmap-id-high-water: FORMA=35 -->
 # Forma (fork) — Roadmap
 
 Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.md`.
@@ -423,3 +423,21 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   **Layman:** Leaves one folder-limit check in Sculta instead of two.
   Kind: refactor.
   Source: upstream merge, 2026-12-09.
+
+- 📋 [FORMA-0034] **Bound ear_clip_simple in sculta-cad STEP import the way ear_clip_2d now is.**
+  crates/sculta-cad/src/step_import.rs ear_clip_simple has the same
+  restart-from-the-first-corner ear search, O(n^3) on a crafted face.
+  Resume after the last cut and refuse past an n^2 budget, as
+  curves.rs ear_clip_2d does since FORMA-0031.
+  **Layman:** Stops a deliberately awkward CAD file from freezing Sculta on import.
+  Kind: security.
+  Source: hearth-review-2026-12-16.
+
+- 📋 [FORMA-0035] **Check in a small CFF2 test font so the variable-font test runs everywhere.**
+  tests/font_text3d.rs reads openSUSE's NotoSansCJKjp-VF.otf and skips
+  where it is missing (GitHub's Ubuntu runners). Subset the two test
+  glyphs into an OFL fixture with its licence. Running the subsetter
+  was blocked in the 2026-12-16 session.
+  **Layman:** Makes one font test run on every computer, not only this one.
+  Kind: test.
+  Source: hearth-review-2026-12-16.

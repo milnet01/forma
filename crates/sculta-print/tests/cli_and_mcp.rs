@@ -49,7 +49,10 @@ fn run_cli(args: &[&str], stdin_data: Option<&[u8]>) -> Output {
     let mut child = cmd.spawn().expect("spawn sculta-print");
     if let Some(bytes) = stdin_data {
         let mut stdin = child.stdin.take().expect("open stdin");
-        stdin.write_all(bytes).expect("write stdin");
+        // The CLI may exit on a bad flag before it reads its input.
+        if let Err(e) = stdin.write_all(bytes) {
+            assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe, "write stdin: {e}");
+        }
     }
     child.wait_with_output().expect("wait sculta-print")
 }

@@ -1,0 +1,8 @@
+# The test build local CI uses (scripts/local-ci.sh --step test): release
+# settings without link-time optimisation and with parallel code generation,
+# so the many test binaries compile far faster. Shipped binaries still use
+# [profile.release] in Cargo.toml.
+[profile.ci]
+inherits = "release"
+lto = false
+codegen-units = 16

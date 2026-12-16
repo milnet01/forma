@@ -30,7 +30,7 @@ step_clippy() {
 }
 
 step_test() {
-    cargo test --locked --release \
+    cargo test --locked --profile ci \
         -p sculta-core -p sculta-lang -p sculta-cli -p sculta-mcp -p sculta-server -p sculta-print \
         -p sculta-texture -p sculta-cad \
         -- --skip test_10000_fuzzed_modeling_operations_zero_crashes_zero_nans
@@ -75,6 +75,8 @@ esac
 
 for s in "${steps[@]}"; do
     echo "== local-ci: $s" >&2
+    start=$SECONDS
     "step_$s"
+    echo "== local-ci: $s took $((SECONDS - start))s" >&2
 done
 echo "== local-ci: passed (${steps[*]})" >&2
