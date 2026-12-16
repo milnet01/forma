@@ -815,7 +815,6 @@ fn pair_format1_values(pairs: &[(u16, u16, i16, i16)], with_second: bool) -> Vec
         by_first.entry(a).or_default().push((b, v1, v2));
     }
     let n = by_first.len();
-    let record = if with_second { 6 } else { 4 };
     let mut sets = Vec::new();
     let mut set_offsets = Vec::new();
     let header = 10 + 2 * n;
@@ -831,7 +830,6 @@ fn pair_format1_values(pairs: &[(u16, u16, i16, i16)], with_second: bool) -> Vec
             }
         }
     }
-    let _ = record;
     let mut out = Vec::new();
     out.extend(be(1)); // format
     out.extend(be((header + sets.len()) as u16)); // coverage offset
@@ -1138,3 +1136,115 @@ fn text3d_kerning_work_is_bounded_on_a_hostile_font() {
     // Generous for a slow runner; unbounded, this takes hours.
     assert!(start.elapsed().as_secs() < 30, "kerning took {:?}", start.elapsed());
 }
+
+/// A minimal font's table directory with a second GPOS record moved to the end, as
+/// ttf-parser reads the last GPOS while a binary search can find the first.
+fn with_second_gpos_record_last(mut font: Vec<u8>, extra: &[u8]) -> Vec<u8> {
+    let num_tables = u16::from_be_bytes([font[4], font[5]]) as usize;
+    // Shift every table's data by one directory record, then append the extra table.
+    let old_header = 12 + 16 * num_tables;
+    let mut records: Vec<[u8; 16]> = (0..num_tables)
+        .map(|i| font[12 + 16 * i..28 + 16 * i].try_into().expect("16-byte record"))
+        .collect();
+    for r in &mut records {
+        let off = u32::from_be_bytes([r[8], r[9], r[10], r[11]]) + 16;
+        r[8..12].copy_from_slice(&off.to_be_bytes());
+    }
+    let mut data = font.split_off(old_header);
+    while data.len() % 4 != 0 {
+        data.push(0);
+    }
+    let extra_off = (old_header + 16 + data.len()) as u32;
+    let mut rec = [0u8; 16];
+    rec[0..4].copy_from_slice(b"GPOS");
+    rec[8..12].copy_from_slice(&extra_off.to_be_bytes());
+    rec[12..16].copy_from_slice(&(extra.len() as u32).to_be_bytes());
+    records.push(rec);
+    let mut out = font[..4].to_vec();
+    out.extend(((num_tables + 1) as u16).to_be_bytes());
+    out.extend_from_slice(&font[6..12]);
+    for r in records {
+        out.extend(r);
+    }
+    out.extend(data);
+    out.extend_from_slice(extra);
+    out
+}
+
+#[test]
+fn text3d_ignores_gpos_when_the_font_has_two() {
+    // A harmless GPOS first and one whose extension names itself last: ttf-parser
+    // parses the last. GPOS kerning is not used at all (and must not crash).
+    let good = gpos_table(&[(b"DFLT", &[0])], &[&[0]], &[pair_lookup(vec![pair_format1(&[(1, 2, -200)])])]);
+    let bad = gpos_table(&[(b"DFLT", &[0])], &[&[0]], &[(9, vec![vec![0, 1, 0, 9, 0, 0, 0, 0]])]);
+    let font = build_minimal_ttf_with_tables(&av_glyphs(), vec![(*b"GPOS", good)]);
+    let font = with_second_gpos_record_last(font, &bad);
+    let w = text_width("AV", &font);
+    assert!((w - 13.0).abs() < 1e-6, "width {w}, want 13 (no GPOS kerning)");
+}
+
+#[test]
+fn text3d_skips_unusable_pair_subtables_and_keeps_going() {
+    let gpos_font = |subs: Vec<Vec<u8>>| {
+        build_minimal_ttf_with_tables(&av_glyphs(), vec![(*b"GPOS", gpos_table(&[(b"DFLT", &[0])], &[&[0]], &[pair_lookup(subs)]))])
+    };
+    // A class subtable claiming a 65,535 x 65,535 matrix the table cannot hold is
+    // dropped; the good subtable after it applies.
+    let mut huge = pair_format2(&[1], &[(1, 1)], &[(2, 1)], 2, 2, &[0, 0, 0, -150]);
+    huge[12..16].copy_from_slice(&[0xFF, 0xFF, 0xFF, 0xFF]);
+    let w = text_width("AV", &gpos_font(vec![huge, pair_format1(&[(1, 2, -200)])]));
+    assert!((w - 11.0).abs() < 1e-6, "after an oversized matrix: width {w}, want 11");
+    // A subtable ttf-parser cannot parse (format 3) is skipped too.
+    let mut broken = pair_format1(&[(1, 2, -999)]);
+    broken[1] = 3;
+    let w = text_width("AV", &gpos_font(vec![broken, pair_format1(&[(1, 2, -200)])]));
+    assert!((w - 11.0).abs() < 1e-6, "after an unparseable subtable: width {w}, want 11");
+}
+
+#[test]
+fn text3d_kerning_stops_when_pairs_use_up_the_budget() {
+    // Five lookups of 30,000 subtables that never apply pass vetting (150,000 steps)
+    // and then use up the budget on the first pairs; the rest of the text is not kerned.
+    let be = |v: u16| v.to_be_bytes();
+    let n_subs = 30_000usize;
+    let mut table = Vec::new();
+    table.extend(be(2));
+    table.extend(be(0));
+    table.extend(be(n_subs as u16));
+    let sub_at = 6 + 2 * n_subs;
+    for _ in 0..n_subs {
+        table.extend(be(sub_at as u16));
+    }
+    table.extend(pair_format1(&[(3, 3, -100)])); // Д Д: never in the text below
+    let mut lookups = be(5).to_vec();
+    for _ in 0..5 {
+        lookups.extend(be(12)); // all five share the one table after the list
+    }
+    lookups.extend(table);
+    let mut scripts = be(1).to_vec();
+    scripts.extend(*b"DFLT");
+    for v in [8u16, 4, 0, 0, 0xFFFF, 1, 0] {
+        scripts.extend(be(v));
+    }
+    let mut features = be(1).to_vec();
+    features.extend(*b"kern");
+    for v in [8u16, 0, 5, 0, 1, 2, 3, 4] {
+        features.extend(be(v));
+    }
+    let script_off = 10;
+    let feature_off = script_off + scripts.len();
+    let lookup_off = feature_off + features.len();
+    let mut gpos = Vec::new();
+    for v in [1, 0, script_off as u16, feature_off as u16, lookup_off as u16] {
+        gpos.extend(be(v));
+    }
+    gpos.extend(scripts);
+    gpos.extend(features);
+    gpos.extend(lookups);
+    let font = build_minimal_ttf_with_tables(&av_glyphs(), vec![(*b"GPOS", gpos)]);
+    let start = std::time::Instant::now();
+    let w = text_width(&"AV".repeat(32), &font);
+    assert!((w - (64.0 * 7.0 - 1.0)).abs() < 1e-6, "width {w}");
+    assert!(start.elapsed().as_secs() < 30, "kerning took {:?}", start.elapsed());
+}
+

@@ -262,23 +262,29 @@ fn contour_sample_point(pts: &[(f64, f64)]) -> (f64, f64) {
 fn ot_script(ch: char) -> Option<ttf_parser::Tag> {
     let tag: &[u8; 4] = match u32::from(ch) {
         // Common or inherited inside the blocks below.
-        0xB5 | 0x2B9..=0x2DF | 0x345 | 0x374 | 0x37E | 0x385 | 0x387 => return None,
-        0x60C | 0x61B | 0x61F | 0x640 | 0x3099..=0x309C | 0x30FB | 0x30FC | 0xFF70 => {
+        0xB5 | 0x2B9..=0x2DF | 0x2E5..=0x2FF | 0x345 | 0x374 | 0x37E | 0x385 | 0x387 => {
+            return None
+        }
+        0x60C | 0x61B | 0x61F | 0x640 | 0xE3F | 0x10FB | 0x3006 => return None,
+        0x3099..=0x309C | 0x30A0 | 0x30FB | 0x30FC | 0xFEFF | 0xFF70 | 0xFF9E | 0xFF9F => {
             return None
         }
         0x2100..=0x214F => return None,
         0x41..=0x5A | 0x61..=0x7A | 0xAA | 0xBA | 0xC0..=0xD6 | 0xD8..=0xF6 | 0xF8..=0x2B8 => {
             b"latn"
         }
-        0x1D00..=0x1DBF | 0x1E00..=0x1EFF | 0x2071 | 0x207F | 0x2090..=0x209C => b"latn",
+        0x2E0..=0x2E4 => b"latn",
+        0x1D26..=0x1D2A | 0x1D5D..=0x1D61 | 0x1D66..=0x1D6A | 0x1DBF => b"grek",
+        0x1D2B | 0x1D78 => b"cyrl",
+        0x1D00..=0x1DBE | 0x1E00..=0x1EFF | 0x2071 | 0x207F | 0x2090..=0x209C => b"latn",
         0x2160..=0x2188 | 0x2C60..=0x2C7F | 0xA720..=0xA7FF | 0xAB30..=0xAB6F => b"latn",
         0xFB00..=0xFB06 | 0xFF21..=0xFF3A | 0xFF41..=0xFF5A => b"latn",
-        0x3E2..=0x3EF => b"copt",
+        0x3E2..=0x3EF | 0x2C80..=0x2CFF => b"copt",
         0x370..=0x3FF | 0x1F00..=0x1FFF => b"grek",
         0x400..=0x52F | 0x1C80..=0x1C8F | 0x2DE0..=0x2DFF | 0xA640..=0xA69F => b"cyrl",
         0x530..=0x58F | 0xFB13..=0xFB17 => b"armn",
         0x590..=0x5FF | 0xFB1D..=0xFB4F => b"hebr",
-        0x600..=0x6FF | 0x750..=0x77F | 0x8A0..=0x8FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFF => {
+        0x600..=0x6FF | 0x750..=0x77F | 0x8A0..=0x8FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFC => {
             b"arab"
         }
         0xE00..=0xE7F => b"thai",
@@ -359,7 +365,10 @@ fn vet_pair_lookup(gpos: &[u8], index: u16, steps: &mut usize) -> Option<Vec<(u1
             if be16(gpos, sub) != Some(1) || be16(gpos, sub + 2) != Some(2) {
                 continue;
             }
-            let Some(target) = be32(gpos, sub + 4).and_then(|o| sub.checked_add(o)) else {
+            let Some(target) = be32(gpos, sub + 4)
+                .and_then(|o| sub.checked_add(o))
+                .filter(|&t| t < gpos.len())
+            else {
                 continue;
             };
             sub = target;
@@ -395,7 +404,14 @@ fn gpos_kern_lookups<'a>(
     steps: &mut usize,
 ) -> Option<Vec<PairLookup<'a>>> {
     let gpos = face.tables().gpos?;
-    let raw = face.raw_face().table(ttf_parser::Tag::from_bytes(b"GPOS"))?;
+    // ttf-parser parses the last GPOS record, while `table` may find another: with more
+    // than one the vetted bytes might not be the parsed ones, so GPOS is not used.
+    let gpos_tag = ttf_parser::Tag::from_bytes(b"GPOS");
+    let records = face.raw_face().table_records;
+    if records.into_iter().filter(|r| r.tag == gpos_tag).count() != 1 {
+        return None;
+    }
+    let raw = face.raw_face().table(gpos_tag)?;
     let kern = ttf_parser::Tag::from_bytes(b"kern");
     let lang = [b"DFLT", b"dflt", b"latn"]
         .iter()
@@ -436,7 +452,9 @@ fn gpos_kern_lookups<'a>(
             return Some(Vec::new());
         }
         if let (Some(lookup), Some(subtables)) = (gpos.lookups.get(li), vet_pair_lookup(raw, li, steps)) {
-            lookups.push(PairLookup { lookup, subtables });
+            if !subtables.is_empty() {
+                lookups.push(PairLookup { lookup, subtables });
+            }
         }
     }
     Some(lookups)
@@ -520,6 +538,9 @@ impl<'a> Kerning<'a> {
         left: ttf_parser::GlyphId,
         right: ttf_parser::GlyphId,
     ) -> (f64, f64) {
+        if self.steps == 0 {
+            return (0.0, 0.0);
+        }
         let i = match self.by_script.iter().position(|(t, _)| *t == script) {
             Some(i) => i,
             None => {
@@ -853,7 +874,7 @@ mod tests {
 
     #[test]
     fn shared_letters_take_their_neighbours_script() {
-        for ch in ['µ', 'ℓ', 'ℕ', 'ー', '・', '1', ' ', '.', '\u{301}', '\u{345}', ';', '·'] {
+        for ch in ['µ', 'ℓ', 'ℕ', 'ー', '・', '1', ' ', '.', '\u{301}', '\u{345}', ';', '·', '\u{FEFF}', '〆', '゠', '฿'] {
             assert_eq!(script(ch), None, "{ch:?} should be shared");
         }
         assert_eq!(script('々'), Some(*b"hani"));
@@ -861,6 +882,10 @@ mod tests {
         assert_eq!(script('ᴀ'), Some(*b"latn"));
         assert_eq!(script('ﬁ'), Some(*b"latn"));
         assert_eq!(script('ϣ'), Some(*b"copt"));
+        assert_eq!(script('ⲁ'), Some(*b"copt"));
+        assert_eq!(script('ᴦ'), Some(*b"grek"));
+        assert_eq!(script('ᴫ'), Some(*b"cyrl"));
+        assert_eq!(script('ˠ'), Some(*b"latn"));
         assert_eq!(script('Ж'), Some(*b"cyrl"));
         assert_eq!(script('ﺍ'), Some(*b"arab"));
         let tags: Vec<[u8; 4]> = text_scripts(&['1', 'µ', 'm', ' ', 'Ж'])
