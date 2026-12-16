@@ -587,6 +587,55 @@ fn text3d_reads_cff2_variable_font_outlines() {
     assert!(!mesh.faces.is_empty());
 }
 
+// FORMA-0030 review (hearth): a separate contour wound against the largest one
+// is still solid ('i' dot in clacon.ttf); an island inside a hole, wound like the
+// hole, is solid ('©' in Poppins); letters that only touch stay watertight.
+#[test]
+fn text3d_fills_by_nonzero_winding_and_keeps_touching_letters_watertight() {
+    let font = build_minimal_ttf(&[
+        SimpleGlyphSpec {
+            ch: 'i',
+            advance: 400,
+            contours: vec![rect_cw(100, 0, 300, 500), rect_ccw(100, 600, 300, 700)],
+        },
+        SimpleGlyphSpec {
+            ch: 'C',
+            advance: 800,
+            contours: vec![
+                rect_cw(0, 0, 700, 700),
+                rect_ccw(100, 100, 600, 600),
+                rect_ccw(250, 250, 450, 450),
+            ],
+        },
+        // Exactly as wide as its advance, so "BB" touches along a whole side.
+        SimpleGlyphSpec {
+            ch: 'B',
+            advance: 500,
+            contours: vec![rect_cw(0, 0, 500, 700)],
+        },
+    ]);
+    // The builder sets a 700-unit cap height, so height 7 makes 1 unit = 0.01.
+    for (text, area_units) in [
+        ("i", 200.0 * 500.0 + 200.0 * 100.0),
+        ("C", 700.0 * 700.0 - 500.0 * 500.0 + 200.0 * 200.0),
+        ("BB", 1000.0 * 700.0),
+    ] {
+        let mesh = make_text_3d_with_font(text, 7.0, 1.0, &font, 1)
+            .unwrap_or_else(|e| panic!("{text}: {e}"));
+        let inv = MeshInvariants::compute(&mesh);
+        assert!(
+            inv.watertight && inv.non_manifold_edges == 0,
+            "{text}: {inv:?}"
+        );
+        let want = area_units * 1e-4;
+        assert!(
+            (inv.volume - want).abs() < want * 1e-3,
+            "{text}: volume {} != {want}",
+            inv.volume
+        );
+    }
+}
+
 // FORMA-0030: script fonts draw letters that run into the next one, and
 // strokes inside one letter that cross. Each must come out as one solid,
 // not overlapping shells that fail the scene's overlap check.

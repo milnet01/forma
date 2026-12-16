@@ -1,6 +1,6 @@
 <!-- ants-roadmap-format: 1 -->
 <!-- Generated from the Ants Terminal roadmap store. Edit it with roadmap_log; hand edits are discarded by the next write. -->
-<!-- ants-roadmap-id-high-water: FORMA=35 -->
+<!-- ants-roadmap-id-high-water: FORMA=36 -->
 # Forma (fork) — Roadmap
 
 Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.md`.
@@ -440,4 +440,15 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   was blocked in the 2026-12-16 session.
   **Layman:** Makes one font test run on every computer, not only this one.
   Kind: test.
+  Source: hearth-review-2026-12-16.
+
+- 📋 [FORMA-0036] **Stop ear_clip_2d's no-ear fallback from emitting triangles outside the outline.**
+  When no corner passes the ear test (collinear runs, walls thinner
+  than the 1e-11 tolerance, e.g. a C with wall 1e-6), curves.rs cuts
+  the largest corner with no point-inside check. The hearth review saw
+  it fire in 292 font/character runs, 119 not watertight (the © in
+  clacon.ttf and gallant12x22.ttf). Pre-dates FORMA-0031. Fix as
+  earcut does (cure local crossings, then split), or fail.
+  **Layman:** Stops some letters and very thin shapes from coming out with holes or extra bits.
+  Kind: fix.
   Source: hearth-review-2026-12-16.

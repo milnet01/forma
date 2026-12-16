@@ -1,8 +1,9 @@
 //! Pure-Rust TrueType (`.ttf`) and OpenType (`.otf`) glyph outline extraction
 //! and watertight 3D extrusion for `text3d(..., font=...)`.
 
-use crate::boolean::{boolean_op, BoolOp};
+use crate::boolean::{boolean_op, check_overlapping_components, BoolOp, OverlapCheck};
 use crate::curves::{make_extrude_2d_with_holes, pt_in_poly_2d};
+use crate::invariants::MeshInvariants;
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
 
@@ -446,13 +447,21 @@ fn extrude_glyph_contours(
     let areas: Vec<f64> = signed.iter().map(|a| a.abs()).collect();
     let samples: Vec<(f64, f64)> = contours.iter().map(|c| contour_sample_point(c)).collect();
 
-    // Classify contours by winding: one drawn the same way round as the glyph's largest
-    // contour is solid, the other way a hole. Comparing with the largest contour works for
-    // both TrueType (CW outer) and OpenType/CFF (CCW outer) fonts, and unlike nesting depth
-    // it keeps a solid stroke that crosses or sits inside another solid (script fonts).
-    let largest = (0..n).max_by(|&a, &b| areas[a].total_cmp(&areas[b]));
-    let outer_sign = largest.map_or(1.0, |i| signed[i].signum());
-    let is_solid: Vec<bool> = signed.iter().map(|a| a.signum() == outer_sign).collect();
+    // Classify contours by non-zero fill, which TrueType (CW outer) and OpenType/CFF
+    // (CCW outer) fonts both use. Just inside contour i the winding is the other
+    // contours' winding plus i's own: where that is non-zero the inside is filled, so i
+    // is solid (a separate dot wound either way, a stroke crossing another, an island
+    // in a counter); where it is zero, i is a hole. A contour is taken as simple, so
+    // its winding at a point is its orientation if the point is inside, else 0.
+    let winding_at = |p: (f64, f64), skip: usize| -> f64 {
+        (0..n)
+            .filter(|&j| j != skip && pt_in_poly_2d(p, &contours[j]))
+            .map(|j| signed[j].signum())
+            .sum()
+    };
+    let is_solid: Vec<bool> = (0..n)
+        .map(|i| winding_at(samples[i], i) + signed[i].signum() != 0.0)
+        .collect();
 
     // Each hole belongs to the smallest larger solid around it, so nested islands
     // (e.g. '©', '®', '◎') keep their own holes. A hole inside no solid cuts nothing.
@@ -483,33 +492,44 @@ fn extrude_glyph_contours(
             }
         }
         let solid = make_extrude_2d_with_holes(&outer, &holes, 0.0, depth, op_id)?;
-        add_glyph_solid(pieces, solid, op_id)?;
+        add_glyph_solid(pieces, solid, op_id);
     }
     Ok(())
 }
 
-/// Adds `solid` to `pieces`, joining it with every piece whose bounds it meets, so
-/// letters that run into the next one (script fonts) and crossing strokes inside one
-/// letter become one shell instead of overlapping shells.
-fn add_glyph_solid(
-    pieces: &mut Vec<PolyMesh>,
-    mut solid: PolyMesh,
-    op_id: u32,
-) -> Result<(), String> {
+/// Adds `solid` to `pieces`, joining it with every piece it overlaps, so letters that
+/// run into the next one (script fonts) and crossing strokes inside one letter become
+/// one shell instead of overlapping shells.
+fn add_glyph_solid(pieces: &mut Vec<PolyMesh>, mut solid: PolyMesh, op_id: u32) {
     let mut bb = solid.aabb();
     let mut i = 0;
     while i < pieces.len() {
         if pieces[i].aabb().overlaps(&bb, 0.0) {
-            let other = pieces.swap_remove(i);
-            solid = boolean_op(&other, &solid, BoolOp::Union, None, op_id)
-                .map_err(|e| format!("text3d: joining overlapping glyphs failed: {e}"))?;
-            bb = solid.aabb();
-            // The grown bounds may now meet a piece already passed.
-            i = 0;
-        } else {
-            i += 1;
+            if let Some(joined) = join_if_overlapping(&pieces[i], &solid, op_id) {
+                pieces.swap_remove(i);
+                solid = joined;
+                bb = solid.aabb();
+                // The grown bounds may now meet a piece already passed.
+                i = 0;
+                continue;
+            }
         }
+        i += 1;
     }
     pieces.push(solid);
-    Ok(())
+}
+
+/// The union of two glyph solids that really overlap, if it comes out watertight.
+/// Solids that only touch, or whose union fails or leaks, stay separate shells, as
+/// before glyphs were joined; the scene's overlap check still reports a real overlap.
+fn join_if_overlapping(a: &PolyMesh, b: &PolyMesh, op_id: u32) -> Option<PolyMesh> {
+    let mut both = a.clone();
+    both.append_mesh(b);
+    if check_overlapping_components(&both) != OverlapCheck::Overlap {
+        return None;
+    }
+    let joined = boolean_op(a, b, BoolOp::Union, None, op_id).ok()?;
+    MeshInvariants::compute(&joined)
+        .watertight
+        .then_some(joined)
 }
