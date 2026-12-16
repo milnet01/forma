@@ -19,6 +19,14 @@ struct SimpleGlyphSpec {
 /// Build a valid, minimal TrueType (`.ttf`) font binary containing the given glyphs
 /// (supporting BMP Unicode characters, quadratic Bezier curves, and multi-contour holes).
 fn build_minimal_ttf(glyphs: &[SimpleGlyphSpec]) -> Vec<u8> {
+    build_minimal_ttf_with_tables(glyphs, Vec::new())
+}
+
+/// As `build_minimal_ttf`, with extra tables (such as GPOS) added to the font.
+fn build_minimal_ttf_with_tables(
+    glyphs: &[SimpleGlyphSpec],
+    extra_tables: Vec<([u8; 4], Vec<u8>)>,
+) -> Vec<u8> {
     let upem: u16 = 1000;
     let num_glyphs = (1 + glyphs.len()) as u16; // glyph 0 = .notdef
 
@@ -204,6 +212,7 @@ fn build_minimal_ttf(glyphs: &[SimpleGlyphSpec]) -> Vec<u8> {
         (*b"loca", loca),
         (*b"maxp", maxp),
     ];
+    tables.extend(extra_tables);
     tables.sort_by_key(|(tag, _)| *tag);
 
     let num_tables = tables.len() as u16;
@@ -708,3 +717,234 @@ fn text3d_contours_sharing_edges_with_the_outline_stay_one_solid() {
     let want = (600.0 * 700.0 - 300.0 * 300.0 / 2.0) * 1e-4;
     assert!((inv.volume - want).abs() < want * 1e-6, "volume {} != {want}", inv.volume);
 }
+
+/// A GPOS table. Each script's default language names features by index; every
+/// feature is `kern` and lists lookups by index; each lookup is a pair adjustment
+/// (type 2) holding the one subtable given.
+fn gpos_table(scripts: &[(&[u8; 4], &[u16])], features: &[&[u16]], lookups: &[&[u8]]) -> Vec<u8> {
+    let be = |v: u16| v.to_be_bytes();
+    // ScriptList: records, then each Script table with its default LangSys.
+    let mut script_list = be(scripts.len() as u16).to_vec();
+    let mut script_tables = Vec::new();
+    let records_len = 2 + 6 * scripts.len();
+    for (tag, feats) in scripts {
+        script_list.extend(**tag);
+        script_list.extend(be((records_len + script_tables.len()) as u16));
+        script_tables.extend(be(4)); // defaultLangSys offset
+        script_tables.extend(be(0)); // langSysCount
+        script_tables.extend(be(0)); // LangSys: lookupOrder
+        script_tables.extend(be(0xFFFF)); // requiredFeatureIndex
+        script_tables.extend(be(feats.len() as u16));
+        for &f in *feats {
+            script_tables.extend(be(f));
+        }
+    }
+    script_list.extend(script_tables);
+    // FeatureList.
+    let mut feature_list = be(features.len() as u16).to_vec();
+    let mut feature_tables = Vec::new();
+    let records_len = 2 + 6 * features.len();
+    for lks in features {
+        feature_list.extend(*b"kern");
+        feature_list.extend(be((records_len + feature_tables.len()) as u16));
+        feature_tables.extend(be(0)); // featureParams
+        feature_tables.extend(be(lks.len() as u16));
+        for &l in *lks {
+            feature_tables.extend(be(l));
+        }
+    }
+    feature_list.extend(feature_tables);
+    // LookupList.
+    let mut lookup_list = be(lookups.len() as u16).to_vec();
+    let mut lookup_tables = Vec::new();
+    let records_len = 2 + 2 * lookups.len();
+    for sub in lookups {
+        lookup_list.extend(be((records_len + lookup_tables.len()) as u16));
+        lookup_tables.extend(be(2)); // lookupType
+        lookup_tables.extend(be(0)); // lookupFlag
+        lookup_tables.extend(be(1));
+        lookup_tables.extend(be(8));
+        lookup_tables.extend_from_slice(sub);
+    }
+    lookup_list.extend(lookup_tables);
+
+    let script_off = 10u16;
+    let feature_off = script_off + script_list.len() as u16;
+    let lookup_off = feature_off + feature_list.len() as u16;
+    let mut out = Vec::new();
+    out.extend(be(1));
+    out.extend(be(0));
+    out.extend(be(script_off));
+    out.extend(be(feature_off));
+    out.extend(be(lookup_off));
+    out.extend(script_list);
+    out.extend(feature_list);
+    out.extend(lookup_list);
+    out
+}
+
+/// A format 1 pair-adjustment subtable: for each (first, second, value), the first
+/// glyph's advance changes by value before the second. Each first glyph appears once.
+fn pair_format1(pairs: &[(u16, u16, i16)]) -> Vec<u8> {
+    let be = |v: u16| v.to_be_bytes();
+    let n = pairs.len() as u16;
+    let header = 10 + 2 * n;
+    let coverage_off = header + 6 * n;
+    let mut out = Vec::new();
+    out.extend(be(1)); // format
+    out.extend(be(coverage_off));
+    out.extend(be(0x0004)); // valueFormat1: XAdvance
+    out.extend(be(0)); // valueFormat2
+    out.extend(be(n));
+    for i in 0..n {
+        out.extend(be(header + 6 * i));
+    }
+    for &(_, second, value) in pairs {
+        out.extend(be(1)); // PairSet: count
+        out.extend(be(second));
+        out.extend(value.to_be_bytes());
+    }
+    out.extend(be(1)); // Coverage format 1, glyphs sorted
+    out.extend(be(n));
+    for &(first, _, _) in pairs {
+        out.extend(be(first));
+    }
+    out
+}
+
+/// A legacy `kern` table (version 0, one format 0 horizontal subtable).
+fn legacy_kern_table(pairs: &[(u16, u16, i16)]) -> Vec<u8> {
+    let be = |v: u16| v.to_be_bytes();
+    let n = pairs.len() as u16;
+    let mut sub = Vec::new();
+    sub.extend(be(0)); // version
+    sub.extend(be(14 + 6 * n)); // length
+    sub.extend(be(0x0001)); // coverage: horizontal, format 0
+    sub.extend(be(n));
+    sub.extend(be(6)); // searchRange
+    sub.extend(be(0)); // entrySelector
+    sub.extend(be(0)); // rangeShift
+    for &(l, r, v) in pairs {
+        sub.extend(be(l));
+        sub.extend(be(r));
+        sub.extend(v.to_be_bytes());
+    }
+    let mut out = Vec::new();
+    out.extend(be(0));
+    out.extend(be(1));
+    out.extend(sub);
+    out
+}
+
+/// 'A' (glyph 1), 'V' (glyph 2) and 'Д' (glyph 3): full-height bars 600 wide on a
+/// 700 advance.
+fn av_glyphs() -> Vec<SimpleGlyphSpec> {
+    vec![
+        SimpleGlyphSpec {
+            ch: 'A',
+            advance: 700,
+            contours: vec![rect_cw(50, 0, 650, 700)],
+        },
+        SimpleGlyphSpec {
+            ch: 'V',
+            advance: 700,
+            contours: vec![rect_cw(50, 0, 650, 700)],
+        },
+        SimpleGlyphSpec {
+            ch: 'Д',
+            advance: 700,
+            contours: vec![rect_cw(50, 0, 650, 700)],
+        },
+    ]
+}
+
+fn text_width(text: &str, font: &[u8]) -> f64 {
+    // Cap height 700 and height 7: one font unit is 0.01.
+    let mesh = make_text_3d_with_font(text, 7.0, 1.0, font, 1).expect("text3d");
+    let bb = mesh.aabb();
+    bb.max.x - bb.min.x
+}
+
+#[test]
+fn text3d_applies_gpos_pair_kerning() {
+    let be = |v: u16| v.to_be_bytes();
+    let plain = build_minimal_ttf(&av_glyphs());
+    assert!((text_width("AV", &plain) - 13.0).abs() < 1e-6);
+
+    // Format 1 (glyph pairs): A then V, first glyph's advance -200.
+    let font1 = build_minimal_ttf_with_tables(
+        &av_glyphs(),
+        vec![(*b"GPOS", gpos_table(&[(b"DFLT", &[0])], &[&[0]], &[&pair_format1(&[(1, 2, -200)])]))],
+    );
+    let w = text_width("AV", &font1);
+    assert!((w - 11.0).abs() < 1e-6, "format 1 kerned width {w}, want 11");
+    // The pair is ordered: V then A is not kerned.
+    assert!((text_width("VA", &font1) - 13.0).abs() < 1e-6);
+
+    // Format 2 (classes): class 1 (A) then class 1 (V), first glyph's advance -150.
+    let mut f2 = Vec::new();
+    f2.extend(be(2)); // format
+    f2.extend(be(24)); // coverage offset
+    f2.extend(be(0x0004)); // valueFormat1: XAdvance
+    f2.extend(be(0)); // valueFormat2
+    f2.extend(be(30)); // classDef1 offset
+    f2.extend(be(38)); // classDef2 offset
+    f2.extend(be(2)); // class1Count
+    f2.extend(be(2)); // class2Count
+    for v in [0i16, 0, 0, -150] {
+        f2.extend(v.to_be_bytes());
+    }
+    f2.extend(be(1)); // Coverage format 1: glyph A
+    f2.extend(be(1));
+    f2.extend(be(1));
+    for gid in [1u16, 2] {
+        f2.extend(be(1)); // ClassDef format 1
+        f2.extend(be(gid)); // startGlyph
+        f2.extend(be(1)); // glyphCount
+        f2.extend(be(1)); // class 1
+    }
+    let font2 =
+        build_minimal_ttf_with_tables(&av_glyphs(), vec![(*b"GPOS", gpos_table(&[(b"DFLT", &[0])], &[&[0]], &[&f2]))]);
+    let w = text_width("AV", &font2);
+    assert!(
+        (w - 11.5).abs() < 1e-6,
+        "format 2 kerned width {w}, want 11.5"
+    );
+}
+
+#[test]
+fn text3d_kerns_by_the_script_of_the_text() {
+    // As in DejaVu Sans: DFLT's kern feature names lookup 1, latn's names lookups 0
+    // and 1, and the Latin pair is only in lookup 0.
+    let gpos = gpos_table(
+        &[(b"DFLT", &[0]), (b"latn", &[1])],
+        &[&[1], &[0, 1]],
+        &[&pair_format1(&[(1, 2, -200)]), &pair_format1(&[(1, 3, -100), (3, 3, -100)])],
+    );
+    let font = build_minimal_ttf_with_tables(&av_glyphs(), vec![(*b"GPOS", gpos)]);
+    let w = text_width("AV", &font);
+    assert!((w - 11.0).abs() < 1e-6, "Latin pair width {w}, want 11 (latn lookups)");
+    // After a Cyrillic letter and a space the Latin pair starts a new run and kerns.
+    let w = text_width("Д AV", &font) - text_width("Д A V", &font);
+    // The second text's extra space is 2.5 wide; the kerning is 2.
+    assert!((w + 4.5).abs() < 1e-6, "Latin pair after Cyrillic: {w}, want -4.5");
+    // Cyrillic is not in the font, so it falls back to DFLT: Д Д kerns there.
+    let w = text_width("ДД", &font);
+    assert!((w - 12.0).abs() < 1e-6, "Cyrillic pair width {w}, want 12 (DFLT lookups)");
+    // A pair across a change of script is not kerned, though DFLT lists A Д.
+    let w = text_width("AД", &font);
+    assert!((w - 13.0).abs() < 1e-6, "cross-script pair width {w}, want 13");
+}
+
+#[test]
+fn text3d_reads_the_legacy_kern_table_only_where_gpos_has_no_kern() {
+    // GPOS kerns Latin only; DFLT has no kern feature, so Cyrillic uses the kern table.
+    let gpos = gpos_table(&[(b"DFLT", &[]), (b"latn", &[0])], &[&[0]], &[&pair_format1(&[(1, 2, -200)])]);
+    let kern = legacy_kern_table(&[(1, 2, -50), (3, 3, -100)]);
+    let font = build_minimal_ttf_with_tables(&av_glyphs(), vec![(*b"GPOS", gpos), (*b"kern", kern)]);
+    let w = text_width("AV", &font);
+    assert!((w - 11.0).abs() < 1e-6, "GPOS pair width {w}, want 11 (kern table ignored)");
+    let w = text_width("ДД", &font);
+    assert!((w - 12.0).abs() < 1e-6, "legacy pair width {w}, want 12");
+}
+

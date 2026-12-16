@@ -397,9 +397,7 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   only, so a same-winding contour inside another may be cut as a hole
   (unverified). All come from PR #209 itself; upstream has no font loading (PR #209 closed; PRs now disabled). Upstream issue #386 asks for it and lists the same gaps plus self-crossing contours and zero-width spikes.
   2026-12-16: overlapping glyphs and strokes now joined, holes told
-  apart by winding (same-winding contour stays solid). Left: GPOS
-  kerning, self-crossing contours (の in Noto Sans CJK), zero-width
-  spikes. Also: a contour wound like the outline, lying inside it and
+  apart by winding (same-winding contour stays solid). GPOS pair kerning now read per script as HarfBuzz does; it matches HarfBuzz on 2,951 pairs over 479 system fonts. Left: self-crossing contours (の in Noto Sans CJK), zero-width spikes. Also: a contour wound like the outline, lying inside it and
   sharing its straight edges, stays a second overlapping shell, since
   the union of coplanar sides fails (SyrCOM's curved ones join).
   **Layman:** Makes joined-up handwriting fonts and Chinese or Japanese fonts work for 3D text.

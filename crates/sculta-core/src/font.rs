@@ -255,13 +255,179 @@ fn contour_sample_point(pts: &[(f64, f64)]) -> (f64, f64) {
     pts[0]
 }
 
-fn kerning_advance(
-    face: &ttf_parser::Face<'_>,
+/// The OpenType script of a letter, for choosing kerning lookups as HarfBuzz does;
+/// `None` for a character every script shares (digits, spaces, punctuation), which
+/// takes its neighbour's. A letter of a script not listed here gets `DFLT`.
+fn ot_script(ch: char) -> Option<ttf_parser::Tag> {
+    let tag: &[u8; 4] = match u32::from(ch) {
+        0x41..=0x5A | 0x61..=0x7A | 0xAA | 0xBA | 0xC0..=0xD6 | 0xD8..=0xF6 | 0xF8..=0x2AF => {
+            b"latn"
+        }
+        0x1E00..=0x1EFF | 0x2C60..=0x2C7F | 0xA720..=0xA7FF | 0xFF21..=0xFF3A | 0xFF41..=0xFF5A => {
+            b"latn"
+        }
+        0x370..=0x3FF | 0x1F00..=0x1FFF => b"grek",
+        0x400..=0x52F | 0x2DE0..=0x2DFF | 0xA640..=0xA69F => b"cyrl",
+        0x530..=0x58F => b"armn",
+        0x590..=0x5FF => b"hebr",
+        0x600..=0x6FF | 0x750..=0x77F => b"arab",
+        0xE00..=0xE7F => b"thai",
+        0x10A0..=0x10FF => b"geor",
+        0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF => b"hang",
+        0x3040..=0x30FF => b"kana",
+        0x3400..=0x4DBF | 0x4E00..=0x9FFF => b"hani",
+        _ if ch.is_alphabetic() => b"DFLT",
+        _ => return None,
+    };
+    Some(ttf_parser::Tag::from_bytes(tag))
+}
+
+/// Each character's script, with shared characters taking the script before them, or
+/// after them at the start of the text (HarfBuzz's run splitting).
+fn text_scripts(chars: &[char]) -> Vec<ttf_parser::Tag> {
+    let own: Vec<Option<ttf_parser::Tag>> = chars.iter().map(|&c| ot_script(c)).collect();
+    let first = own
+        .iter()
+        .flatten()
+        .next()
+        .copied()
+        .unwrap_or(ttf_parser::Tag::from_bytes(b"DFLT"));
+    let mut last = first;
+    own.iter()
+        .map(|s| {
+            last = s.unwrap_or(last);
+            last
+        })
+        .collect()
+}
+
+/// The lookups of the font's GPOS `kern` feature for `script` (else `DFLT`, else
+/// Latin, as HarfBuzz falls back) and its default language. `None` when that script
+/// has no `kern` feature, so the legacy `kern` table applies instead.
+fn gpos_kern_lookups<'a>(
+    face: &ttf_parser::Face<'a>,
+    script: ttf_parser::Tag,
+) -> Option<Vec<ttf_parser::opentype_layout::Lookup<'a>>> {
+    let gpos = face.tables().gpos?;
+    let kern = ttf_parser::Tag::from_bytes(b"kern");
+    let lang = gpos
+        .scripts
+        .find(script)
+        .or_else(|| gpos.scripts.find(ttf_parser::Tag::from_bytes(b"DFLT")))
+        .or_else(|| gpos.scripts.find(ttf_parser::Tag::from_bytes(b"latn")))?
+        .default_language?;
+    let mut indices: Vec<u16> = Vec::new();
+    let mut has_kern = false;
+    for fi in lang.feature_indices {
+        if let Some(f) = gpos.features.get(fi).filter(|f| f.tag == kern) {
+            has_kern = true;
+            indices.extend(f.lookup_indices);
+        }
+    }
+    if !has_kern {
+        return None;
+    }
+    indices.sort_unstable();
+    indices.dedup();
+    Some(indices.iter().filter_map(|&i| gpos.lookups.get(i)).collect())
+}
+
+/// The first subtable of a pair-adjustment lookup that applies to `left` then `right`,
+/// as HarfBuzz picks it: a glyph-pair subtable applies when it lists the pair, a
+/// class subtable whenever it covers `left`.
+fn gpos_pair_values<'a>(
+    lookup: &ttf_parser::opentype_layout::Lookup<'a>,
     left: ttf_parser::GlyphId,
     right: ttf_parser::GlyphId,
-) -> f64 {
+) -> Option<(
+    ttf_parser::gpos::ValueRecord<'a>,
+    ttf_parser::gpos::ValueRecord<'a>,
+)> {
+    use ttf_parser::gpos::{PairAdjustment, PositioningSubtable};
+    for sub in lookup.subtables.into_iter::<PositioningSubtable>() {
+        let PositioningSubtable::Pair(pair) = sub else {
+            continue;
+        };
+        match pair {
+            PairAdjustment::Format1 { coverage, sets } => {
+                let found = coverage
+                    .get(left)
+                    .and_then(|i| sets.get(i))
+                    .and_then(|set| set.get(right));
+                if found.is_some() {
+                    return found;
+                }
+            }
+            PairAdjustment::Format2 {
+                coverage,
+                classes,
+                matrix,
+            } => {
+                if coverage.contains(left) {
+                    return matrix.get((classes.0.get(left), classes.1.get(right)));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// A face's kerning, with each script's GPOS lookups found once.
+struct Kerning<'a> {
+    face: &'a ttf_parser::Face<'a>,
+    by_script: Vec<(ttf_parser::Tag, Option<Vec<ttf_parser::opentype_layout::Lookup<'a>>>)>,
+}
+
+impl<'a> Kerning<'a> {
+    fn new(face: &'a ttf_parser::Face<'a>) -> Self {
+        Self {
+            face,
+            by_script: Vec::new(),
+        }
+    }
+
+    /// See `kerning_advance`.
+    fn pair(
+        &mut self,
+        script: ttf_parser::Tag,
+        left: ttf_parser::GlyphId,
+        right: ttf_parser::GlyphId,
+    ) -> (f64, f64) {
+        let i = match self.by_script.iter().position(|(t, _)| *t == script) {
+            Some(i) => i,
+            None => {
+                self.by_script
+                    .push((script, gpos_kern_lookups(self.face, script)));
+                self.by_script.len() - 1
+            }
+        };
+        kerning_advance(self.face, self.by_script[i].1.as_deref(), left, right)
+    }
+}
+
+/// Horizontal kerning between two glyphs, in font units: the change to the left
+/// glyph's advance and to the right glyph's advance. The script's GPOS `kern`
+/// lookups win; the legacy `kern` table is read only when there are none, as
+/// HarfBuzz does. Placement offsets and device (size or variation) deltas are not
+/// applied.
+fn kerning_advance(
+    face: &ttf_parser::Face<'_>,
+    gpos_lookups: Option<&[ttf_parser::opentype_layout::Lookup<'_>]>,
+    left: ttf_parser::GlyphId,
+    right: ttf_parser::GlyphId,
+) -> (f64, f64) {
+    if let Some(gpos_lookups) = gpos_lookups {
+        let mut delta = (0.0, 0.0);
+        for lookup in gpos_lookups {
+            if let Some((first, second)) = gpos_pair_values(lookup, left, right) {
+                delta.0 += f64::from(first.x_advance);
+                delta.1 += f64::from(second.x_advance);
+            }
+        }
+        return delta;
+    }
     let Some(kern) = face.tables().kern else {
-        return 0.0;
+        return (0.0, 0.0);
     };
     let mut delta = 0.0;
     for sub in kern.subtables {
@@ -271,7 +437,7 @@ fn kerning_advance(
             }
         }
     }
-    delta
+    (delta, 0.0)
 }
 
 /// Watertight 3D extruded typography from a TrueType (`.ttf`) or OpenType (`.otf`) font,
@@ -360,11 +526,19 @@ pub fn make_text_3d_with_font(
     let mut cursor_x = 0.0_f64;
     let mut prev_gid: Option<ttf_parser::GlyphId> = None;
     let mut text_points = 0usize;
+    let scripts = text_scripts(&chars);
+    let mut kerning = Kerning::new(&face);
+    // The right glyph's own kerning change to its advance, added after it.
+    let mut pending_advance = 0.0_f64;
 
     for (idx, &ch) in chars.iter().enumerate() {
         let gid_opt = glyph_ids[idx];
-        if let (Some(prev), Some(curr)) = (prev_gid, gid_opt) {
-            cursor_x += kerning_advance(&face, prev, curr);
+        // A pair across a change of script is two runs to HarfBuzz, so is not kerned.
+        let same_script = idx > 0 && scripts[idx - 1] == scripts[idx];
+        if let (Some(prev), Some(curr), true) = (prev_gid, gid_opt, same_script) {
+            let (left, right) = kerning.pair(scripts[idx], prev, curr);
+            cursor_x += left;
+            pending_advance = right;
         }
 
         if let Some(gid) = gid_opt {
@@ -407,7 +581,8 @@ pub fn make_text_3d_with_font(
                 .glyph_hor_advance(gid)
                 .map(f64::from)
                 .unwrap_or(upem * 0.25);
-            cursor_x += adv;
+            cursor_x += adv + pending_advance;
+            pending_advance = 0.0;
             prev_gid = Some(gid);
         } else {
             // Whitespace character without an explicit glyph entry.
