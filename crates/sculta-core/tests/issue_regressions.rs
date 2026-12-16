@@ -778,6 +778,29 @@ fn forma_0036_outlines_that_touch_extrude_closed() {
         26.0 + 11.0,
         "self-crossing outline",
     );
+    // Retrodb review: the hole meets the outline at a point the outline already passes
+    // twice, so it must be spliced in at the copy that faces it.
+    assert_touching_plate(
+        &[(0.0, 0.0), (2.0, 0.0), (2.0, 2.0), (4.0, 2.0), (4.0, 4.0), (2.0, 4.0), (2.0, 2.0), (0.0, 2.0)],
+        &[vec![(2.0, 2.0), (3.0, 2.5), (2.5, 3.0)]],
+        8.0 - 0.375,
+        "hole at a point the outline passes twice",
+    );
+    // Two holes meeting the outline at one vertex: the second splice finds it twice.
+    assert_touching_plate(
+        &[(0.0, 0.0), (5.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)],
+        &[vec![(5.0, 0.0), (8.0, 2.0), (6.0, 3.0)], vec![(5.0, 0.0), (4.0, 3.0), (2.0, 2.0)]],
+        100.0 - 3.5 - 3.5,
+        "two holes at one vertex",
+    );
+    // ants-terminal review: one twist whose loop lies inside the outline covers that
+    // loop twice; under non-zero fill the result is the outline alone.
+    assert_touching_plate(
+        &[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0), (0.0, 6.0), (4.0, 4.0), (4.0, 6.0), (0.0, 4.0)],
+        &[],
+        100.0,
+        "twist inside the outline",
+    );
     // A hole that is the whole outline leaves nothing: an error, not a panic or a shell.
     let square = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
     let err = sculta_core::curves::make_extrude_2d_with_holes(&square, &[square.to_vec()], 0.0, 1.0, 1)

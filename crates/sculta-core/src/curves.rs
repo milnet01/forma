@@ -529,7 +529,7 @@ pub fn make_extrude_2d_with_holes(
     // An outline that crosses itself cannot be ear clipped; only then is it cut at its
     // crossings, so outlines that clip as they are keep their old result.
     match extrude_pieces(outer.clone(), holes.clone(), false, z_lo, z_hi, op_id) {
-        Err(e) if e.contains("too complex") => {
+        Err(e) if e == TOO_COMPLEX => {
             extrude_pieces(outer, holes, true, z_lo, z_hi, op_id).map_err(|_| e)
         }
         result => result,
@@ -562,6 +562,9 @@ fn extrude_pieces(
 
 type Pt2 = (f64, f64);
 
+/// The error extrude2d gives when ear clipping fails; the retry at crossings keys on it.
+const TOO_COMPLEX: &str = "extrude2d: outline is too complex to triangulate";
+
 /// Cuts a counter-clockwise outline with clockwise holes into pieces that meet only at
 /// points, each to be extruded as its own closed shell. Pixel fonts draw a ring whose
 /// hole meets it at corners ('©' in clacon.ttf) and outlines that touch themselves;
@@ -579,10 +582,23 @@ fn split_at_touch_points(
     let key = |p: Pt2| ((p.0 + 0.0).to_bits(), (p.1 + 0.0).to_bits());
     let mut ring = outer;
     loop {
-        let at: std::collections::HashMap<(u64, u64), usize> =
-            ring.iter().enumerate().map(|(i, &p)| (key(p), i)).collect();
+        let mut at: std::collections::HashMap<(u64, u64), Vec<usize>> = std::collections::HashMap::new();
+        for (i, &p) in ring.iter().enumerate() {
+            at.entry(key(p)).or_default().push(i);
+        }
+        // Where the outline passes the shared point more than once (it touches itself
+        // there, or an earlier hole was spliced in there), enter through the copy whose
+        // solid wedge holds the hole.
+        let rn = ring.len();
         let found = holes.iter().enumerate().find_map(|(hi, h)| {
-            h.iter().enumerate().find_map(|(q, &hp)| at.get(&key(hp)).map(|&p| (hi, p, q)))
+            h.iter().enumerate().find_map(|(q, &hp)| {
+                let copies = at.get(&key(hp))?;
+                let toward = h[(q + 1) % h.len()];
+                let facing = copies.iter().copied().find(|&p| {
+                    locally_inside_2d(ring[(p + rn - 1) % rn], ring[p], ring[(p + 1) % rn], toward)
+                });
+                Some((hi, facing.unwrap_or(copies[0]), q))
+            })
         });
         let Some((hi, p, q)) = found else { break };
         let h = holes.swap_remove(hi);
@@ -843,7 +859,7 @@ fn extrude_oriented(
     let top_tris = ear_clip_2d(&stitched_pts, &stitched_top);
     let bot_tris = ear_clip_2d(&stitched_pts, &stitched_bot);
     if top_tris.is_empty() || bot_tris.is_empty() {
-        return Err("extrude2d: outline is too complex to triangulate".into());
+        return Err(TOO_COMPLEX.into());
     }
     let s_top = m.add_surface(AnalyticSurface::plane(Vec3::new(0.0, 0.0, z_hi), Vec3::Z));
     let s_bot = m.add_surface(AnalyticSurface::plane(Vec3::new(0.0, 0.0, z_lo), -Vec3::Z));
@@ -1011,8 +1027,8 @@ mod tests {
     }
 
     // FORMA-0036: with no ear left, the old fallback cut the widest corner unchecked,
-    // which can lie outside the outline. A clockwise square has no ear, and every
-    // triangle cut from it is outside, so nothing may come back.
+    // which can lie outside the outline. A clockwise square has no ear, and no
+    // triangle cut from it is wound the way the outline is, so nothing may come back.
     #[test]
     fn ear_clip_cuts_no_triangle_it_cannot_check() {
         let cw = [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)];
