@@ -399,7 +399,9 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   2026-12-16: overlapping glyphs and strokes now joined, holes told
   apart by winding (same-winding contour stays solid). Left: GPOS
   kerning, self-crossing contours (の in Noto Sans CJK), zero-width
-  spikes.
+  spikes. Also: a contour wound like the outline, lying inside it and
+  sharing its straight edges, stays a second overlapping shell, since
+  the union of coplanar sides fails (SyrCOM's curved ones join).
   **Layman:** Makes joined-up handwriting fonts and Chinese or Japanese fonts work for 3D text.
   Kind: fix.
   Source: forma-0010-font-check-2026-12-08.
