@@ -586,3 +586,47 @@ fn text3d_reads_cff2_variable_font_outlines() {
         .unwrap_or_else(|e| panic!("CFF2 font {path}: {e}"));
     assert!(!mesh.faces.is_empty());
 }
+
+// FORMA-0030: script fonts draw letters that run into the next one, and
+// strokes inside one letter that cross. Each must come out as one solid,
+// not overlapping shells that fail the scene's overlap check.
+#[test]
+fn text3d_unions_glyphs_and_strokes_that_overlap() {
+    let font = build_minimal_ttf(&[
+        // Wider than its advance, so "WW" overlaps by 200 units.
+        SimpleGlyphSpec {
+            ch: 'W',
+            advance: 400,
+            contours: vec![rect_cw(0, 0, 600, 700)],
+        },
+        // Two crossing bars drawn as separate outer contours.
+        SimpleGlyphSpec {
+            ch: 'X',
+            advance: 700,
+            contours: vec![rect_cw(0, 250, 600, 450), rect_cw(200, 0, 400, 700)],
+        },
+    ]);
+    // The builder sets a 700-unit cap height, so height 7 makes 1 unit = 0.01.
+    for (text, area_units) in [
+        ("WW", 1000.0 * 700.0),
+        ("X", 600.0 * 200.0 + 200.0 * 700.0 - 200.0 * 200.0),
+    ] {
+        let mesh = make_text_3d_with_font(text, 7.0, 1.0, &font, 1)
+            .unwrap_or_else(|e| panic!("{text}: {e}"));
+        let inv = MeshInvariants::compute(&mesh);
+        assert!(
+            inv.watertight && inv.non_manifold_edges == 0,
+            "{text}: {inv:?}"
+        );
+        assert_eq!(
+            inv.components, 1,
+            "{text}: overlapping shells were not joined"
+        );
+        let want = area_units * 1e-4;
+        assert!(
+            (inv.volume - want).abs() < want * 1e-3,
+            "{text}: volume {} != {want}",
+            inv.volume
+        );
+    }
+}

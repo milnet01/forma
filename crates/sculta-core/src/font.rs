@@ -1,6 +1,7 @@
 //! Pure-Rust TrueType (`.ttf`) and OpenType (`.otf`) glyph outline extraction
 //! and watertight 3D extrusion for `text3d(..., font=...)`.
 
+use crate::boolean::{boolean_op, BoolOp};
 use crate::curves::{make_extrude_2d_with_holes, pt_in_poly_2d};
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
@@ -354,7 +355,7 @@ pub fn make_text_3d_with_font(
     let eps = upem * 1e-4;
     let min_area = upem * upem * 1e-7;
 
-    let mut out = PolyMesh::new();
+    let mut pieces: Vec<PolyMesh> = Vec::new();
     let mut cursor_x = 0.0_f64;
     let mut prev_gid: Option<ttf_parser::GlyphId> = None;
     let mut text_points = 0usize;
@@ -390,7 +391,14 @@ pub fn make_text_3d_with_font(
                         .collect();
 
                     if !contours.is_empty() {
-                        extrude_glyph_contours(&contours, cursor_x, scale, depth, op_id, &mut out)?;
+                        extrude_glyph_contours(
+                            &contours,
+                            cursor_x,
+                            scale,
+                            depth,
+                            op_id,
+                            &mut pieces,
+                        )?;
                     }
                 }
             }
@@ -407,6 +415,10 @@ pub fn make_text_3d_with_font(
         }
     }
 
+    let mut out = PolyMesh::new();
+    for piece in &pieces {
+        out.append_mesh(piece);
+    }
     if out.faces.is_empty() {
         return Err("text3d produced no visible glyphs".into());
     }
@@ -427,34 +439,30 @@ fn extrude_glyph_contours(
     scale: f64,
     depth: f64,
     op_id: u32,
-    out: &mut PolyMesh,
+    pieces: &mut Vec<PolyMesh>,
 ) -> Result<(), String> {
     let n = contours.len();
-    let areas: Vec<f64> = contours.iter().map(|c| signed_area_2d(c).abs()).collect();
+    let signed: Vec<f64> = contours.iter().map(|c| signed_area_2d(c)).collect();
+    let areas: Vec<f64> = signed.iter().map(|a| a.abs()).collect();
     let samples: Vec<(f64, f64)> = contours.iter().map(|c| contour_sample_point(c)).collect();
 
-    // Classify contours by containment depth (even = outer solid, odd = hole) so both
-    // TrueType (CW outer) and OpenType/CFF (CCW outer) fonts work identically, including
-    // nested islands (e.g. '©', '®', '◎').
-    let mut depths: Vec<usize> = vec![0; n];
+    // Classify contours by winding: one drawn the same way round as the glyph's largest
+    // contour is solid, the other way a hole. Comparing with the largest contour works for
+    // both TrueType (CW outer) and OpenType/CFF (CCW outer) fonts, and unlike nesting depth
+    // it keeps a solid stroke that crosses or sits inside another solid (script fonts).
+    let largest = (0..n).max_by(|&a, &b| areas[a].total_cmp(&areas[b]));
+    let outer_sign = largest.map_or(1.0, |i| signed[i].signum());
+    let is_solid: Vec<bool> = signed.iter().map(|a| a.signum() == outer_sign).collect();
+
+    // Each hole belongs to the smallest larger solid around it, so nested islands
+    // (e.g. '©', '®', '◎') keep their own holes. A hole inside no solid cuts nothing.
     let mut parents: Vec<Option<usize>> = vec![None; n];
-    for i in 0..n {
-        let p = samples[i];
-        let mut depth_i = 0usize;
-        let mut best_parent: Option<(usize, f64)> = None;
-        for j in 0..n {
-            if i == j || areas[j] <= areas[i] {
-                continue;
-            }
-            if pt_in_poly_2d(p, &contours[j]) {
-                depth_i += 1;
-                if best_parent.is_none_or(|(_, ba)| areas[j] < ba) {
-                    best_parent = Some((j, areas[j]));
-                }
-            }
-        }
-        depths[i] = depth_i;
-        parents[i] = best_parent.map(|(j, _)| j);
+    for i in (0..n).filter(|&i| !is_solid[i]) {
+        parents[i] = (0..n)
+            .filter(|&j| {
+                is_solid[j] && areas[j] > areas[i] && pt_in_poly_2d(samples[i], &contours[j])
+            })
+            .min_by(|&a, &b| areas[a].total_cmp(&areas[b]));
     }
 
     let transform = |pts: &[(f64, f64)]| -> Vec<(f64, f64)> {
@@ -464,18 +472,44 @@ fn extrude_glyph_contours(
     };
 
     for i in 0..n {
-        if depths[i] % 2 != 0 {
+        if !is_solid[i] {
             continue;
         }
         let outer = transform(&contours[i]);
         let mut holes: Vec<Vec<(f64, f64)>> = Vec::new();
         for j in 0..n {
-            if depths[j] == depths[i] + 1 && parents[j] == Some(i) {
+            if parents[j] == Some(i) {
                 holes.push(transform(&contours[j]));
             }
         }
         let solid = make_extrude_2d_with_holes(&outer, &holes, 0.0, depth, op_id)?;
-        out.append_mesh(&solid);
+        add_glyph_solid(pieces, solid, op_id)?;
     }
+    Ok(())
+}
+
+/// Adds `solid` to `pieces`, joining it with every piece whose bounds it meets, so
+/// letters that run into the next one (script fonts) and crossing strokes inside one
+/// letter become one shell instead of overlapping shells.
+fn add_glyph_solid(
+    pieces: &mut Vec<PolyMesh>,
+    mut solid: PolyMesh,
+    op_id: u32,
+) -> Result<(), String> {
+    let mut bb = solid.aabb();
+    let mut i = 0;
+    while i < pieces.len() {
+        if pieces[i].aabb().overlaps(&bb, 0.0) {
+            let other = pieces.swap_remove(i);
+            solid = boolean_op(&other, &solid, BoolOp::Union, None, op_id)
+                .map_err(|e| format!("text3d: joining overlapping glyphs failed: {e}"))?;
+            bb = solid.aabb();
+            // The grown bounds may now meet a piece already passed.
+            i = 0;
+        } else {
+            i += 1;
+        }
+    }
+    pieces.push(solid);
     Ok(())
 }

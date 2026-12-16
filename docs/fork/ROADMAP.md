@@ -252,11 +252,14 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: investigate.
   Source: fork-survey-2026-12-08.
 
-- 💭 [FORMA-0015] **Re-implement strict self-intersection and metric inset from the jawaadalah fork.**
+- 📋 [FORMA-0015] **Re-implement strict self-intersection and metric inset from the jawaadalah fork.**
   The fork (based on v0.4.2) rejects self-intersecting shells in strict
   mode, makes inset(amt) a true distance, and refuses silent bad input
   to revolve and text3d (8 tests). Too old to merge; check upstream
   first, then rewrite and offer upstream.
+  2026-12-16: unblocked; first check what upstream main already does in
+  --strict (it now refuses self-intersecting shells), then port only the
+  gaps. Offer upstream as an issue, since PRs are off.
   **Layman:** Makes Sculta refuse broken shapes instead of quietly exporting them.
   Kind: feature.
   Source: fork-survey-2026-12-08.
@@ -270,12 +273,14 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: feature.
   Source: fork-survey-2026-12-08.
 
-- 💭 [FORMA-0017] **Add a triangle budget check and flat card shapes for game assets.**
+- 📋 [FORMA-0017] **Add a triangle budget check and flat card shapes for game assets.**
   Ideas from the goodsoftrecs fork: --max-tris fails an export over a
   triangle budget; card() and poly2d() make one-sided flat shapes for
   foliage and decals. Its code adds a T= field to every summary line
   (more tokens), so write our own. Vestige wants this for trees and
   plants (2026-12-08).
+  2026-12-16: our own design, nothing upstream blocks it, and Vestige
+  wants it.
   **Layman:** Helps keep game models within the size a game can draw quickly.
   Kind: feature.
   Source: fork-survey-2026-12-08.
@@ -289,9 +294,13 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: feature.
   Source: fork-survey-2026-12-08.
 
-- 💭 [FORMA-0019] **Take upstream PR #268, MCP tool descriptions under 800 tokens, once it merges.**
+- 📋 [FORMA-0019] **Take upstream PR #268, MCP tool descriptions under 800 tokens, once it merges.**
   Shorter tool descriptions and leaner default output (tags move to
   inspect). The author asked for a rebase.
+  2026-12-16: upstream turned off pull requests on 2026-12-15, so this
+  cannot "merge"; the PR head is still fetchable (refs/pull/N/head).
+  Port it ourselves: 266 added lines, base 486 commits behind main, so
+  rewrite against main rather than cherry-pick.
   **Layman:** Makes every AI call to Sculta cheaper.
   Kind: optimize.
   Source: fork-survey-2026-12-08.
@@ -312,9 +321,14 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: perf.
   Source: fork-survey-2026-12-08.
 
-- 💭 [FORMA-0022] **Take upstream PRs #200 and #240, exact booleans, once they merge.**
+- 📋 [FORMA-0022] **Take upstream PRs #200 and #240, exact booleans, once they merge.**
   #200: exact results for touching solids instead of nudged retries.
   #240: weld tiny seam cracks instead of returning an open surface.
+  2026-12-16: upstream turned off pull requests on 2026-12-15, so this
+  cannot "merge"; the PR head is still fetchable (refs/pull/N/head).
+  Port both: about 480 added lines in sculta-core. text3d now unions
+  overlapping glyphs with boolean_op, so exact touching results help it
+  too.
   **Layman:** Stops small cracks and errors where shapes are joined or cut.
   Kind: fix.
   Source: fork-survey-2026-12-08.
@@ -326,24 +340,35 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: feature.
   Source: fork-survey-2026-12-08.
 
-- 💭 [FORMA-0024] **Take upstream PRs #160 and #162, bigger and faster previews, once they merge.**
+- 📋 [FORMA-0024] **Take upstream PRs #160 and #162, bigger and faster previews, once they merge.**
   A configurable preview size limit with a warning, and multi-core
   rendering (8K renders about 3x faster). #162 is a draft.
+  2026-12-16: upstream turned off pull requests on 2026-12-15, so this
+  cannot "merge"; the PR head is still fetchable (refs/pull/N/head).
+  Port #160 (157 lines) now; #162 is a draft at 605 lines, take it only
+  if previews prove slow.
   **Layman:** Makes large preview pictures possible and quicker.
   Kind: perf.
   Source: fork-survey-2026-12-08.
 
-- 💭 [FORMA-0025] **Take upstream PR #136, refuse a repeated --out, once it merges.**
+- 📋 [FORMA-0025] **Take upstream PR #136, refuse a repeated --out, once it merges.**
   A repeated --out, --render or --draw exits 2 instead of silently
   dropping the first path. Port sooner if an agent trips on it.
+  2026-12-16: upstream turned off pull requests on 2026-12-15, so this
+  cannot "merge"; the PR head is still fetchable (refs/pull/N/head).
+  Port it ourselves: 49 lines in sculta-cli.
   **Layman:** Stops a mistyped command from quietly losing a file.
   Kind: fix.
   Source: fork-survey-2026-12-08.
 
-- 💭 [FORMA-0026] **Take the scene part and face caps from upstream PR #270 when upstream decides.**
+- 📋 [FORMA-0026] **Take the scene part and face caps from upstream PR #270 when upstream decides.**
   Caps on parts and faces per scene stop a script from using all the
   memory. The Blender bridge part of #270 is FORMA-0009; the rest
   clashes with our --root work.
+  2026-12-16: upstream turned off pull requests on 2026-12-15, so this
+  cannot "merge"; the PR head is still fetchable (refs/pull/N/head).
+  Port only the scene part and face caps from #270 now; upstream will
+  not decide on a PR.
   **Layman:** Stops one runaway model script from freezing the computer.
   Kind: security.
   Source: fork-survey-2026-12-08.
@@ -363,7 +388,7 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: fix.
   Source: fork-survey-2026-12-08.
 
-- 📋 [FORMA-0030] **Fix two text3d font gaps found on real system fonts.**
+- 🚧 [FORMA-0030] **Fix two text3d font gaps found on real system fonts.**
   Script fonts whose letters touch (Z003-MediumItalic.otf) fail the
   overlap check; union the glyphs or space them. Variable CJK fonts
   (NotoSansCJKjp-VF.otf, CFF2) gave "no visible glyphs": fixed 2026-12-15 by building ttf-parser with variable-fonts (tests/font_text3d.rs). From the
@@ -371,6 +396,10 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   so modern fonts space loosely; and holes are found by nesting depth
   only, so a same-winding contour inside another may be cut as a hole
   (unverified). All come from PR #209 itself; upstream has no font loading (PR #209 closed; PRs now disabled). Upstream issue #386 asks for it and lists the same gaps plus self-crossing contours and zero-width spikes.
+  2026-12-16: overlapping glyphs and strokes now joined, holes told
+  apart by winding (same-winding contour stays solid). Left: GPOS
+  kerning, self-crossing contours (の in Noto Sans CJK), zero-width
+  spikes.
   **Layman:** Makes joined-up handwriting fonts and Chinese or Japanese fonts work for 3D text.
   Kind: fix.
   Source: forma-0010-font-check-2026-12-08.
