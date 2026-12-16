@@ -1355,9 +1355,9 @@ fn text3d_falls_back_on_a_glyph_too_tangled_to_untangle() {
 #[test]
 fn text3d_untangling_work_is_bounded_per_text() {
     // 48 different {511/6} stars (about 2,500 crossings each, under the cut cap), so
-    // the per-glyph cache does not help: the text's one budget runs out and the rest
-    // keep their contours. A time lock only: 50M steps take well under a second, so a
-    // budget per glyph would pass too; what bounds the extruding is the point cap.
+    // the per-glyph cache does not help. A time lock only: the whole budget takes well
+    // under a second, so this cannot tell one budget per text from one per glyph
+    // (nonzero's unit test a_budget_carried_across_glyphs_runs_out pins the carrying).
     let chars: Vec<char> = ('a'..='z').chain('A'..='V').collect();
     let glyphs: Vec<SimpleGlyphSpec> = chars
         .iter()
@@ -1389,18 +1389,18 @@ fn text3d_counts_untangled_points_against_the_text_cap() {
 
 #[test]
 fn text3d_refuses_a_glyph_untangled_past_the_contour_cap() {
-    // A comb of 250 teeth crossed by one bar: untangling cuts it into about 250 loops,
-    // past the 128-contour cap, which must hold for the untangled glyph too.
+    // A comb of 200 teeth crossed by one bar: untangling cuts it into about 200 loops
+    // (about 1,600 points, under the point cap), past the 128-contour cap.
     let mut comb: Vec<TtfPt> = vec![(0, 0, true)];
-    for t in 0..250i16 {
+    for t in 0..200i16 {
         let x = 10 + 2 * t;
         comb.extend([(x, 0, true), (x, 600, true), (x + 1, 600, true), (x + 1, 0, true)]);
     }
-    comb.push((520, 0, true));
-    comb.push((520, -10, true));
+    comb.push((420, 0, true));
+    comb.push((420, -10, true));
     comb.push((0, -10, true));
     let comb: Vec<TtfPt> = comb.into_iter().rev().collect();
-    let bar = vec![(0, 300, true), (0, 310, true), (520, 310, true), (520, 300, true)];
+    let bar = vec![(0, 300, true), (0, 310, true), (420, 310, true), (420, 300, true)];
     let font = build_minimal_ttf(&[SimpleGlyphSpec { ch: 'x', advance: 700, contours: vec![comb, bar] }]);
     let start = std::time::Instant::now();
     let r = make_text_3d_with_font("x", 7.0, 1.0, &font, 1);

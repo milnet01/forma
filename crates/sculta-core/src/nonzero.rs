@@ -109,7 +109,7 @@ struct Grid {
 }
 
 impl Grid {
-    /// Spends a step per cell a piece is put in.
+    /// Spends a step per cell made and per cell a piece is put in.
     fn new(lines: &[(Pt, Pt)], steps: &mut u64) -> Option<Self> {
         let (mut lo, mut hi) = ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN));
         let mut total = 0.0;
@@ -123,6 +123,7 @@ impl Grid {
         let cell = (total / lines.len().max(1) as f64).max(span / 512.0);
         let cols = ((hi.0 - lo.0) / cell) as usize + 1;
         let rows = ((hi.1 - lo.1) / cell) as usize + 1;
+        spend(steps, (cols * rows) as u64)?;
         let mut grid = Self { origin: lo, cell, cols, rows, cells: vec![Vec::new(); cols * rows] };
         for (i, &(a, b)) in lines.iter().enumerate() {
             let (c0, r0) = grid.at((a.0.min(b.0), a.1.min(b.1)));
@@ -368,6 +369,25 @@ mod tests {
         loops.sort();
         assert_eq!(loops, [[0, 1, 2]].map(|l| l.map(k).to_vec()));
         assert_eq!(split_at_repeats([7, 8, 9].map(k).to_vec()), [[7, 8, 9].map(k).to_vec()]);
+    }
+
+    #[test]
+    fn the_rest_of_a_split_loop_wraps_round_the_start() {
+        // 5 0 1 2 0 6 7: cut at the two 0s, the rest runs 0 6 7 and back round to 5.
+        let mut loops = split_at_repeats([5, 0, 1, 2, 0, 6, 7].map(k).to_vec());
+        loops.sort();
+        assert_eq!(loops, vec![[0, 1, 2].map(k).to_vec(), [0, 6, 7, 5].map(k).to_vec()]);
+    }
+
+    #[test]
+    fn a_budget_carried_across_glyphs_runs_out() {
+        // text3d passes one budget to every glyph: what one spends, the next lacks.
+        let bow = vec![(0.0, 0.0), (6.0, 6.0), (6.0, 0.0), (0.0, 6.0)];
+        let mut steps = super::MAX_TEXT_STEPS;
+        assert!(super::untangle(std::slice::from_ref(&bow), 1e-3, &mut steps).is_some());
+        let one = super::MAX_TEXT_STEPS - steps;
+        steps = one - 1;
+        assert!(super::untangle(&[bow], 1e-3, &mut steps).is_none());
     }
 }
 
