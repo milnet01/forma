@@ -737,6 +737,41 @@ fn assert_plate(outer: &[(f64, f64)], holes: &[Vec<(f64, f64)>], label: &str) {
     assert!((inv.volume - want).abs() < 1e-6 * want.max(1.0), "{label}: volume {} vs {want}", inv.volume);
 }
 
+/// FORMA-0036: outlines that touch themselves or their holes. Each must come out closed,
+/// with no edge shared by more than two faces, and as much solid as the outline encloses.
+fn assert_touching_plate(outer: &[(f64, f64)], holes: &[Vec<(f64, f64)>], area: f64, label: &str) {
+    use sculta_core::curves::make_extrude_2d_with_holes;
+    let m = make_extrude_2d_with_holes(outer, holes, 0.0, 1.0, 1).unwrap_or_else(|e| panic!("{label}: {e}"));
+    let inv = sculta_core::MeshInvariants::compute(&m);
+    assert!(inv.watertight && inv.non_manifold_edges == 0, "{label}: {inv:?}");
+    assert!((inv.volume - area).abs() < 1e-9 * area, "{label}: volume {} vs {area}", inv.volume);
+}
+
+#[test]
+fn forma_0036_outlines_that_touch_extrude_closed() {
+    // clacon.ttf '©': the ring's hole meets the outline at its four inner corners.
+    assert_touching_plate(
+        &[(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (6.0, 0.0), (6.0, 1.0), (7.0, 1.0), (7.0, 9.0), (6.0, 9.0), (6.0, 10.0), (1.0, 10.0), (1.0, 9.0), (0.0, 9.0)],
+        &[vec![(1.0, 1.0), (6.0, 1.0), (6.0, 9.0), (1.0, 9.0)]],
+        66.0 - 40.0,
+        "ring touching its hole",
+    );
+    // The 'C' inside it: one outline passing (3, 7) and (3, 3) twice.
+    assert_touching_plate(
+        &[(2.0, 7.0), (3.0, 7.0), (3.0, 8.0), (5.0, 8.0), (5.0, 7.0), (3.0, 7.0), (3.0, 3.0), (5.0, 3.0), (5.0, 2.0), (3.0, 2.0), (3.0, 3.0), (2.0, 3.0)],
+        &[],
+        8.0,
+        "outline touching itself",
+    );
+    // SyrCOM 'x': a hole sharing two edges with the outline cuts that corner off.
+    assert_touching_plate(
+        &[(0.0, 0.0), (5.0, 0.0), (10.0, 0.0), (10.0, 5.0), (10.0, 10.0), (0.0, 10.0)],
+        &[vec![(5.0, 0.0), (10.0, 0.0), (10.0, 5.0)]],
+        100.0 - 12.5,
+        "hole sharing edges",
+    );
+}
+
 #[test]
 fn issue_184_hole_bridge_never_runs_through_its_own_hole() {
     // The closest outer vertex (-1, 5) is straight left of the diamond, so a bridge to it would

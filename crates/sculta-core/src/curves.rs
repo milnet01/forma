@@ -141,90 +141,160 @@ fn ear_clip_2d(poly: &[(f64, f64)], indices: &[usize]) -> Vec<[usize; 3]> {
 ///
 /// As in earcut, the search resumes at the corner after the last ear cut instead of
 /// restarting at the first corner, so a thin wall costs O(n^2) rather than O(n^3).
-/// A crafted outline can still cost more: past the budget the result is empty, which
-/// every caller reads as "could not triangulate", rather than guessed triangles.
+/// When no corner is an ear, it cuts a zero-area corner, else splits the outline
+/// along a diagonal that stays inside it; it never cuts an unchecked triangle, which
+/// could cover ground outside the outline. Past the work budget, or with no such
+/// diagonal, the result is empty, which every caller reads as "could not triangulate".
 fn ear_clip_2d_counted(poly: &[(f64, f64)], indices: &[usize]) -> (Vec<[usize; 3]>, u64) {
-    let mut steps: u64 = 0;
     let n = poly.len() as u64;
-    let budget = 8 * n * n + 64;
-    let mut rem: Vec<usize> = (0..poly.len()).collect();
+    let mut work = ClipWork { poly, indices, steps: 0, budget: 8 * n * n + 64 };
     let mut tris = Vec::with_capacity(poly.len().saturating_sub(2));
-    let mut guard = poly.len() * poly.len() + 16;
-    let mut start = 0usize;
-    while rem.len() > 3 && guard > 0 {
-        guard -= 1;
-        let m = rem.len();
-        let mut clipped = false;
-        for off in 0..m {
-            if steps >= budget {
-                return (Vec::new(), steps);
-            }
-            let i = (start + off) % m;
-            let ip = rem[(i + m - 1) % m];
-            let ic = rem[i];
-            let inx = rem[(i + 1) % m];
-            let a = poly[ip];
-            let b = poly[ic];
-            let c = poly[inx];
-            steps += 1;
-            if cross2d(a, b, c) <= 1e-11 {
-                continue;
-            }
-            let mut has_inside = false;
-            for &k in &rem {
-                steps += 1;
-                if k == ip || k == ic || k == inx { continue; }
-                let pk = poly[k];
-                // Ignore bridge duplicate coordinates
-                if (pk.0 - a.0).abs() < 1e-10 && (pk.1 - a.1).abs() < 1e-10 { continue; }
-                if (pk.0 - b.0).abs() < 1e-10 && (pk.1 - b.1).abs() < 1e-10 { continue; }
-                if (pk.0 - c.0).abs() < 1e-10 && (pk.1 - c.1).abs() < 1e-10 { continue; }
-                if pt_in_tri_2d(pk, a, b, c) {
-                    has_inside = true;
-                    break;
-                }
-            }
-            if !has_inside {
-                if indices[ip] != indices[ic] && indices[ic] != indices[inx] && indices[inx] != indices[ip] {
-                    tris.push([indices[ip], indices[ic], indices[inx]]);
-                }
-                rem.remove(i);
-                // Both neighbours of the cut corner may have become ears; start at
-                // the one before it, so the sweep stays where the outline changed.
-                start = (i + rem.len() - 1) % rem.len();
-                clipped = true;
-                break;
-            }
+    let mut loops: Vec<Vec<usize>> = vec![(0..poly.len()).collect()];
+    while let Some(mut rem) = loops.pop() {
+        if !work.clip_ears(&mut rem, &mut tris) {
+            return (Vec::new(), work.steps);
         }
-        if !clipped {
-            // Degenerate/collinear fallback: clip best positive-area corner
-            steps += m as u64;
-            let mut best_i = 0usize;
-            let mut best_a = -1e30;
-            for i in 0..m {
-                let a = cross2d(poly[rem[(i + m - 1) % m]], poly[rem[i]], poly[rem[(i + 1) % m]]);
-                if a > best_a {
-                    best_a = a;
-                    best_i = i;
-                }
-            }
-            let ip = rem[(best_i + m - 1) % m];
-            let ic = rem[best_i];
-            let inx = rem[(best_i + 1) % m];
-            if indices[ip] != indices[ic] && indices[ic] != indices[inx] && indices[inx] != indices[ip] {
-                tris.push([indices[ip], indices[ic], indices[inx]]);
-            }
-            rem.remove(best_i);
-            start = best_i % rem.len();
+        if rem.len() > 3 {
+            let Some((i, j)) = work.inside_diagonal(&rem) else {
+                return (Vec::new(), work.steps);
+            };
+            let mut other: Vec<usize> = rem[j..].to_vec();
+            other.extend_from_slice(&rem[..=i]);
+            rem.truncate(j + 1);
+            rem.drain(..i);
+            loops.push(other);
+            loops.push(rem);
+            continue;
+        }
+        if rem.len() == 3 {
+            work.push_tri(&mut tris, rem[0], rem[1], rem[2]);
         }
     }
-    if rem.len() == 3 {
-        let (a, b, c) = (indices[rem[0]], indices[rem[1]], indices[rem[2]]);
+    (tris, work.steps)
+}
+
+/// The polygon, its caller indices and the work counted against the budget, shared by
+/// the loops `ear_clip_2d_counted` splits the outline into.
+struct ClipWork<'a> {
+    poly: &'a [(f64, f64)],
+    indices: &'a [usize],
+    steps: u64,
+    budget: u64,
+}
+
+impl ClipWork<'_> {
+    fn push_tri(&self, tris: &mut Vec<[usize; 3]>, a: usize, b: usize, c: usize) {
+        let (a, b, c) = (self.indices[a], self.indices[b], self.indices[c]);
         if a != b && b != c && c != a {
             tris.push([a, b, c]);
         }
     }
-    (tris, steps)
+
+    /// Whether any corner of `rem` other than `ip`, `ic`, `inx` lies in their triangle.
+    fn has_point_inside(&mut self, rem: &[usize], ip: usize, ic: usize, inx: usize) -> bool {
+        let (a, b, c) = (self.poly[ip], self.poly[ic], self.poly[inx]);
+        for &k in rem {
+            self.steps += 1;
+            if k == ip || k == ic || k == inx {
+                continue;
+            }
+            let pk = self.poly[k];
+            // Ignore bridge duplicate coordinates
+            if (pk.0 - a.0).abs() < 1e-10 && (pk.1 - a.1).abs() < 1e-10 { continue; }
+            if (pk.0 - b.0).abs() < 1e-10 && (pk.1 - b.1).abs() < 1e-10 { continue; }
+            if (pk.0 - c.0).abs() < 1e-10 && (pk.1 - c.1).abs() < 1e-10 { continue; }
+            if pt_in_tri_2d(pk, a, b, c) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Cuts ears from `rem` until three corners remain or none can be cut safely.
+    /// A corner is cut if it is an ear, or failing that if its triangle has no area
+    /// and holds no other corner. Returns false once the budget is spent.
+    fn clip_ears(&mut self, rem: &mut Vec<usize>, tris: &mut Vec<[usize; 3]>) -> bool {
+        let mut start = 0usize;
+        while rem.len() > 3 {
+            let m = rem.len();
+            let corner = |rem: &[usize], i: usize| (rem[(i + m - 1) % m], rem[i], rem[(i + 1) % m]);
+            let mut cut = None;
+            for off in 0..m {
+                if self.steps >= self.budget {
+                    return false;
+                }
+                let i = (start + off) % m;
+                let (ip, ic, inx) = corner(rem, i);
+                self.steps += 1;
+                if cross2d(self.poly[ip], self.poly[ic], self.poly[inx]) > 1e-11
+                    && !self.has_point_inside(rem, ip, ic, inx)
+                {
+                    cut = Some(i);
+                    break;
+                }
+            }
+            if cut.is_none() {
+                for i in 0..m {
+                    if self.steps >= self.budget {
+                        return false;
+                    }
+                    let (ip, ic, inx) = corner(rem, i);
+                    self.steps += 1;
+                    if cross2d(self.poly[ip], self.poly[ic], self.poly[inx]).abs() <= 1e-11
+                        && !self.has_point_inside(rem, ip, ic, inx)
+                    {
+                        cut = Some(i);
+                        break;
+                    }
+                }
+            }
+            let Some(i) = cut else { return true };
+            let (ip, ic, inx) = corner(rem, i);
+            self.push_tri(tris, ip, ic, inx);
+            rem.remove(i);
+            // Both neighbours of the cut corner may have become ears; start at
+            // the one before it, so the sweep stays where the outline changed.
+            start = (i + rem.len() - 1) % rem.len();
+        }
+        true
+    }
+
+    /// Positions `(i, j)`, `i < j`, of two corners of `rem` joined by a diagonal that
+    /// runs inside the outline, crossing and touching no edge (earcut's split).
+    fn inside_diagonal(&mut self, rem: &[usize]) -> Option<(usize, usize)> {
+        let m = rem.len();
+        let p = |i: usize| self.poly[rem[i % m]];
+        let ring: Vec<(f64, f64)> = rem.iter().map(|&k| self.poly[k]).collect();
+        let same = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs() < 1e-10 && (a.1 - b.1).abs() < 1e-10;
+        for i in 0..m {
+            for j in i + 2..m {
+                if i == 0 && j == m - 1 {
+                    continue;
+                }
+                self.steps += m as u64;
+                if self.steps >= self.budget {
+                    return None;
+                }
+                let (a, b) = (p(i), p(j));
+                if same(a, b)
+                    || !locally_inside_2d(p(i + m - 1), a, p(i + 1), b)
+                    || !locally_inside_2d(p(j + m - 1), b, p(j + 1), a)
+                {
+                    continue;
+                }
+                let blocked = (0..m).any(|k| {
+                    let (e0, e1) = (p(k), p(k + 1));
+                    segs_properly_intersect(a, b, e0, e1)
+                        || (!same(e0, a) && !same(e0, b) && pt_on_open_seg_2d(e0, a, b))
+                });
+                let mid = ((a.0 + b.0) * 0.5, (a.1 + b.1) * 0.5);
+                if !blocked && pt_in_poly_2d(mid, &ring) {
+                    return Some((i, j));
+                }
+            }
+        }
+        None
+    }
 }
 
 /// Ray-casting point-in-polygon test in 2D (even-odd rule).
@@ -450,6 +520,121 @@ pub fn make_extrude_2d_with_holes(
         holes.push(hv);
     }
 
+    let mut out: Option<PolyMesh> = None;
+    for (piece, piece_holes) in split_at_touch_points(outer, holes) {
+        let solid = extrude_oriented(&piece, &piece_holes, z_lo, z_hi, op_id)?;
+        match &mut out {
+            Some(m) => m.append_mesh(&solid),
+            None => out = Some(solid),
+        }
+    }
+    out.ok_or_else(|| "extrude2d: outline has no area".into())
+}
+
+type Pt2 = (f64, f64);
+
+/// Cuts a counter-clockwise outline with clockwise holes into pieces that meet only at
+/// points, each to be extruded as its own closed shell. Pixel fonts draw a ring whose
+/// hole meets it at corners ('©' in clacon.ttf) and outlines that touch themselves;
+/// as one shell those need edges shared by four faces, and ear clipping across such a
+/// point can cut a hole's corner as if it were solid. A hole sharing a vertex with the
+/// outline is spliced in there, then the outline is cut where it passes one point twice
+/// and both sides enclose area. An outline that touches nothing comes back whole.
+fn split_at_touch_points(outer: Vec<Pt2>, mut holes: Vec<Vec<Pt2>>) -> Vec<(Vec<Pt2>, Vec<Vec<Pt2>>)> {
+    let key = |p: Pt2| ((p.0 + 0.0).to_bits(), (p.1 + 0.0).to_bits());
+    let mut ring = outer;
+    loop {
+        let at: std::collections::HashMap<(u64, u64), usize> =
+            ring.iter().enumerate().map(|(i, &p)| (key(p), i)).collect();
+        let found = holes.iter().enumerate().find_map(|(hi, h)| {
+            h.iter().enumerate().find_map(|(q, &hp)| at.get(&key(hp)).map(|&p| (hi, p, q)))
+        });
+        let Some((hi, p, q)) = found else { break };
+        let h = holes.swap_remove(hi);
+        let hn = h.len();
+        // Enter the hole where it meets the outline, go once round it, and leave there.
+        let mut spliced = Vec::with_capacity(ring.len() + hn);
+        spliced.extend_from_slice(&ring[..=p]);
+        spliced.extend((1..=hn).map(|k| h[(q + k) % hn]));
+        spliced.extend_from_slice(&ring[p + 1..]);
+        ring = drop_spikes(spliced);
+    }
+
+    // Each split costs a pass over the loop per repeated point, so a crafted outline is
+    // bounded like ear clipping: past the budget the rest stays whole.
+    let n = ring.len() as u64;
+    let mut budget = 8 * n * n + 64;
+    let mut pieces = Vec::new();
+    let mut todo = vec![ring];
+    'loops: while let Some(r) = todo.pop() {
+        let mut seen: std::collections::HashMap<(u64, u64), Vec<usize>> = std::collections::HashMap::new();
+        for j in 0..r.len() {
+            let earlier = seen.entry(key(r[j])).or_default();
+            for &i in earlier.iter() {
+                if budget < r.len() as u64 {
+                    break;
+                }
+                budget -= r.len() as u64;
+                let inner = &r[i..j];
+                let rest: Vec<Pt2> = r[j..].iter().chain(&r[..i]).copied().collect();
+                if poly_area_2d(inner) > 0.0 && poly_area_2d(&rest) > 0.0 {
+                    todo.push(inner.to_vec());
+                    todo.push(rest);
+                    continue 'loops;
+                }
+            }
+            earlier.push(j);
+        }
+        pieces.push(r);
+    }
+
+    // A hole goes with the piece around it; one inside none stays with the first, as
+    // an unsplit outline would take it.
+    let mut out: Vec<(Vec<Pt2>, Vec<Vec<Pt2>>)> = pieces.into_iter().map(|p| (p, Vec::new())).collect();
+    for h in holes {
+        let k = out.iter().position(|(p, _)| pt_in_poly_2d(h[0], p)).unwrap_or(0);
+        out[k].1.push(h);
+    }
+    out
+}
+
+/// `ring` without its zero-width spikes: a run out and straight back along the same
+/// points (`x, y, x` becomes `x`). A hole spliced in where it shares edges with the
+/// outline leaves one along each shared stretch, and removing them cuts the hole out.
+fn drop_spikes(ring: Vec<Pt2>) -> Vec<Pt2> {
+    let mut out: Vec<Pt2> = Vec::with_capacity(ring.len());
+    for p in ring {
+        if out.last() == Some(&p) {
+            continue;
+        }
+        if out.len() >= 2 && out[out.len() - 2] == p {
+            out.pop();
+            continue;
+        }
+        out.push(p);
+    }
+    // The same across the seam between the last point and the first.
+    loop {
+        let n = out.len();
+        if (n >= 2 && out[n - 1] == out[0]) || (n >= 3 && out[n - 2] == out[0]) {
+            out.pop();
+        } else if n >= 3 && out[n - 1] == out[1] {
+            out.remove(0);
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+/// `make_extrude_2d_with_holes` for one piece: `outer` counter-clockwise, `holes` clockwise.
+fn extrude_oriented(
+    outer: &[Pt2],
+    holes: &[Vec<Pt2>],
+    z_lo: f64,
+    z_hi: f64,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
     // Add all bottom and top vertices directly to PolyMesh
     let mut m = PolyMesh::new();
     let mut bot_loops: Vec<Vec<usize>> = Vec::with_capacity(1 + holes.len());
@@ -464,10 +649,10 @@ pub fn make_extrude_2d_with_holes(
         }
         (bl, tl)
     };
-    let (ob, ot) = add_loop(&outer);
+    let (ob, ot) = add_loop(outer);
     bot_loops.push(ob);
     top_loops.push(ot);
-    for h in &holes {
+    for h in holes {
         let (hb, ht) = add_loop(h);
         bot_loops.push(hb);
         top_loops.push(ht);
@@ -497,7 +682,7 @@ pub fn make_extrude_2d_with_holes(
         .collect();
     hole_order.sort_by(|a, b| b.2.total_cmp(&a.2));
 
-    let mut stitched_pts: Vec<(f64, f64)> = outer.clone();
+    let mut stitched_pts: Vec<(f64, f64)> = outer.to_vec();
     let mut stitched_top: Vec<usize> = top_loops[0].clone();
     let mut stitched_bot: Vec<usize> = bot_loops[0].clone();
 
@@ -509,7 +694,7 @@ pub fn make_extrude_2d_with_holes(
         let h_top = &top_loops[hi + 1];
         let h_bot = &bot_loops[hi + 1];
         let pend: Vec<&[(f64, f64)]> = pending.iter().map(|&p| holes[p].as_slice()).collect();
-        let best_oi = choose_hole_bridge(&stitched_pts, h_pts, h_start, &pend, &outer, &all_holes);
+        let best_oi = choose_hole_bridge(&stitched_pts, h_pts, h_start, &pend, outer, &all_holes);
         let sn = stitched_pts.len();
 
         // Splice hole loop (starting at h_start) into stitched polygon at best_oi
@@ -708,5 +893,15 @@ mod tests {
         let idx: Vec<usize> = (0..n).collect();
         let (tris, _) = ear_clip_2d_counted(&poly, &idx);
         assert_eq!(tris.len(), n - 2);
+    }
+
+    // FORMA-0036: with no ear left, the old fallback cut the widest corner unchecked,
+    // which can lie outside the outline. A clockwise square has no ear, and every
+    // triangle cut from it is outside, so nothing may come back.
+    #[test]
+    fn ear_clip_cuts_no_triangle_it_cannot_check() {
+        let cw = [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)];
+        let (tris, _) = ear_clip_2d_counted(&cw, &[0, 1, 2, 3]);
+        assert!(tris.is_empty(), "cut {tris:?} from a clockwise square");
     }
 }

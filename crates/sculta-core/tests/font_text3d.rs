@@ -679,3 +679,32 @@ fn text3d_unions_glyphs_and_strokes_that_overlap() {
         );
     }
 }
+
+// FORMA-0036: SyrCOM fonts draw extra contours that share edges with the main
+// outline. One wound against it cuts that corner off (non-zero fill), and the
+// letter must stay one closed solid.
+#[test]
+fn text3d_contours_sharing_edges_with_the_outline_stay_one_solid() {
+    let font = build_minimal_ttf(&[SimpleGlyphSpec {
+        ch: 'x',
+        advance: 700,
+        contours: vec![
+            vec![
+                (0, 0, true),
+                (0, 700, true),
+                (600, 700, true),
+                (600, 300, true),
+                (600, 0, true),
+                (300, 0, true),
+            ],
+            vec![(300, 0, true), (600, 0, true), (600, 300, true)],
+        ],
+    }]);
+    // The builder sets a 700-unit cap height, so height 7 makes 1 unit = 0.01.
+    let mesh = make_text_3d_with_font("x", 7.0, 1.0, &font, 1).unwrap_or_else(|e| panic!("{e}"));
+    let inv = MeshInvariants::compute(&mesh);
+    assert!(inv.watertight && inv.non_manifold_edges == 0, "{inv:?}");
+    assert_eq!(inv.components, 1, "{inv:?}");
+    let want = (600.0 * 700.0 - 300.0 * 300.0 / 2.0) * 1e-4;
+    assert!((inv.volume - want).abs() < want * 1e-6, "volume {} != {want}", inv.volume);
+}
