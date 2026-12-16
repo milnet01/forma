@@ -1,6 +1,6 @@
 <!-- ants-roadmap-format: 1 -->
 <!-- Generated from the Ants Terminal roadmap store. Edit it with roadmap_log; hand edits are discarded by the next write. -->
-<!-- ants-roadmap-id-high-water: FORMA=37 -->
+<!-- ants-roadmap-id-high-water: FORMA=40 -->
 # Forma (fork) — Roadmap
 
 Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.md`.
@@ -440,11 +440,18 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: refactor.
   Source: upstream merge, 2026-12-09.
 
-- 📋 [FORMA-0034] **Bound ear_clip_simple in sculta-cad STEP import the way ear_clip_2d now is.**
+- ✅ [FORMA-0034] **Bound ear_clip_simple in sculta-cad STEP import the way ear_clip_2d now is.**
   crates/sculta-cad/src/step_import.rs ear_clip_simple has the same
   restart-from-the-first-corner ear search, O(n^3) on a crafted face.
   Resume after the last cut and refuse past an n^2 budget, as
   curves.rs ear_clip_2d does since FORMA-0031.
+  Shipped 2026-12-16, pushed at 63d2cc9 (21d88ef, 63d2cc9):
+  ear_clip_simple is gone; STEP planar faces keep their linear
+  nearest-corner hole bridging and clip with sculta-core ear_clip_2d
+  (pub). A 4000-point crafted face went from 9.7 s to under 1 s. Review
+  (review-code --single) found that routing through core
+  triangulate_polygon_with_holes_2d made an 800-hole face take 4.6 s, so
+  63d2cc9 kept STEP bridging.
   **Layman:** Stops a deliberately awkward CAD file from freezing Sculta on import.
   Kind: security.
   Source: hearth-review-2026-12-16.
@@ -501,3 +508,31 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   **Layman:** Stops a deliberately tangled letter shape from making Sculta hang for minutes.
   Kind: security.
   Source: forma-0030-review-2026-12-16.
+
+- 📋 [FORMA-0038] **Bound the hole bridging in sculta-core triangulate_polygon_with_holes_2d.**
+  choose_hole_bridge scans every stitched corner against every edge per hole,
+  outside the ear-clip budget: about H*N^2. Measured 2026-12-16 through a
+  STEP test face: 800 four-point holes took 4.6 s, 200 took 0.1 s. It
+  serves extrude2d, text3d, ops, deform and remesh. Use earcut's ray-cast
+  bridge (linear per hole) and rerun the 479-font sweep.
+  **Layman:** Stops a shape with hundreds of holes from freezing Sculta.
+  Kind: security.
+  Source: review-code-2026-12-16.
+
+- 📋 [FORMA-0039] **Cap the points per planar face in sculta-cad STEP import.**
+  ear_clip_2d's budget is 8n^2; collect_face_loops caps nothing, so a face
+  of 2.5e5 points could run about 3e10 steps (review estimate, not
+  measured). Skip a face past a cap and count it in skipped_faces, as
+  text3d caps glyph points.
+  **Layman:** Stops one enormous flat face in a CAD file from stalling the import for minutes.
+  Kind: security.
+  Source: review-code-2026-12-16.
+
+- 📋 [FORMA-0040] **Pick the largest loop as outer when a STEP face has no FACE_OUTER_BOUND.**
+  tessellate_planar_face takes loop 0 as outer when no bound is flagged
+  outer (ISO 10303-42 allows this), so a hole listed first becomes the
+  outer loop. Choose the loop with the largest projected area. Found by
+  the FORMA-0034 review; pre-dates it.
+  **Layman:** Imports some valid CAD faces correctly instead of as wrong or missing triangles.
+  Kind: fix.
+  Source: review-code-2026-12-16.
