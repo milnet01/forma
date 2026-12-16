@@ -21,6 +21,8 @@ if [[ -z ${CI:-} ]]; then
         exec env SCULTA_GATE_INNER=1 quiet-machine run "sculta local CI" -- "$PWD/scripts/local-ci.sh" "$@"
     fi
     export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-4}
+    # Tests that read an installed font fail here instead of skipping.
+    export SCULTA_REQUIRE_SYSTEM_FONTS=1
 fi
 
 step_clippy() {

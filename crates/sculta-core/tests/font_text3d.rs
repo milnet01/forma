@@ -569,11 +569,16 @@ fn scene_load_asset_bytes_refuses_a_file_over_the_size_cap() {
 }
 
 // FORMA-0030: a CFF2 (variable OpenType) font, as CJK system fonts ship, must
-// give outlines. Uses an installed font, so it skips where that font is missing.
+// give outlines. Uses an installed font (openSUSE's path), so it skips where that
+// font is missing, unless SCULTA_REQUIRE_SYSTEM_FONTS is set, as local CI sets it.
 #[test]
 fn text3d_reads_cff2_variable_font_outlines() {
     let path = "/usr/share/fonts/truetype/NotoSansCJKjp-VF.otf";
     let Ok(bytes) = std::fs::read(path) else {
+        assert!(
+            std::env::var_os("SCULTA_REQUIRE_SYSTEM_FONTS").is_none(),
+            "{path} not installed and SCULTA_REQUIRE_SYSTEM_FONTS is set"
+        );
         eprintln!("skipped: {path} not installed");
         return;
     };
