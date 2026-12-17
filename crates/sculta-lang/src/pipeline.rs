@@ -638,7 +638,9 @@ fn warn_if_outside_unit(scene: &mut Scene, ctx: &str, param: &str, values: &[f32
         (format!("({})", show(values)), format!("({})", show(&clamped)))
     };
     let hint = match param {
-        "color" if values.iter().any(|&v| v > 1.0) => "; divide 0-255 values by 255",
+        "color" | "low" | "high" | "shadow" if values.iter().any(|&v| v > 1.0) => {
+            "; divide 0-255 values by 255"
+        }
         "emissive" if values.iter().any(|&v| v > 1.0) => "; use emissive_strength= for a brighter glow",
         _ => "",
     };
@@ -4299,14 +4301,27 @@ impl<'a> Parser<'a> {
             }
             "vcolor" | "bake_color" => {
                 let mut params = sculta_core::ops::VColorParams::default();
+                // op_vcolor clamps each vertex colour to 0..1; say so when a value it uses is
+                // outside it. A gradient replaces color=, and shadow= uses no alpha.
+                let gradient = kw.contains_key("low") || kw.contains_key("high");
+                let mut rgba_arg = |v: &Val, name: &str, used: usize| -> Result<[f32; 4], String> {
+                    let c = v.as_rgba(&ctx)?;
+                    if used > 0 {
+                        warn_if_outside_unit(self.scene, &ctx, name, &c[..3]);
+                    }
+                    if used > 3 {
+                        warn_if_outside_unit(self.scene, &ctx, &format!("{name} alpha"), &c[3..]);
+                    }
+                    Ok(c)
+                };
                 if let Some(cv) = kw.get("color").or_else(|| pos.first()) {
-                    params.color = Some(cv.as_rgba(&ctx)?);
+                    params.color = Some(rgba_arg(cv, "color", if gradient { 0 } else { 4 })?);
                 }
                 if let Some(lv) = kw.get("low") {
-                    params.low = Some(lv.as_rgba(&ctx)?);
+                    params.low = Some(rgba_arg(lv, "low", 4)?);
                 }
                 if let Some(hv) = kw.get("high") {
-                    params.high = Some(hv.as_rgba(&ctx)?);
+                    params.high = Some(rgba_arg(hv, "high", 4)?);
                 }
                 if params.low.is_some() != params.high.is_some() {
                     return Err(format!(
@@ -4326,7 +4341,7 @@ impl<'a> Parser<'a> {
                     params.sun = Some(sv.as_vec3(&ctx)?);
                 }
                 if let Some(shv) = kw.get("shadow") {
-                    params.shadow = Some(shv.as_rgba(&ctx)?);
+                    params.shadow = Some(rgba_arg(shv, "shadow", 3)?);
                 }
                 if let Some(av) = kw.get("ambient") {
                     params.ambient = av.as_num(&ctx)? as f32;

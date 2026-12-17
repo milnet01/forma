@@ -128,3 +128,37 @@ fn text3d_built_in_font_warns_that_lowercase_becomes_capitals() {
     let obs = eval_script(&mut scene, Dialect::Pipe, r#"a = text3d("HELLO 5", height=10, depth=2)"#).unwrap();
     assert!(obs.warnings.is_empty(), "{:?}", obs.warnings);
 }
+
+#[test]
+fn out_of_range_vertex_colours_warn_when_clamped() {
+    // vcolor() clamps each vertex colour to 0..1; a 0-255 value now says so, as mat() does.
+    // A colour it ignores (shadow alpha, color= under a gradient) stays silent.
+    let mut scene = Scene::new();
+    let obs = eval_script(
+        &mut scene,
+        Dialect::Pipe,
+        r#"a = box(1, 1, 1) | vcolor((255, 128, 0))
+b = box(1, 1, 1, at=(3, 0, 0)) | vcolor(low=(0, 0, 0, 2), high=(1, 1, 300), shadow=(-1, 0, 0), sun=(0, 0, 1))"#,
+    )
+    .unwrap();
+    let w = obs.warnings.join(" | ");
+    for needle in [
+        "vcolor(): color=(255, 128, 0) clamped to (1, 1, 0) (supported range 0..1; divide 0-255 values by 255)",
+        "low alpha=2 clamped to 1",
+        "high=(1, 1, 300) clamped to (1, 1, 1) (supported range 0..1; divide 0-255 values by 255)",
+        "shadow=(-1, 0, 0) clamped to (0, 0, 0) (supported range 0..1)",
+    ] {
+        assert!(w.contains(needle), "missing {needle:?} in {w}");
+    }
+
+    let mut scene = Scene::new();
+    let obs = eval_script(
+        &mut scene,
+        Dialect::Pipe,
+        r#"a = box(1, 1, 1) | vcolor(color=(1, 0.5, 0, 1))
+b = box(1, 1, 1, at=(3, 0, 0)) | vcolor(low=(0, 0, 0), high=(1, 1, 1), shadow=(0, 0, 0.2, 5))
+c = box(1, 1, 1, at=(6, 0, 0)) | bake_color(color=(255, 0, 0), low=(0, 0, 0), high=(1, 1, 1))"#,
+    )
+    .unwrap();
+    assert!(obs.warnings.is_empty(), "{:?}", obs.warnings);
+}
