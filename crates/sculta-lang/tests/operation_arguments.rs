@@ -115,3 +115,16 @@ b = box(1, 1, 1, at=(3, 0, 0)) | color(0, 0, 1, alpha=1)"#,
     .unwrap();
     assert!(obs.warnings.is_empty(), "{:?}", obs.warnings);
 }
+
+#[test]
+fn text3d_built_in_font_warns_that_lowercase_becomes_capitals() {
+    // #765: the built-in 5x7 font has capitals only, so "Hello" is drawn as HELLO.
+    let mut scene = Scene::new();
+    let obs = eval_script(&mut scene, Dialect::Pipe, r#"a = text3d("5 mm", height=10, depth=2)"#).unwrap();
+    let w = obs.warnings.join(" | ");
+    assert!(w.contains("text3d(): lowercase letters in \"5 mm\" are drawn as capitals"), "{w}");
+
+    let mut scene = Scene::new();
+    let obs = eval_script(&mut scene, Dialect::Pipe, r#"a = text3d("HELLO 5", height=10, depth=2)"#).unwrap();
+    assert!(obs.warnings.is_empty(), "{:?}", obs.warnings);
+}

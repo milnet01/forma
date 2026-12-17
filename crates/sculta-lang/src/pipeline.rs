@@ -3161,8 +3161,15 @@ impl<'a> Parser<'a> {
                     sculta_core::primitives::make_text_3d_with_font(txt, h, d, &bytes, op_id)
                         .map_err(|e| format!("{ctx}: {e}"))?
                 } else {
-                    sculta_core::primitives::make_text_3d(txt, h, d, op_id)
-                        .map_err(|e| format!("{ctx}: {e}"))?
+                    let mesh = sculta_core::primitives::make_text_3d(txt, h, d, op_id)
+                        .map_err(|e| format!("{ctx}: {e}"))?;
+                    // #765: the built-in font has capitals only; say so instead of changing text silently.
+                    if txt.chars().any(|c| c.is_ascii_lowercase()) {
+                        self.scene.push_warning(format!(
+                            "{ctx}: lowercase letters in \"{txt}\" are drawn as capitals (the built-in font has capitals only; font=\"file.ttf\" draws lowercase)"
+                        ));
+                    }
+                    mesh
                 }
             }
             "gear" => {
