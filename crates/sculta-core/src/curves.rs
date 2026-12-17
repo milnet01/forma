@@ -601,6 +601,129 @@ pub(crate) fn triangulate_polygon_with_holes_2d(
     ear_clip_2d(&stitched_pts, &stitched_idx)
 }
 
+/// How a hole meets the outline or another hole: see `check_extrude2d_holes`.
+enum Meet {
+    Apart,
+    SharedEdge,
+    Cross,
+    /// A corner of one loop lies partway along an edge of the other.
+    Partway(Pt2),
+}
+
+fn seg_dist2_2d(p: Pt2, a: Pt2, b: Pt2) -> f64 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let len2 = dx * dx + dy * dy;
+    let t = if len2 > 0.0 { (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
+    let (ex, ey) = (a.0 + t * dx - p.0, a.1 + t * dy - p.1);
+    ex * ex + ey * ey
+}
+
+fn loops_meet(p: &[Pt2], q: &[Pt2], eps2: f64) -> Meet {
+    let near = |u: Pt2, v: Pt2| (u.0 - v.0).powi(2) + (u.1 - v.1).powi(2) <= eps2;
+    let mut shared_edge = false;
+    for i in 0..p.len() {
+        let (a, b) = (p[i], p[(i + 1) % p.len()]);
+        for j in 0..q.len() {
+            let (c, d) = (q[j], q[(j + 1) % q.len()]);
+            if segs_properly_intersect(a, b, c, d) {
+                return Meet::Cross;
+            }
+            // Each edge's first corner, tested against every edge of the other loop.
+            for (v, s0, s1) in [(a, c, d), (c, a, b)] {
+                if !near(v, s0) && !near(v, s1) && seg_dist2_2d(v, s0, s1) <= eps2 {
+                    return Meet::Partway(v);
+                }
+            }
+            shared_edge |= (near(a, c) && near(b, d)) || (near(a, d) && near(b, c));
+        }
+    }
+    if shared_edge { Meet::SharedEdge } else { Meet::Apart }
+}
+
+/// The corners and edge midpoints of `p` that are not on `q`'s outline.
+fn points_off<'a>(p: &'a [Pt2], q: &'a [Pt2], eps2: f64) -> impl Iterator<Item = Pt2> + 'a {
+    let n = p.len();
+    let mids = (0..n).map(move |i| ((p[i].0 + p[(i + 1) % n].0) * 0.5, (p[i].1 + p[(i + 1) % n].1) * 0.5));
+    let on_q = move |v: &Pt2| (0..q.len()).any(|j| seg_dist2_2d(*v, q[j], q[(j + 1) % q.len()]) <= eps2);
+    p.iter().copied().chain(mids).filter(move |v| !on_q(v))
+}
+
+/// Non-zero fill, as the extruder uses: a twist's loop inside the outline is solid.
+fn inside_nonzero(v: Pt2, q: &[Pt2]) -> bool {
+    let mut winding = 0i32;
+    for j in 0..q.len() {
+        let (a, b) = (q[j], q[(j + 1) % q.len()]);
+        if a.1 <= v.1 && b.1 > v.1 && cross2d(a, b, v) > 0.0 {
+            winding += 1;
+        } else if a.1 > v.1 && b.1 <= v.1 && cross2d(a, b, v) < 0.0 {
+            winding -= 1;
+        }
+    }
+    winding != 0
+}
+
+/// Above this many edge-pair tests the check is skipped and large outlines keep the
+/// triangulation's own errors; at the cap, about 0.2 s in --profile ci.
+const HOLE_CHECK_BUDGET: usize = 20_000_000;
+
+/// Checks extrude2d()'s holes before triangulating, naming the hole at fault (#775).
+/// Holes may meet the outline or each other only at points that are corners of both,
+/// as pixel fonts draw rings, and may share whole edges with the outline. A corner
+/// partway along the other loop's edge, a crossing, a hole outside the outline, and
+/// holes that overlap, nest or share an edge give walls and caps that pass through
+/// each other. Callers that build their own holes skip this; so do inputs too large
+/// for `HOLE_CHECK_BUDGET`, and malformed ones, which the extruder refuses itself.
+pub fn check_extrude2d_holes(outer: &[Pt2], holes: &[Vec<Pt2>]) -> Result<(), String> {
+    let lens = || holes.iter().map(|h| h.len());
+    let work = lens().sum::<usize>().saturating_mul(outer.len() + lens().sum::<usize>());
+    if outer.len() < 3 || holes.len() > 32 || lens().any(|n| n < 3) || work > HOLE_CHECK_BUDGET {
+        return Ok(());
+    }
+    let (mut lo, mut hi) = (outer[0], outer[0]);
+    for &(x, y) in outer.iter().chain(holes.iter().flatten()) {
+        lo = (lo.0.min(x), lo.1.min(y));
+        hi = (hi.0.max(x), hi.1.max(y));
+    }
+    let eps = 1e-9 * (hi.0 - lo.0).max(hi.1 - lo.1).max(1.0);
+    let eps2 = eps * eps;
+    let not_inside = |i: usize| format!("extrude2d hole {i} is not inside the outline (it crosses it or lies outside)");
+    for (i, h) in holes.iter().enumerate() {
+        match loops_meet(h, outer, eps2) {
+            Meet::Cross => return Err(not_inside(i)),
+            Meet::Partway((x, y)) => {
+                return Err(format!(
+                    "extrude2d hole {i} touches the outline at ({x}, {y}), which is not a corner of both; \
+                     add that corner to the other one or move the hole off the outline"
+                ))
+            }
+            Meet::Apart | Meet::SharedEdge => {}
+        }
+        // Every point, not one: a hole can leave through one shared corner and return
+        // through another. A hole that is the whole outline gets the extruder's "no area".
+        if points_off(h, outer, eps2).any(|v| !inside_nonzero(v, outer)) {
+            return Err(not_inside(i));
+        }
+        for (j, g) in holes[..i].iter().enumerate() {
+            let overlap =
+                || format!("extrude2d holes {j} and {i} overlap, or one lies inside the other; merge them into one hole");
+            match loops_meet(h, g, eps2) {
+                Meet::Cross | Meet::SharedEdge => return Err(overlap()),
+                Meet::Partway((x, y)) => {
+                    return Err(format!(
+                        "extrude2d holes {j} and {i} overlap or touch at ({x}, {y}), which is not a corner of both; \
+                         merge them into one hole or move them apart"
+                    ))
+                }
+                Meet::Apart => {}
+            }
+            if points_off(h, g, eps2).any(|v| inside_nonzero(v, g)) || points_off(g, h, eps2).any(|v| inside_nonzero(v, h)) {
+                return Err(overlap());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Extrude a 2D polygon with arbitrary inner holes along Z in `[z0, z1]` into a 100% watertight solid!
 /// Uses mutual-visibility hole bridging (sorted by rightmost hole vertex) + ear-clipping triangulation.
 pub fn make_extrude_2d_with_holes(

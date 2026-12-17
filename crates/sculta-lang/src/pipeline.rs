@@ -3002,7 +3002,8 @@ impl<'a> Parser<'a> {
                     } else {
                         return Err(format!("{ctx}: holes must be list of 2D polygons"));
                     }
-                    sculta_core::curves::make_extrude_2d_with_holes(&pts, &holes, z0, z1, op_id)
+                    sculta_core::curves::check_extrude2d_holes(&pts, &holes)
+                        .and_then(|()| sculta_core::curves::make_extrude_2d_with_holes(&pts, &holes, z0, z1, op_id))
                         .map_err(|e| format!("{ctx}: {e}"))?
                 } else {
                     sculta_core::primitives::make_extrude_2d(&pts, z0, z1, op_id)

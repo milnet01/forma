@@ -162,3 +162,16 @@ c = box(1, 1, 1, at=(6, 0, 0)) | bake_color(color=(255, 0, 0), low=(0, 0, 0), hi
     .unwrap();
     assert!(obs.warnings.is_empty(), "{:?}", obs.warnings);
 }
+
+#[test]
+fn extrude2d_names_a_hole_outside_its_outline() {
+    // #775: this failed with cutter advice the script had no use for.
+    let mut scene = Scene::new();
+    let err = eval_script(
+        &mut scene,
+        Dialect::Pipe,
+        "a = extrude2d([(0,0),(4,0),(4,4),(0,4)], 0, 1, holes=[[(5,5),(6,5),(6,6),(5,6)]])",
+    )
+    .unwrap_err();
+    assert!(err.contains("extrude2d hole 0 is not inside the outline"), "{err}");
+}

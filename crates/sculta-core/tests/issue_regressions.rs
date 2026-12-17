@@ -741,6 +741,7 @@ fn assert_plate(outer: &[(f64, f64)], holes: &[Vec<(f64, f64)>], label: &str) {
 /// with no edge shared by more than two faces, and as much solid as the outline encloses.
 fn assert_touching_plate(outer: &[(f64, f64)], holes: &[Vec<(f64, f64)>], area: f64, label: &str) {
     use sculta_core::curves::make_extrude_2d_with_holes;
+    sculta_core::curves::check_extrude2d_holes(outer, holes).unwrap_or_else(|e| panic!("{label}: {e}"));
     let m = make_extrude_2d_with_holes(outer, holes, 0.0, 1.0, 1).unwrap_or_else(|e| panic!("{label}: {e}"));
     let inv = sculta_core::MeshInvariants::compute(&m);
     assert!(inv.watertight && inv.non_manifold_edges == 0, "{label}: {inv:?}");
@@ -806,6 +807,49 @@ fn forma_0036_outlines_that_touch_extrude_closed() {
     let err = sculta_core::curves::make_extrude_2d_with_holes(&square, &[square.to_vec()], 0.0, 1.0, 1)
         .expect_err("a hole that is the outline leaves nothing to extrude");
     assert!(err.contains("no area"), "{err}");
+}
+
+#[test]
+fn issue_775_extrude2d_names_a_hole_that_leaves_the_outline_or_meets_another() {
+    // Before the check these failed as "too complex" or as a self-intersecting solid with
+    // bevel advice; now each names the hole. Holes may still meet the outline or each other
+    // at a corner of both, as forma_0036_outlines_that_touch_extrude_closed shows.
+    use sculta_core::curves::check_extrude2d_holes;
+    let outer = [(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 4.0)];
+    let sq = |x0: f64, y0: f64, x1: f64, y1: f64| vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1)];
+    for (holes, needle) in [
+        (vec![sq(5.0, 5.0, 6.0, 6.0)], "hole 0 is not inside the outline"),
+        (vec![sq(3.0, 1.0, 5.0, 2.0)], "hole 0 is not inside the outline"),
+        (vec![sq(0.0, 1.0, 1.0, 2.0)], "hole 0 touches the outline at (0, 1)"),
+        (vec![vec![(2.0, 0.0), (3.0, 1.0), (2.0, 2.0), (1.0, 1.0)]], "hole 0 touches the outline at (2, 0)"),
+        (vec![sq(1.0, 1.0, 2.5, 2.0), sq(2.0, 1.0, 3.0, 2.0)], "holes 0 and 1 overlap"),
+        (vec![sq(1.0, 1.0, 2.0, 2.0), sq(2.0, 1.0, 3.0, 2.0)], "holes 0 and 1 overlap"),
+        (vec![sq(1.0, 1.0, 3.0, 3.0), sq(1.5, 1.5, 2.5, 2.5)], "holes 0 and 1 overlap"),
+        (vec![sq(1.5, 1.5, 2.5, 2.5), sq(1.0, 1.0, 3.0, 3.0)], "holes 0 and 1 overlap"),
+        (vec![sq(1.0, 1.0, 2.0, 2.0), sq(2.0, 1.5, 3.0, 2.5)], "holes 0 and 1 overlap or touch at (2, 1.5)"),
+        // Leaves through one shared corner and comes back through another.
+        (vec![vec![(1.0, 1.0), (4.0, 4.0), (6.0, 6.0), (0.0, 6.0), (0.0, 4.0)]], "hole 0 is not inside the outline"),
+    ] {
+        let err = check_extrude2d_holes(&outer, &holes).expect_err(needle);
+        assert!(err.contains(needle), "{holes:?}: {err}");
+    }
+    // An outline corner partway along a hole edge.
+    let split = [(0.0, 0.0), (1.0, 0.0), (2.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 4.0)];
+    let err = check_extrude2d_holes(&split, &[vec![(0.0, 0.0), (2.0, 0.0), (1.0, 1.0)]]).unwrap_err();
+    assert!(err.contains("hole 0 touches the outline at (1, 0)"), "{err}");
+    // Non-zero fill: a hole in the loop of a twist is inside the outline.
+    let twist = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0), (0.0, 6.0), (4.0, 4.0), (4.0, 6.0), (0.0, 4.0)];
+    check_extrude2d_holes(&twist, &[vec![(3.2, 4.9), (3.7, 5.0), (3.2, 5.1)]]).expect("a hole in the twist's loop");
+    // The allowed shapes pass the check and extrude closed.
+    for holes in [vec![sq(0.5, 0.5, 1.5, 1.5), sq(2.0, 2.0, 3.0, 3.0)], vec![sq(1.0, 1.0, 2.0, 2.0), sq(2.0, 2.0, 3.0, 3.0)]] {
+        check_extrude2d_holes(&outer, &holes).unwrap_or_else(|e| panic!("{holes:?}: {e}"));
+    }
+    assert_plate(&outer, &[sq(0.5, 0.5, 1.5, 1.5), sq(2.0, 2.0, 3.0, 3.0)], "two separate holes");
+    let corner_hole = vec![(0.0, 0.0), (1.0, 0.5), (2.0, 1.0), (1.0, 2.0)];
+    let area = 16.0 - loop_area(&corner_hole).abs();
+    check_extrude2d_holes(&outer, std::slice::from_ref(&corner_hole)).expect("a hole at an outline corner");
+    assert_touching_plate(&outer, &[corner_hole], area, "hole at an outline corner");
+    assert_touching_plate(&outer, &[sq(1.0, 1.0, 2.0, 2.0), sq(2.0, 2.0, 3.0, 3.0)], 14.0, "holes sharing a corner");
 }
 
 #[test]
