@@ -64,7 +64,7 @@ fn print_help() {
            --out, -o FILE        Write a mesh or PNG. Repeat or separate paths with commas for eval and lint.\n\
            --render PNG          Render studio preview PNG (combine with --scene for full assembly)\n\
            --view VIEW           Preview angle: quad|front|back|right|left|top|iso (default: quad)\n\
-           --size PX             Preview PNG size in pixels (default: 512)\n\
+           --size PX             Preview PNG size in pixels (default: 512; max 16384, set SCULTA_MAX_RENDER_SIZE to change)\n\
            --camera FILE         Render one JSON camera frame (eye, target, up, width, height,\n\
                                  and ortho_height or fov_y_degrees)\n\
            --draw SVG            Emit 3-view orthographic blueprint SVG (combine with --scene for full assembly)\n\
@@ -677,6 +677,19 @@ fn main() {
                     }
                 } else if let Err(e) = scene.export(out, None) {
                     fail_output(format!("export failed: {e}"));
+                }
+            }
+            let renders_png = out_paths
+                .iter()
+                .chain(render_path.iter())
+                .any(|out| out.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")));
+            if renders_png && camera_path.is_none() {
+                if let Some(warn) = sculta_core::render::render_size_clamp_warning(render_size) {
+                    eprintln!("{warn}");
+                    // A caller that reads only the JSON on stdout must see it too.
+                    if as_json {
+                        obs.warnings.push(warn);
+                    }
                 }
             }
             if let Some(ref svg) = draw_path {

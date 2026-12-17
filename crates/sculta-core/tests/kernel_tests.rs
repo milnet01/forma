@@ -1865,3 +1865,20 @@ fn test_issue_78_high_res_twisted_loft_shell_and_cut() {
         );
     }
 }
+
+#[test]
+fn test_max_render_size_override_parsing() {
+    use sculta_core::render::{
+        parse_max_render_size, DEFAULT_MAX_RENDER_SIZE, MAX_RENDER_SIZE_CEILING, MIN_RENDER_SIZE,
+    };
+    assert_eq!(parse_max_render_size(None), DEFAULT_MAX_RENDER_SIZE);
+    assert_eq!(parse_max_render_size(Some("8192")), 8192);
+    assert_eq!(parse_max_render_size(Some(" 4096 ")), 4096);
+    assert_eq!(parse_max_render_size(Some("abc")), DEFAULT_MAX_RENDER_SIZE);
+    assert_eq!(parse_max_render_size(Some("")), DEFAULT_MAX_RENDER_SIZE);
+    // Below the minimum render size the override is ignored rather than producing tiny images.
+    assert_eq!(parse_max_render_size(Some("16")), DEFAULT_MAX_RENDER_SIZE);
+    assert_eq!(parse_max_render_size(Some(&MIN_RENDER_SIZE.to_string())), MIN_RENDER_SIZE);
+    // Above the ceiling the override is lowered to it, so a huge value cannot overflow a buffer.
+    assert_eq!(parse_max_render_size(Some("100000")), MAX_RENDER_SIZE_CEILING);
+}

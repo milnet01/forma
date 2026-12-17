@@ -435,6 +435,18 @@ fn handle_tool_call(scene: &mut Scene, name: &str, args: &Value) -> ToolCallResu
     }
 }
 
+/// Warn when a requested PNG size exceeds the render limit (only if a `.png` is being written).
+fn png_size_warning<S: AsRef<str>>(paths: &[S], size: usize) -> Option<String> {
+    let writes_png = paths
+        .iter()
+        .any(|p| Path::new(p.as_ref()).extension().is_some_and(|e| e.eq_ignore_ascii_case("png")));
+    if writes_png {
+        sculta_core::render::render_size_clamp_warning(size)
+    } else {
+        None
+    }
+}
+
 fn export_paths(
     scene: &mut Scene,
     paths: &[String],
@@ -469,6 +481,9 @@ fn export_paths(
     }
     if let Some(note) = consumed_helper_export_note(scene, is_scene) {
         lines.push(note);
+    }
+    if let Some(warn) = png_size_warning(paths, size) {
+        lines.push(warn);
     }
     Ok(ToolOk::with_pngs(lines.join("\n"), pngs))
 }
@@ -916,6 +931,17 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn png_size_warning_only_for_oversized_png_outputs() {
+        let max = sculta_core::render::max_render_size();
+        let warn = png_size_warning(&["a.glb", "preview.PNG"], max + 1).expect("oversized png warns");
+        assert!(warn.starts_with("WARN: render size"), "{warn}");
+        assert!(warn.contains("SCULTA_MAX_RENDER_SIZE"), "{warn}");
+        assert!(png_size_warning(&["a.glb", "a.step"], max + 1).is_none(), "no png, no warning");
+        assert!(png_size_warning(&["preview.png"], 64).is_none(), "rounding up is silent");
+        assert!(png_size_warning(&["preview.png"], max).is_none(), "at the limit is fine");
+    }
 
     #[test]
     fn issue_490_mcp_reports_perturbed_boolean() {
@@ -1945,8 +1971,8 @@ p4 = cyl(0.5, 1, at=(12, 0, 0))";
         );
         assert!(!r3.is_error, "{}", r3.text);
         let hi_bytes = std::fs::read(&single_hi).unwrap();
-        assert_eq!(png_dimensions(&hi_bytes), Some((2048, 2048)));
-        assert!(r3.text.contains("OK rendered 2048x2048 iso preview"), "{}", r3.text);
+        assert_eq!(png_dimensions(&hi_bytes), Some((4096, 4096)));
+        assert!(r3.text.contains("OK rendered 4096x4096 iso preview"), "{}", r3.text);
 
         let control = tmp_dir.join("control.png");
         let r4 = handle_tool_call(

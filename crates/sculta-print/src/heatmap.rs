@@ -128,7 +128,7 @@ fn validate_mesh_for_render(mesh: &PolyMesh) -> crate::Result<()> {
 /// Render a 2x2 diagnostic heatmap PNG (`Front`, `Right`, `Top`, `Iso`).
 ///
 /// `size` is the total square image side in pixels (`size > 0`); nonzero sizes are
-/// clamped to `[128, 2048]` by `sculta_core::render::render_quad_png_bytes`
+/// clamped to `[128, max_render_size()]` by `sculta_core::render::render_quad_png_bytes`
 /// (e.g. `512` renders four `256x256` quadrants).
 pub fn render_heatmap_png(
     mesh: &PolyMesh,

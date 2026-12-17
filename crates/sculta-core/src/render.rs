@@ -18,6 +18,69 @@ mod camera;
 pub use camera::Camera;
 use camera::Frame;
 
+/// Smallest preview edge length in pixels; smaller requests are rounded up to it.
+pub const MIN_RENDER_SIZE: usize = 128;
+
+/// Default largest preview edge length in pixels.
+///
+/// WASM builds keep 2048 because they run in memory-capped hosts (a 2048 px render needs about
+/// 45 MB, a 4096 px one about 170 MB, more than a 128 MB edge isolate holds). Native builds
+/// allow 16384 (about 1.9 GB peak, measured on a box preview), which still rejects typos like
+/// `--size 100000`.
+#[cfg(target_arch = "wasm32")]
+pub const DEFAULT_MAX_RENDER_SIZE: usize = 2048;
+/// Default largest preview edge length in pixels (see the WASM variant for the rationale).
+#[cfg(not(target_arch = "wasm32"))]
+pub const DEFAULT_MAX_RENDER_SIZE: usize = 16384;
+
+/// Largest value [`MAX_RENDER_SIZE_ENV`] can set; larger values are lowered to it. A 32768 px
+/// render needs about 7.5 GB, and much larger sizes overflow the buffer length.
+pub const MAX_RENDER_SIZE_CEILING: usize = 32768;
+
+/// Environment variable that overrides [`DEFAULT_MAX_RENDER_SIZE`] (native builds only).
+pub const MAX_RENDER_SIZE_ENV: &str = "SCULTA_MAX_RENDER_SIZE";
+
+/// Parse a max-render-size override; `None`, non-numeric or below-minimum values fall back to
+/// [`DEFAULT_MAX_RENDER_SIZE`], and values above [`MAX_RENDER_SIZE_CEILING`] are lowered to it.
+pub fn parse_max_render_size(raw: Option<&str>) -> usize {
+    raw.and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|&v| v >= MIN_RENDER_SIZE)
+        .map(|v| v.min(MAX_RENDER_SIZE_CEILING))
+        .unwrap_or(DEFAULT_MAX_RENDER_SIZE)
+}
+
+/// Largest preview edge length this process renders: [`MAX_RENDER_SIZE_ENV`] if set to a valid
+/// size, else [`DEFAULT_MAX_RENDER_SIZE`].
+pub fn max_render_size() -> usize {
+    #[cfg(target_arch = "wasm32")]
+    {
+        DEFAULT_MAX_RENDER_SIZE
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        parse_max_render_size(std::env::var(MAX_RENDER_SIZE_ENV).ok().as_deref())
+    }
+}
+
+/// The edge length a render request for `size` pixels actually produces.
+pub fn effective_render_size(size: usize) -> usize {
+    size.clamp(MIN_RENDER_SIZE, max_render_size().max(MIN_RENDER_SIZE))
+}
+
+/// A user-facing warning when `requested` exceeds the render size limit, else `None`.
+/// Rounding tiny requests up to [`MIN_RENDER_SIZE`] is not reported.
+pub fn render_size_clamp_warning(requested: usize) -> Option<String> {
+    let max = max_render_size();
+    let raise_to = requested.min(MAX_RENDER_SIZE_CEILING);
+    (requested > max).then(|| {
+        if raise_to > max {
+            format!("WARN: render size {requested} clamped to {max} px (raise the limit with {MAX_RENDER_SIZE_ENV}={raise_to})")
+        } else {
+            format!("WARN: render size {requested} clamped to {max} px")
+        }
+    })
+}
+
 thread_local! {
     static RENDER_POOL: RefCell<Framebuffer> = const {
         RefCell::new(Framebuffer {
@@ -1127,7 +1190,23 @@ fn render_views_to_png(
     views: &[ViewSpec<'_>],
     options: PreviewOptions,
 ) -> Result<Vec<u8>, String> {
-    render_framebuffer(mesh, size, size, views, options, None)
+    let png = render_framebuffer(mesh, size, size, views, options, None);
+    release_large_pool();
+    png
+}
+
+/// Pooled buffers holding more pixels than a 2048 px square are freed after a render, so one
+/// large preview does not keep about 7 bytes a pixel for the rest of a long-lived process
+/// (sculta-mcp, sculta-server workers).
+const POOL_KEEP_PIXELS: usize = 2048 * 2048;
+
+fn release_large_pool() {
+    RENDER_POOL.with(|pool| {
+        let mut fb = pool.borrow_mut();
+        if fb.zbuf.capacity() > POOL_KEEP_PIXELS {
+            *fb = Framebuffer { w: 0, h: 0, rgb: Vec::new(), alpha: Vec::new(), zbuf: Vec::new() };
+        }
+    });
 }
 
 /// Render one explicitly framed view. The camera's vertical span or field of
@@ -1595,7 +1674,7 @@ pub fn render_view_png_with_options(
     view: &str,
     options: PreviewOptions,
 ) -> Result<Vec<u8>, String> {
-    let size = size.clamp(128, 2048);
+    let size = effective_render_size(size);
     let vp = (0, 0, size as i32, size as i32);
     match view.to_ascii_lowercase().as_str() {
         "quad" | "all" => render_quad(mesh, size, options),
@@ -2371,6 +2450,25 @@ fn crc32(tag: &[u8; 4], data: &[u8]) -> u32 {
         crc = CRC32_TABLE[((crc ^ b as u32) & 0xFF) as usize] ^ (crc >> 8);
     }
     !crc
+}
+
+#[cfg(test)]
+mod pool_tests {
+    use super::*;
+    use crate::primitives::make_box;
+
+    fn pooled_pixels() -> usize {
+        RENDER_POOL.with(|pool| pool.borrow().zbuf.capacity())
+    }
+
+    #[test]
+    fn a_large_render_does_not_keep_its_buffers() {
+        let mesh = make_box(1.0, 1.0, 1.0, 0);
+        render_view_png_bytes(&mesh, 256, "iso").unwrap();
+        assert!(pooled_pixels() >= 256 * 256, "a small render keeps its pooled buffers for reuse");
+        render_view_png_bytes(&mesh, 2600, "iso").unwrap();
+        assert_eq!(pooled_pixels(), 0, "a render above 2048 px frees its pooled buffers");
+    }
 }
 
 #[cfg(test)]
