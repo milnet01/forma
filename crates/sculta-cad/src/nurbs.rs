@@ -132,8 +132,19 @@ impl NurbsSurface {
         ctrl_pts: Vec<Vec<Vec3>>,
         weights: Option<Vec<Vec<f64>>>,
     ) -> Result<Self> {
-        let knots_u = expand_step_knots(mults_u, unique_knots_u)?;
-        let knots_v = expand_step_knots(mults_v, unique_knots_v)?;
+        let nu = ctrl_pts.len();
+        let nv = ctrl_pts.first().map_or(0, Vec::len);
+        // The degree also comes from the file: check it before it sizes the knot vector.
+        for (degree, n, dir) in [(degree_u, nu, 'U'), (degree_v, nv, 'V')] {
+            if degree == 0 || degree >= n || degree > MAX_STEP_DEGREE {
+                return Err(CadError::Nurbs(format!(
+                    "STEP surface degree {degree} in {dir} is invalid for {n} control points (1 to {})",
+                    n.saturating_sub(1).min(MAX_STEP_DEGREE)
+                )));
+            }
+        }
+        let knots_u = expand_step_knots(mults_u, unique_knots_u, nu + degree_u + 1)?;
+        let knots_v = expand_step_knots(mults_v, unique_knots_v, nv + degree_v + 1)?;
         Self::new(degree_u, degree_v, knots_u, knots_v, ctrl_pts, weights)
     }
 
@@ -310,13 +321,27 @@ impl NurbsSurface {
     }
 }
 
-fn expand_step_knots(mults: &[usize], unique: &[f64]) -> Result<Vec<f64>> {
+/// Highest STEP surface degree accepted, OpenCascade's `Geom_BSplineSurface::MaxDegree()`.
+/// Evaluation allocates (degree + 1)² per point, so a file must not choose it freely (#682).
+const MAX_STEP_DEGREE: usize = 25;
+
+/// Expand STEP multiplicities into a knot vector. The multiplicities come from the file, so
+/// their sum is checked against the `expected` count (control points + degree + 1, which
+/// `NurbsSurface::new` requires) before anything is allocated (#682).
+fn expand_step_knots(mults: &[usize], unique: &[f64], expected: usize) -> Result<Vec<f64>> {
     if mults.len() != unique.len() || mults.is_empty() {
         return Err(CadError::Nurbs(
             "STEP knot multiplicities and knot values must be non-empty with equal length".into(),
         ));
     }
-    let total: usize = mults.iter().sum();
+    let total = match mults.iter().try_fold(0usize, |acc, &m| acc.checked_add(m)) {
+        Some(total) if total == expected => total,
+        _ => {
+            return Err(CadError::Nurbs(format!(
+                "STEP knot multiplicities {mults:?} do not sum to control points + degree + 1 ({expected})"
+            )))
+        }
+    };
     let mut out = Vec::with_capacity(total);
     for (&m, &k) in mults.iter().zip(unique.iter()) {
         for _ in 0..m {
@@ -416,4 +441,44 @@ fn basis_and_first_deriv(span: usize, u: f64, p: usize, knots: &[f64]) -> (Vec<f
         d_vals[r] = pf * d;
     }
     (n_vals, d_vals)
+}
+
+#[cfg(test)]
+mod step_knot_tests {
+    use super::*;
+
+    fn net() -> Vec<Vec<Vec3>> {
+        (0..4).map(|i| (0..4).map(|j| Vec3::new(i as f64, j as f64, 0.0)).collect()).collect()
+    }
+
+    #[test]
+    fn a_huge_knot_multiplicity_is_refused_before_allocating() {
+        // #682: the multiplicities come straight from the file. A valid surface has exactly
+        // n_ctrl + degree + 1 knots, so a larger sum is refused before the knot vector is built.
+        let err = NurbsSurface::from_step_knots(3, 3, &[1_000_000, 4], &[0.0, 1.0], &[4, 4], &[0.0, 1.0], net(), None)
+            .expect_err("a huge multiplicity must be refused");
+        assert!(err.to_string().contains("multiplicities"), "{err}");
+        let err = NurbsSurface::from_step_knots(3, 3, &[usize::MAX, 4], &[0.0, 1.0], &[4, 4], &[0.0, 1.0], net(), None)
+            .expect_err("an overflowing multiplicity sum must be refused");
+        assert!(err.to_string().contains("multiplicities"), "{err}");
+    }
+
+    #[test]
+    fn a_step_degree_beyond_the_net_or_the_cap_is_refused_first() {
+        // A huge degree with matching multiplicities must not size the knot vector.
+        let big = 10_000_000;
+        let err = NurbsSurface::from_step_knots(big, 3, &[big + 1, 4], &[0.0, 1.0], &[4, 4], &[0.0, 1.0], net(), None)
+            .expect_err("a degree above the control net must be refused");
+        assert!(err.to_string().contains("STEP surface degree"), "{err}");
+        let tall: Vec<Vec<Vec3>> = (0..40).map(|i| vec![Vec3::new(i as f64, 0.0, 0.0), Vec3::new(i as f64, 1.0, 0.0)]).collect();
+        let err = NurbsSurface::from_step_knots(30, 1, &[31, 9, 31], &[0.0, 0.5, 1.0], &[2, 2], &[0.0, 1.0], tall, None)
+            .expect_err("a degree above MAX_STEP_DEGREE must be refused");
+        assert!(err.to_string().contains("degree 30"), "{err}");
+    }
+
+    #[test]
+    fn valid_step_knots_still_build() {
+        NurbsSurface::from_step_knots(3, 3, &[4, 4], &[0.0, 1.0], &[4, 4], &[0.0, 1.0], net(), None)
+            .expect("a bicubic Bezier patch builds");
+    }
 }

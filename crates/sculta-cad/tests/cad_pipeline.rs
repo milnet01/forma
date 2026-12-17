@@ -326,6 +326,29 @@ fn cli_binary_fit_and_hardware_json_succeed() {
 }
 
 #[test]
+fn step_import_skips_a_bspline_face_with_hostile_counts() {
+    // #682: knot multiplicities and the degree come from the file. Values that do not fit the
+    // control net are refused before they size anything, and the face is reported as skipped.
+    // The counts are moderate (10 million) so a regression costs memory, not the machine.
+    let mut scene = Scene::new();
+    eval_script(&mut scene, Dialect::Pipe, "units(\"mm\")\nb = box(20, 30, 40)").expect("eval script");
+    let good = String::from_utf8(scene.export_scene_bytes("step").expect("export STEP")).unwrap();
+    let at = good.find("=PLANE(").expect("PLANE entity");
+    let end = at + good[at..].find(';').expect("statement end");
+    for surface in [
+        "=B_SPLINE_SURFACE_WITH_KNOTS('',1,1,((#999990,#999991),(#999992,#999993)),.UNSPECIFIED.,.F.,.F.,.F.,(10000000,2),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.)",
+        "=B_SPLINE_SURFACE_WITH_KNOTS('',10000000,1,((#999990,#999991),(#999992,#999993)),.UNSPECIFIED.,.F.,.F.,.F.,(10000001,2),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.)",
+    ] {
+        let points = "#999990=CARTESIAN_POINT('',(0.,0.,0.));\n#999991=CARTESIAN_POINT('',(0.,1.,0.));\n#999992=CARTESIAN_POINT('',(1.,0.,0.));\n#999993=CARTESIAN_POINT('',(1.,1.,0.));\nENDSEC;\nEND-ISO-10303-21;";
+        let bad = format!("{}{surface}{}", &good[..at], &good[end..]).replace("ENDSEC;\nEND-ISO-10303-21;", points);
+        let lossy = import_step_bytes(bad.as_bytes()).expect("import STEP");
+        assert!(!lossy.is_watertight());
+        let note = lossy.defect_summary().expect("defect summary");
+        assert!(note.contains("BSplineSurface=1"), "{note}");
+    }
+}
+
+#[test]
 fn step_import_reports_skipped_faces_and_open_solids() {
     let mut scene = Scene::new();
     eval_script(
