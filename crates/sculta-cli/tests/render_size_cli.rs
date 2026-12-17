@@ -13,7 +13,7 @@ fn png_dims(path: &Path) -> (u32, u32) {
 
 fn render(png: &Path, size: &str, max_env: Option<&str>) -> Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_sculta"));
-    cmd.args(["eval", "--render", png.to_str().unwrap(), "--view", "iso", "--size", size])
+    cmd.args(["eval", "--render", png.to_str().expect("utf-8 path"), "--view", "iso", "--size", size])
         .env_remove("SCULTA_MAX_RENDER_SIZE")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -22,8 +22,8 @@ fn render(png: &Path, size: &str, max_env: Option<&str>) -> Output {
         cmd.env("SCULTA_MAX_RENDER_SIZE", v);
     }
     let mut child = cmd.spawn().expect("spawn sculta");
-    child.stdin.as_mut().unwrap().write_all(b"b = box(1, 1, 1)\n").unwrap();
-    let out = child.wait_with_output().unwrap();
+    child.stdin.as_mut().expect("piped stdin").write_all(b"b = box(1, 1, 1)\n").expect("write script");
+    let out = child.wait_with_output().expect("wait for sculta");
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     out
 }
