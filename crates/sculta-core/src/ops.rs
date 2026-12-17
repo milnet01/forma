@@ -1732,9 +1732,14 @@ fn try_bevel_z_rims_footprint(
         let top_f: SmallVec<[usize; 4]> = top_ring.iter().copied().collect();
         m.add_face(top_f, op_id, Some("top"));
     } else {
-        let bot_tris = triangulate_polygon_with_holes_2d(&clean_rings[0].0, &rings[0], &bot_holes);
-        let top_tris =
-            triangulate_polygon_with_holes_2d(&clean_rings.last()?.0, top_ring, &top_holes);
+        let mut bridge_steps = crate::curves::BRIDGE_SEARCH_BUDGET;
+        let bot_tris = triangulate_polygon_with_holes_2d(&clean_rings[0].0, &rings[0], &bot_holes, &mut bridge_steps);
+        let top_tris = triangulate_polygon_with_holes_2d(
+            &clean_rings.last()?.0,
+            top_ring,
+            &top_holes,
+            &mut bridge_steps,
+        );
         if bot_tris.is_empty() || top_tris.is_empty() {
             return None;
         }

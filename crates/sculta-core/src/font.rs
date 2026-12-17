@@ -2,7 +2,7 @@
 //! and watertight 3D extrusion for `text3d(..., font=...)`.
 
 use crate::boolean::{boolean_op, check_overlapping_components, BoolOp, OverlapCheck};
-use crate::curves::{make_extrude_2d_with_holes_budgeted, pt_in_poly_2d};
+use crate::curves::{make_extrude_2d_with_holes_budgeted, pt_in_poly_2d, ExtrudeBudget};
 use crate::invariants::MeshInvariants;
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
@@ -692,9 +692,10 @@ pub fn make_text_3d_with_font(
     let mut untangled_by_glyph: std::collections::HashMap<ttf_parser::GlyphId, Option<Contours>> =
         std::collections::HashMap::new();
     let mut untangle_steps = crate::nonzero::MAX_TEXT_STEPS;
-    // A glyph left tangled may need extrude2d's retry at its crossings: one budget
-    // across the text too, so many such glyphs cannot add up to minutes.
-    let mut retry_steps = crate::nonzero::MAX_TEXT_STEPS;
+    // A glyph left tangled may need extrude2d's retry at its crossings, and a degenerate
+    // one its full hole-bridge search: one budget each across the text too, so many such
+    // glyphs cannot add up to minutes.
+    let mut extrude_budget = ExtrudeBudget::new(crate::nonzero::MAX_TEXT_STEPS);
     // The right glyph's own kerning change to its advance, added after it.
     let mut pending_advance = 0.0_f64;
 
@@ -778,7 +779,7 @@ pub fn make_text_3d_with_font(
                             depth,
                             op_id,
                             &mut pieces,
-                            &mut retry_steps,
+                            &mut extrude_budget,
                         )?;
                     }
                 }
@@ -822,7 +823,7 @@ fn extrude_glyph_contours(
     depth: f64,
     op_id: u32,
     pieces: &mut Vec<PolyMesh>,
-    retry_steps: &mut u64,
+    extrude_budget: &mut ExtrudeBudget,
 ) -> Result<(), String> {
     let n = contours.len();
     let signed: Vec<f64> = contours.iter().map(|c| signed_area_2d(c)).collect();
@@ -873,7 +874,7 @@ fn extrude_glyph_contours(
                 holes.push(transform(&contours[j]));
             }
         }
-        let solid = make_extrude_2d_with_holes_budgeted(&outer, &holes, 0.0, depth, op_id, retry_steps)?;
+        let solid = make_extrude_2d_with_holes_budgeted(&outer, &holes, 0.0, depth, op_id, extrude_budget)?;
         add_glyph_solid(pieces, solid, op_id);
     }
     Ok(())

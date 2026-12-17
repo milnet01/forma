@@ -791,8 +791,10 @@ fn bisect_plane_direct(
         assigned_holes[oi].push((h_pts, h_idx));
     }
 
+    let mut bridge_steps = crate::curves::BRIDGE_SEARCH_BUDGET;
     for ((o_pts, o_idx, _), o_holes) in outers.into_iter().zip(assigned_holes) {
-        let cap_tris = crate::curves::triangulate_polygon_with_holes_2d(&o_pts, &o_idx, &o_holes);
+        let cap_tris =
+            crate::curves::triangulate_polygon_with_holes_2d(&o_pts, &o_idx, &o_holes, &mut bridge_steps);
         if cap_tris.is_empty() {
             return None;
         }

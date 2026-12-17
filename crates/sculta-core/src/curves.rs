@@ -354,13 +354,138 @@ fn locally_inside_2d(prev: (f64, f64), a: (f64, f64), next: (f64, f64), b: (f64,
     }
 }
 
-/// Index of the vertex of `stitched` to bridge hole vertex `h_pts[h_start]` to.
+/// Edge tests the exhaustive bridge search may spend in one operation. It runs only when the
+/// ray-cast bridge fails its check (degenerate input), and each run costs about N^2 for N
+/// stitched points. Callers share one budget across every triangulation an operation makes.
+pub(crate) const BRIDGE_SEARCH_BUDGET: u64 = 50_000_000;
+
+/// The step budgets of one extrude2d operation; text3d shares one across a text.
+pub(crate) struct ExtrudeBudget {
+    /// Bounds the retry at self-crossings (see `make_extrude_2d_with_holes_budgeted`).
+    pub(crate) retry_steps: u64,
+    /// Bounds the exhaustive hole-bridge search (see `BRIDGE_SEARCH_BUDGET`).
+    pub(crate) bridge_steps: u64,
+}
+
+impl ExtrudeBudget {
+    pub(crate) fn new(retry_steps: u64) -> Self {
+        Self { retry_steps, bridge_steps: BRIDGE_SEARCH_BUDGET }
+    }
+}
+
+/// Whether a bridge from hole vertex `h_pts[h_start]` to `stitched[oi]` crosses no edge of the
+/// stitched loop or of this hole.
+fn bridge_crosses_nothing(stitched: &[(f64, f64)], h_pts: &[(f64, f64)], h_start: usize, oi: usize) -> bool {
+    let (hp, op) = (h_pts[h_start], stitched[oi]);
+    let (sn, hn) = (stitched.len(), h_pts.len());
+    !(0..sn).any(|ei| {
+        let en = (ei + 1) % sn;
+        ei != oi && en != oi && segs_properly_intersect(hp, op, stitched[ei], stitched[en])
+    }) && !(0..hn).any(|ei| {
+        let en = (ei + 1) % hn;
+        ei != h_start && en != h_start && segs_properly_intersect(hp, op, h_pts[ei], h_pts[en])
+    })
+}
+
+/// Whether a bridge from hole vertex `h_pts[h_start]` to `stitched[oi]` provably stays inside the
+/// region: it crosses no edge, enters each end through its material-side wedge, passes through no
+/// vertex of the stitched loop, this hole or any hole still to be stitched, and its midpoint lies
+/// inside `outer` and outside every hole (#184: a bridge that ran through its own hole produced
+/// overlapping triangles).
+fn bridge_is_clear(
+    stitched: &[(f64, f64)],
+    h_pts: &[(f64, f64)],
+    h_start: usize,
+    pending: &[&[(f64, f64)]],
+    outer: &[(f64, f64)],
+    all_holes: &[&[(f64, f64)]],
+    oi: usize,
+) -> bool {
+    if !bridge_crosses_nothing(stitched, h_pts, h_start, oi) {
+        return false;
+    }
+    let (hp, op) = (h_pts[h_start], stitched[oi]);
+    let (sn, hn) = (stitched.len(), h_pts.len());
+    let same = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs() < 1e-10 && (a.1 - b.1).abs() < 1e-10;
+    // Enter each end through its material-side wedge: a vertex already used by an
+    // earlier bridge appears twice, and only one copy faces this hole.
+    let (sp, sn_) = (stitched[(oi + sn - 1) % sn], stitched[(oi + 1) % sn]);
+    let (hp_prev, hp_next) = (h_pts[(h_start + hn - 1) % hn], h_pts[(h_start + 1) % hn]);
+    if !locally_inside_2d(sp, op, sn_, hp) || !locally_inside_2d(hp_prev, hp, hp_next, op) {
+        return false;
+    }
+    let loops = [stitched, h_pts].into_iter().chain(pending.iter().copied());
+    for lp in loops {
+        let n = lp.len();
+        for i in 0..n {
+            let (e0, e1) = (lp[i], lp[(i + 1) % n]);
+            if segs_properly_intersect(hp, op, e0, e1)
+                || (!same(e0, hp) && !same(e0, op) && pt_on_open_seg_2d(e0, hp, op))
+            {
+                return false;
+            }
+        }
+    }
+    let mid = ((hp.0 + op.0) * 0.5, (hp.1 + op.1) * 0.5);
+    pt_in_poly_2d(mid, outer) && !all_holes.iter().any(|h| pt_in_poly_2d(mid, h))
+}
+
+/// Earcut's bridge, mirrored to look right from the hole's rightmost vertex: cast a ray in +x to the
+/// nearest stitched edge, take that edge's right end, then prefer any stitched vertex inside the
+/// triangle between the ray and that end at the smallest angle to the ray. Linear in the stitched
+/// loop. `None` when the ray meets no edge (a hole outside the outline).
+fn ray_cast_bridge(stitched: &[(f64, f64)], h_pts: &[(f64, f64)], h_start: usize) -> Option<usize> {
+    let (hx, hy) = h_pts[h_start];
+    let sn = stitched.len();
+    let hn = h_pts.len();
+    let mut qx = f64::INFINITY;
+    let mut m: Option<usize> = None;
+    for i in 0..sn {
+        let (a, b) = (stitched[i], stitched[(i + 1) % sn]);
+        // Only upward edges: the material lies on their left, toward the hole.
+        if a.1 <= hy && hy <= b.1 && a.1 < b.1 {
+            let x = a.0 + (hy - a.1) * (b.0 - a.0) / (b.1 - a.1);
+            if x >= hx && x < qx {
+                qx = x;
+                m = Some(if a.0 > b.0 { i } else { (i + 1) % sn });
+            }
+        }
+    }
+    let mut best = m?;
+    let (mx, my) = stitched[best];
+    let wedge_ok = |i: usize| {
+        let (hp_prev, hp_next) = (h_pts[(h_start + hn - 1) % hn], h_pts[(h_start + 1) % hn]);
+        locally_inside_2d(stitched[(i + sn - 1) % sn], stitched[i], stitched[(i + 1) % sn], (hx, hy))
+            && locally_inside_2d(hp_prev, (hx, hy), hp_next, stitched[i])
+    };
+    let mut best_ok = wedge_ok(best);
+    let mut tan_min = f64::INFINITY;
+    let tri = [(hx, hy), (qx, hy), (mx, my)];
+    let in_tri = |p: (f64, f64)| {
+        let (d0, d1, d2) = (cross2d(tri[0], tri[1], p), cross2d(tri[1], tri[2], p), cross2d(tri[2], tri[0], p));
+        (d0 >= 0.0 && d1 >= 0.0 && d2 >= 0.0) || (d0 <= 0.0 && d1 <= 0.0 && d2 <= 0.0)
+    };
+    for (i, &p) in stitched.iter().enumerate() {
+        if p.0 <= hx || p.0 > mx || !in_tri(p) || !wedge_ok(i) {
+            continue;
+        }
+        let tan = (hy - p.1).abs() / (p.0 - hx);
+        let bx = stitched[best].0;
+        if tan < tan_min || (tan == tan_min && (p.0 < bx || !best_ok)) {
+            best = i;
+            best_ok = true;
+            tan_min = tan;
+        }
+    }
+    Some(best)
+}
+
+/// Index of the vertex of `stitched` to bridge hole vertex `h_pts[h_start]` (its rightmost) to.
 ///
-/// Prefers the closest vertex (penalising ones to the left) whose bridge provably stays inside the
-/// region: it crosses no edge, passes through no vertex of the stitched loop, this hole or any hole
-/// still to be stitched, and its midpoint lies inside `outer` and outside every hole (#184: a bridge
-/// that ran through its own hole produced overlapping triangles). If no such bridge exists (degenerate
-/// input) it falls back to plain edge-crossing visibility, as before.
+/// Takes the ray-cast bridge when `bridge_is_clear` passes it strictly, which costs linear time per
+/// hole. Otherwise (degenerate input) it searches every vertex, closest first with ones to the left
+/// penalised, strictly and then for plain edge-crossing visibility, while `budget` lasts; past it,
+/// it keeps the ray-cast bridge if that crosses no edge. `None` when no bridge qualifies.
 fn choose_hole_bridge(
     stitched: &[(f64, f64)],
     h_pts: &[(f64, f64)],
@@ -368,76 +493,58 @@ fn choose_hole_bridge(
     pending: &[&[(f64, f64)]],
     outer: &[(f64, f64)],
     all_holes: &[&[(f64, f64)]],
-) -> usize {
-    let hp = h_pts[h_start];
-    let sn = stitched.len();
-    let hn = h_pts.len();
-    let same = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs() < 1e-10 && (a.1 - b.1).abs() < 1e-10;
-    for strict in [true, false] {
-        let mut best: Option<(usize, f64)> = None;
-        for oi in 0..sn {
-            let op = stitched[oi];
-            let dx = op.0 - hp.0;
-            let dy = op.1 - hp.1;
-            let mut blocked = (0..sn).any(|ei| {
-                let en = (ei + 1) % sn;
-                ei != oi && en != oi && segs_properly_intersect(hp, op, stitched[ei], stitched[en])
-            }) || (0..hn).any(|ei| {
-                let en = (ei + 1) % hn;
-                ei != h_start && en != h_start && segs_properly_intersect(hp, op, h_pts[ei], h_pts[en])
-            });
-            if !blocked && strict {
-                // Enter each end through its material-side wedge: a vertex already used by an
-                // earlier bridge appears twice, and only one copy faces this hole.
-                let (sp, sn_) = (stitched[(oi + sn - 1) % sn], stitched[(oi + 1) % sn]);
-                let (hp_prev, hp_next) = (h_pts[(h_start + hn - 1) % hn], h_pts[(h_start + 1) % hn]);
-                if !locally_inside_2d(sp, op, sn_, hp) || !locally_inside_2d(hp_prev, hp, hp_next, op) {
-                    blocked = true;
+    budget: &mut u64,
+) -> Option<usize> {
+    let ray = ray_cast_bridge(stitched, h_pts, h_start);
+    let clear = |oi: usize, strict: bool| {
+        if strict {
+            bridge_is_clear(stitched, h_pts, h_start, pending, outer, all_holes, oi)
+        } else {
+            bridge_crosses_nothing(stitched, h_pts, h_start, oi)
+        }
+    };
+    if let Some(oi) = ray {
+        if clear(oi, true) {
+            return Some(oi);
+        }
+    }    let sn = stitched.len() as u64;
+    let per_candidate = 2 * (sn + h_pts.len() as u64)
+        + pending.iter().map(|p| p.len() as u64).sum::<u64>()
+        + all_holes.iter().map(|h| h.len() as u64).sum::<u64>();
+    let cost = 2 * sn * per_candidate;
+    if cost <= *budget {
+        *budget -= cost;
+        let hp = h_pts[h_start];
+        for strict in [true, false] {
+            let mut best: Option<(usize, f64)> = None;
+            for (oi, &op) in stitched.iter().enumerate() {
+                if !clear(oi, strict) {
+                    continue;
                 }
-            }
-            if !blocked && strict {
-                let loops = [stitched, h_pts].into_iter().chain(pending.iter().copied());
-                for lp in loops {
-                    let n = lp.len();
-                    for i in 0..n {
-                        let (e0, e1) = (lp[i], lp[(i + 1) % n]);
-                        if segs_properly_intersect(hp, op, e0, e1)
-                            || (!same(e0, hp) && !same(e0, op) && pt_on_open_seg_2d(e0, hp, op))
-                        {
-                            blocked = true;
-                            break;
-                        }
-                    }
-                    if blocked {
-                        break;
-                    }
-                }
-                let mid = ((hp.0 + op.0) * 0.5, (hp.1 + op.1) * 0.5);
-                if !blocked && (!pt_in_poly_2d(mid, outer) || all_holes.iter().any(|h| pt_in_poly_2d(mid, h))) {
-                    blocked = true;
-                }
-            }
-            if !blocked {
+                let (dx, dy) = (op.0 - hp.0, op.1 - hp.1);
                 let penalty = if dx < -1e-9 { 10.0 } else { 1.0 };
                 let score = (dx * dx + dy * dy) * penalty;
                 if best.is_none_or(|(_, b)| score < b) {
                     best = Some((oi, score));
                 }
             }
+            if let Some((oi, _)) = best {
+                return Some(oi);
+            }
         }
-        if let Some((oi, _)) = best {
-            return oi;
-        }
+        return None;
     }
-    0
+    ray.filter(|&oi| clear(oi, false))
 }
 
 /// Triangulate a CCW 2D outer polygon with zero or more CW inner holes, returning
-/// triangle index triples using the caller's mesh vertex indices.
+/// triangle index triples using the caller's mesh vertex indices. `bridge_steps` bounds the
+/// hole-bridge search (`BRIDGE_SEARCH_BUDGET`); empty when a hole finds no bridge or clipping fails.
 pub(crate) fn triangulate_polygon_with_holes_2d(
     outer_pts: &[(f64, f64)],
     outer_idx: &[usize],
     holes: &[HoleLoop2d],
+    bridge_steps: &mut u64,
 ) -> Vec<[usize; 3]> {
     if outer_pts.len() < 3 || outer_pts.len() != outer_idx.len() {
         return Vec::new();
@@ -466,7 +573,10 @@ pub(crate) fn triangulate_polygon_with_holes_2d(
         pending.retain(|&p| p != hi);
         let (h_pts, h_idx) = &holes[hi];
         let pend: Vec<&[(f64, f64)]> = pending.iter().map(|&p| holes[p].0.as_slice()).collect();
-        let best_oi = choose_hole_bridge(&stitched_pts, h_pts, h_start, &pend, outer_pts, &all_holes);
+        let Some(best_oi) = choose_hole_bridge(&stitched_pts, h_pts, h_start, &pend, outer_pts, &all_holes, bridge_steps)
+        else {
+            return Vec::new();
+        };
         let sn = stitched_pts.len();
         let hn = h_pts.len();
         let mut new_pts = Vec::with_capacity(sn + hn + 2);
@@ -500,22 +610,22 @@ pub fn make_extrude_2d_with_holes(
     z1: f64,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
-    let mut unbounded = u64::MAX;
-    make_extrude_2d_with_holes_budgeted(outer_in, holes_in, z0, z1, op_id, &mut unbounded)
+    let mut budget = ExtrudeBudget::new(u64::MAX);
+    make_extrude_2d_with_holes_budgeted(outer_in, holes_in, z0, z1, op_id, &mut budget)
 }
 
-/// `make_extrude_2d_with_holes`, with `retry_steps` bounding the retry at self-crossings:
+/// `make_extrude_2d_with_holes`, with `budget.retry_steps` bounding the retry at self-crossings:
 /// each retry is charged the steps it spends, and once none are left a retry fails as
 /// too complex without starting. The last one may overrun by its own work: for a
 /// text3d glyph (2048 points at most, 4096 once cut) about ten times the budget.
-/// Hole bridging is not counted. text3d shares one budget across a text.
+/// Hole bridging is charged to `budget.bridge_steps` instead. text3d shares one budget across a text.
 pub(crate) fn make_extrude_2d_with_holes_budgeted(
     outer_in: &[(f64, f64)],
     holes_in: &[Vec<(f64, f64)>],
     z0: f64,
     z1: f64,
     op_id: u32,
-    retry_steps: &mut u64,
+    budget: &mut ExtrudeBudget,
 ) -> Result<PolyMesh, String> {
     if outer_in.len() < 3 {
         return Err("extrude2d requires at least 3 outer polygon points".into());
@@ -547,9 +657,10 @@ pub(crate) fn make_extrude_2d_with_holes_budgeted(
 
     // An outline that crosses itself cannot be ear clipped; only then is it cut at its
     // crossings, so outlines that clip as they are keep their old result.
-    match extrude_pieces(outer.clone(), holes.clone(), None, z_lo, z_hi, op_id) {
+    let ExtrudeBudget { retry_steps, bridge_steps } = budget;
+    match extrude_pieces(outer.clone(), holes.clone(), None, bridge_steps, z_lo, z_hi, op_id) {
         Err(e) if e == TOO_COMPLEX => {
-            extrude_pieces(outer, holes, Some(retry_steps), z_lo, z_hi, op_id).map_err(|_| e)
+            extrude_pieces(outer, holes, Some(retry_steps), bridge_steps, z_lo, z_hi, op_id).map_err(|_| e)
         }
         result => result,
     }
@@ -560,6 +671,7 @@ fn extrude_pieces(
     outer: Vec<Pt2>,
     holes: Vec<Vec<Pt2>>,
     at_crossings: Option<&mut u64>,
+    bridge_steps: &mut u64,
     z_lo: f64,
     z_hi: f64,
     op_id: u32,
@@ -573,7 +685,7 @@ fn extrude_pieces(
         .filter(|(piece, _)| piece.len() >= 3 && poly_area_2d(piece) > 0.0);
     for (piece, piece_holes) in pieces {
         let mut clip_steps = 0;
-        let solid = extrude_oriented(&piece, &piece_holes, z_lo, z_hi, op_id, &mut clip_steps);
+        let solid = extrude_oriented(&piece, &piece_holes, z_lo, z_hi, op_id, &mut clip_steps, bridge_steps);
         if let Some(retry_steps) = at_crossings.as_deref_mut() {
             *retry_steps = retry_steps.saturating_sub(clip_steps);
         }
@@ -827,6 +939,7 @@ fn extrude_oriented(
     z_hi: f64,
     op_id: u32,
     clip_steps: &mut u64,
+    bridge_steps: &mut u64,
 ) -> Result<PolyMesh, String> {
     // Add all bottom and top vertices directly to PolyMesh
     let mut m = PolyMesh::new();
@@ -887,7 +1000,8 @@ fn extrude_oriented(
         let h_top = &top_loops[hi + 1];
         let h_bot = &bot_loops[hi + 1];
         let pend: Vec<&[(f64, f64)]> = pending.iter().map(|&p| holes[p].as_slice()).collect();
-        let best_oi = choose_hole_bridge(&stitched_pts, h_pts, h_start, &pend, outer, &all_holes);
+        let best_oi = choose_hole_bridge(&stitched_pts, h_pts, h_start, &pend, outer, &all_holes, bridge_steps)
+            .ok_or(TOO_COMPLEX)?;
         let sn = stitched_pts.len();
 
         // Splice hole loop (starting at h_start) into stitched polygon at best_oi
@@ -1024,6 +1138,49 @@ mod tests {
             }
         }
         pts
+    }
+
+    // FORMA-0038: bridging 800 holes once cost H*N^2 (4.6 s); it must stay near linear per hole.
+    #[test]
+    fn many_holes_bridge_quickly_and_cover_the_region() {
+        let outer = [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)];
+        let mut holes: Vec<HoleLoop2d> = Vec::new();
+        let mut next = outer.len();
+        for i in 0..40 {
+            for j in 0..20 {
+                let (x, y) = (2.0 + 2.4 * i as f64, 2.0 + 4.8 * j as f64);
+                let pts = vec![(x, y), (x, y + 1.0), (x + 1.0, y + 1.0), (x + 1.0, y)];
+                holes.push((pts, (next..next + 4).collect()));
+                next += 4;
+            }
+        }
+        let mut all: Vec<(f64, f64)> = outer.to_vec();
+        all.extend(holes.iter().flat_map(|(p, _)| p.iter().copied()));
+        let start = std::time::Instant::now();
+        let tris = triangulate_polygon_with_holes_2d(&outer, &[0, 1, 2, 3], &holes, &mut { BRIDGE_SEARCH_BUDGET });
+        let elapsed = start.elapsed();
+        assert_eq!(tris.len(), all.len() + 2 * holes.len() - 2, "triangle count");
+        let area: f64 = tris.iter().map(|t| poly_area_2d(&[all[t[0]], all[t[1]], all[t[2]]])).sum();
+        assert!((area - 9200.0).abs() < 1e-6, "covered area {area}, want 9200");
+        assert!(elapsed.as_secs_f64() < 2.0, "800 holes took {elapsed:?}");
+    }
+
+    // FORMA-0038: overlapping holes fail the ray-cast check every time; the fallback search
+    // must stop at its budget rather than cost H*N^2.
+    #[test]
+    fn overlapping_holes_stop_at_the_search_budget() {
+        let outer = [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)];
+        let holes: Vec<HoleLoop2d> = (0..800)
+            .map(|k| {
+                let x = 10.0 + 0.01 * k as f64;
+                let pts = vec![(x, 10.0), (x, 90.0), (x + 50.0, 90.0), (x + 50.0, 10.0)];
+                (pts, (4 + 4 * k..8 + 4 * k).collect())
+            })
+            .collect();
+        let start = std::time::Instant::now();
+        let _ = triangulate_polygon_with_holes_2d(&outer, &[0, 1, 2, 3], &holes, &mut { BRIDGE_SEARCH_BUDGET });
+        let elapsed = start.elapsed();
+        assert!(elapsed.as_secs_f64() < 2.0, "800 overlapping holes took {elapsed:?}");
     }
 
     // FORMA-0031: a crafted outline must not cost more than a small multiple of n^2.
