@@ -1,6 +1,6 @@
 <!-- ants-roadmap-format: 1 -->
 <!-- Generated from the Ants Terminal roadmap store. Edit it with roadmap_log; hand edits are discarded by the next write. -->
-<!-- ants-roadmap-id-high-water: FORMA=40 -->
+<!-- ants-roadmap-id-high-water: FORMA=49 -->
 # Forma (fork) — Roadmap
 
 Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.md`.
@@ -351,13 +351,16 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: feature.
   Source: fork-survey-2026-12-08.
 
-- 📋 [FORMA-0024] **Take upstream PRs #160 and #162, bigger and faster previews, once they merge.**
+- ✅ [FORMA-0024] **Take upstream PRs #160 and #162, bigger and faster previews, once they merge.**
   A configurable preview size limit with a warning, and multi-core
   rendering (8K renders about 3x faster). #162 is a draft.
   2026-12-16: upstream turned off pull requests on 2026-12-15, so this
   cannot "merge"; the PR head is still fetchable (refs/pull/N/head).
   Port #160 (157 lines) now; #162 is a draft at 605 lines, take it only
   if previews prove slow.
+  Shipped 2026-12-17 (d4be5e2): #160 ported, with the pooled buffers
+  freed after a render above 2048 px and SCULTA_MAX_RENDER_SIZE capped
+  at 32768. #162 not taken: previews are not slow.
   **Layman:** Makes large preview pictures possible and quicker.
   Kind: perf.
   Source: fork-survey-2026-12-08.
@@ -548,3 +551,70 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   **Layman:** Imports some valid CAD faces correctly instead of as wrong or missing triangles.
   Kind: fix.
   Source: review-code-2026-12-16.
+
+- ✅ [FORMA-0041] **Check STEP knot multiplicities and degree before building a NURBS knot vector (upstream #682).**
+  A crafted B_SPLINE_SURFACE_WITH_KNOTS asked sculta-cad for 8 GB and
+  aborted it. Shipped 2026-12-17 (0a954b6): the degree must fit the
+  control net and be at most 25, and the multiplicities must sum to
+  control points + degree + 1, before anything is allocated.
+  **Layman:** Stops a booby-trapped CAD file from making the import use gigabytes of memory and crash.
+  Kind: security.
+  Source: upstream-issues-2026-12-17.
+
+- ✅ [FORMA-0042] **Warn when a mesh list is bound to a plain name (upstream #774, #777).**
+  Shipped 2026-12-17 (c613886): the warning also says when an earlier
+  part of that name is still exported.
+  **Layman:** Tells you when a list of shapes you named will not appear in the model.
+  Kind: fix.
+  Source: upstream-issues-2026-12-17.
+
+- ✅ [FORMA-0043] **Warn when mat() or color() clamps a value (upstream #776).**
+  Shipped 2026-12-17 (96037df): colour, alpha, metallic, roughness,
+  emissive, transmission, ior and emissive_strength.
+  **Layman:** Tells you when a colour like (255,128,0) was cut down, instead of silently turning orange into yellow.
+  Kind: fix.
+  Source: upstream-issues-2026-12-17.
+
+- ✅ [FORMA-0044] **Warn when text3d's built-in font turns lowercase into capitals (upstream #765).**
+  Shipped 2026-12-17 (5145281).
+  **Layman:** Tells you when lowercase letters in 3D text came out as capitals.
+  Kind: fix.
+  Source: upstream-issues-2026-12-17.
+
+- ✅ [FORMA-0045] **Warn when smooth() or decimate() clamps a value (upstream #761).**
+  Shipped 2026-12-17 (c5f260b).
+  **Layman:** Tells you when a smoothing angle or face count you asked for was changed.
+  Kind: fix.
+  Source: upstream-issues-2026-12-17.
+
+- 📋 [FORMA-0046] **Check extrude2d() holes before triangulating: outside, touching or overlapping (upstream #775).**
+  Outside and overlapping holes now fail as "too complex" after
+  FORMA-0038; a hole touching the outline still gets unrelated
+  bevel advice. The issue has a patch (check_holes_disjoint); rebase it
+  on FORMA-0038's curves.rs.
+  **Layman:** Gives a clear message when a hole in a flat shape is in the wrong place.
+  Kind: fix.
+  Source: upstream-issues-2026-12-17.
+
+- 📋 [FORMA-0047] **Let shell() on a small-module gear handle the band of thicknesses it refuses (upstream #767).**
+  gear(20,m=0.1,h=0.3) | shell(0.080) fails while 0.072 and 0.090 work.
+  The issue has a patch for offset_polygon_2d (split the bow-tie loop);
+  review it against the issue_281 shell test.
+  **Layman:** Lets thin gear shells work at every thickness, not just some.
+  Kind: fix.
+  Source: upstream-issues-2026-12-17.
+
+- 📋 [FORMA-0048] **Warn when vcolor() clamps a colour above 1, as mat() now does.**
+  Found by the #776 review: vcolor color/low/high/shadow take 0-255
+  values without a message.
+  **Layman:** Tells you when a vertex colour like (255,128,0) was cut down.
+  Kind: fix.
+  Source: upstream-issues-2026-12-17.
+
+- 📋 [FORMA-0049] **Import STEP faces whose surface or trim curve is a COMPLEX instance (upstream #768).**
+  The issue has a patch, checked on a real file by the reporter; it
+  asked for de-duplication and a test that checks geometry. B-spline
+  trimming (#769) is a separate, larger job.
+  **Layman:** Imports more CAD files from programs like HiCAD without missing faces.
+  Kind: fix.
+  Source: upstream-issues-2026-12-17.
