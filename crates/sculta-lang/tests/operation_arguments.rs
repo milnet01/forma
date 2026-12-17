@@ -43,3 +43,36 @@ fn bevel_and_decimate_reject_non_finite_arguments_at_the_core_boundary() {
         assert!(decimate_mesh(&mesh, value, None, 2).is_err());
     }
 }
+
+#[test]
+fn named_mesh_list_warns_that_it_is_not_a_part() {
+    // #774, #777: a mesh list bound to a plain name makes no part, so say so.
+    let mut scene = Scene::new();
+    let obs = eval_script(&mut scene, Dialect::Pipe, "posts = [cyl(0.1, 1, at=(i, 0, 0)) for i in range(3)]").unwrap();
+    let w = obs.warnings.join(" | ");
+    assert!(w.contains("'posts' holds a list of meshes") && w.contains("posts = union([...])"), "{w}");
+    assert!(!w.contains("still in the scene"), "no earlier part to mention: {w}");
+
+    // An earlier part under the same name is still exported; the warning says so.
+    let mut scene = Scene::new();
+    let obs = eval_script(&mut scene, Dialect::Pipe, "posts = box(4, 5, 6)\nposts = [box(1, 1, 1), box(1, 1, 1, at=(3, 0, 0))]").unwrap();
+    let w = obs.warnings.join(" | ");
+    assert!(w.contains("the earlier part 'posts' is still in the scene"), "{w}");
+
+    // After del() there is no earlier part to mention; a flattened list is a part, so no warning.
+    let mut scene = Scene::new();
+    let obs = eval_script(&mut scene, Dialect::Pipe, "posts = box(4, 5, 6)\ndel(\"posts\")\nposts = [box(1, 1, 1), box(1, 1, 1, at=(3, 0, 0))]\nb = [box(1, 1, 1), box(1, 1, 1, at=(3, 0, 0))] | flat()").unwrap();
+    let w = obs.warnings.join(" | ");
+    assert!(w.contains("'posts' holds a list of meshes") && !w.contains("still in the scene"), "{w}");
+    assert!(!w.contains("'b' holds"), "{w}");
+
+    // Helpers and number lists stay silent.
+    let mut scene = Scene::new();
+    let obs = eval_script(
+        &mut scene,
+        Dialect::Pipe,
+        "_posts = [cyl(0.1, 1, at=(i, 0, 0)) for i in range(3)]\nxs = [1, 2]\nplate = box(5, 1, 0.2) | add(_posts)",
+    )
+    .unwrap();
+    assert!(obs.warnings.is_empty(), "{:?}", obs.warnings);
+}

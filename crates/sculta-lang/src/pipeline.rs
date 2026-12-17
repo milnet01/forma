@@ -1349,6 +1349,19 @@ impl<'a> Parser<'a> {
                         }
                         Val::Num(n)
                     }
+                    // #774, #777: a mesh list is a variable, not a part, so a plain name gets a
+                    // warning instead of silently exporting nothing (or an older part).
+                    Val::List(items) if !name.starts_with('_') && items.iter().any(Val::contains_mesh) => {
+                        let earlier = if self.scene.get_part(&name).is_ok() {
+                            format!("; the earlier part '{name}' is still in the scene and will be exported")
+                        } else {
+                            String::new()
+                        };
+                        self.scene.push_warning(format!(
+                            "line {stmt_line}: '{name}' holds a list of meshes, which is not a scene part and is not exported; use '{name} = union([...])' for one part, or name it '_{name}' if it is a helper{earlier}"
+                        ));
+                        Val::List(items)
+                    }
                     other => other,
                 };
                 self.vars.insert(name, stored_val);
