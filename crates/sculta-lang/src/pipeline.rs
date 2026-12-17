@@ -614,6 +614,16 @@ fn warn_if_clamped(
     }
 }
 
+/// Float counterpart of `warn_if_clamped`, for an angle or similar value clamped silently before (#761).
+fn warn_if_clamped_f64(scene: &mut Scene, ctx: &str, param: &str, requested: f64, lo: f64, hi: f64) {
+    if requested < lo || requested > hi {
+        scene.push_warning(format!(
+            "{ctx}: {param}={requested} clamped to {} (supported range {lo}..={hi})",
+            requested.clamp(lo, hi)
+        ));
+    }
+}
+
 /// Warn when a material value outside 0..1 is about to be clamped (#776). Colours and glow
 /// above 1 get a hint, since 0-255 channels are the usual mistake.
 fn warn_if_outside_unit(scene: &mut Scene, ctx: &str, param: &str, values: &[f32]) {
@@ -2572,6 +2582,7 @@ impl<'a> Parser<'a> {
                             .map(|v| v.as_num(&ctx))
                             .transpose()?
                             .unwrap_or(sculta_core::mesh::DEFAULT_SMOOTH_ANGLE_DEG);
+                        warn_if_clamped_f64(self.scene, &ctx, "angle", angle, 0.0, 180.0);
                         self.scene.export_settings.smooth_deg = Some(angle.clamp(0.0, 180.0));
                     }
                     // Bare `flat()`: parts are flat-shaded unless they call `smooth()` themselves.
@@ -4068,8 +4079,11 @@ impl<'a> Parser<'a> {
                     .get("faces")
                     .or_else(|| kw.get("target_faces"))
                     .map(|v| v.as_num(&ctx))
-                    .transpose()?
-                    .map(|x| x.max(4.0) as usize);
+                    .transpose()?;
+                if let Some(x) = target_faces.filter(|&x| x < 4.0) {
+                    self.scene.push_warning(format!("{ctx}: faces={x} clamped to 4 (the minimum)"));
+                }
+                let target_faces = target_faces.map(|x| x.max(4.0) as usize);
                 sculta_core::ops::decimate_mesh(&mesh, ratio, target_faces, op_id)
                     .map_err(|e| format!("{ctx}: {e}"))
             }
@@ -4086,6 +4100,7 @@ impl<'a> Parser<'a> {
                     .map(|v| v.as_bool(&ctx))
                     .transpose()?
                     .unwrap_or(true);
+                warn_if_clamped_f64(self.scene, &ctx, "angle", angle, 0.0, 180.0);
                 mesh.smooth_angle_deg = Some(angle.clamp(0.0, 180.0));
                 mesh.weighted_normals = weighted;
                 Ok(mesh)

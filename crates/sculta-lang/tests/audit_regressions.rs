@@ -1100,3 +1100,23 @@ load_scene("arm.glb")"#).unwrap();
     eval_script(&mut baked, Dialect::Pipe, r#"load_scene("arm.glb")"#).unwrap();
     assert_eq!(s.export_scene_glb_bytes(true).unwrap(), baked.export_scene_glb_bytes(true).unwrap());
 }
+
+#[test]
+fn smooth_angle_and_decimate_faces_clamp_with_warning() {
+    // #761: these were clamped silently.
+    for (script, needle) in [
+        ("p = box(1, 1, 1) | smooth(999)", "smooth(): angle=999 clamped to 180"),
+        ("p = box(1, 1, 1) | smooth(-5)", "smooth(): angle=-5 clamped to 0"),
+        ("p = box(1, 1, 1)\nsmooth(400)", "smooth(): angle=400 clamped to 180"),
+        ("p = box(1, 1, 1) | smooth(angle=999)", "smooth(): angle=999 clamped to 180"),
+        ("p = sphere(1) | decimate(faces=1)", "decimate(): faces=1 clamped to 4"),
+        ("p = sphere(1) | lod(faces=2)", "lod(): faces=2 clamped to 4"),
+    ] {
+        let mut s = Scene::new();
+        let obs = eval_script(&mut s, Dialect::Pipe, script).unwrap();
+        assert!(obs.warnings.iter().any(|w| w.contains(needle)), "{script}: expected {needle:?} in {:?}", obs.warnings);
+    }
+    let mut s = Scene::new();
+    let obs = eval_script(&mut s, Dialect::Pipe, "p = sphere(1) | smooth(180) | decimate(faces=4)\nsmooth(0)").unwrap();
+    assert!(obs.warnings.is_empty(), "in-range values must not warn: {:?}", obs.warnings);
+}
