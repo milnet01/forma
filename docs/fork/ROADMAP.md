@@ -587,11 +587,10 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: fix.
   Source: upstream-issues-2026-12-17.
 
-- 📋 [FORMA-0046] **Check extrude2d() holes before triangulating: outside, touching or overlapping (upstream #775).**
-  Outside and overlapping holes now fail as "too complex" after
-  FORMA-0038; a hole touching the outline still gets unrelated
-  bevel advice. The issue has a patch (check_holes_disjoint); rebase it
-  on FORMA-0038's curves.rs.
+- ✅ [FORMA-0046] **Check extrude2d() holes before triangulating: outside, touching or overlapping (upstream #775).**
+  Shipped 2026-12-17 (daf3b60): extrude2d() names the hole at fault.
+  Holes may still meet the outline or each other at corners of both,
+  as the FORMA-0036 font shapes need; only extrude2d() runs the check.
   **Layman:** Gives a clear message when a hole in a flat shape is in the wrong place.
   Kind: fix.
   Source: upstream-issues-2026-12-17.
@@ -604,9 +603,9 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: fix.
   Source: upstream-issues-2026-12-17.
 
-- 📋 [FORMA-0048] **Warn when vcolor() clamps a colour above 1, as mat() now does.**
-  Found by the #776 review: vcolor color/low/high/shadow take 0-255
-  values without a message.
+- ✅ [FORMA-0048] **Warn when vcolor() clamps a colour above 1, as mat() now does.**
+  Shipped 2026-12-17 (353b1f5): color, low, high and shadow; colours
+  vcolor() ignores stay silent.
   **Layman:** Tells you when a vertex colour like (255,128,0) was cut down.
   Kind: fix.
   Source: upstream-issues-2026-12-17.
