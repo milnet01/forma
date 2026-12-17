@@ -614,6 +614,27 @@ fn warn_if_clamped(
     }
 }
 
+/// Warn when a material value outside 0..1 is about to be clamped (#776). Colours and glow
+/// above 1 get a hint, since 0-255 channels are the usual mistake.
+fn warn_if_outside_unit(scene: &mut Scene, ctx: &str, param: &str, values: &[f32]) {
+    if values.iter().all(|v| (0.0..=1.0).contains(v)) {
+        return;
+    }
+    let show = |vs: &[f32]| vs.iter().map(|v| format!("{v}")).collect::<Vec<_>>().join(", ");
+    let clamped: Vec<f32> = values.iter().map(|v| v.clamp(0.0, 1.0)).collect();
+    let (requested, clamped) = if values.len() == 1 {
+        (show(values), show(&clamped))
+    } else {
+        (format!("({})", show(values)), format!("({})", show(&clamped)))
+    };
+    let hint = match param {
+        "color" if values.iter().any(|&v| v > 1.0) => "; divide 0-255 values by 255",
+        "emissive" if values.iter().any(|&v| v > 1.0) => "; use emissive_strength= for a brighter glow",
+        _ => "",
+    };
+    scene.push_warning(format!("{ctx}: {param}={requested} clamped to {clamped} (supported range 0..1{hint})"));
+}
+
 /// Maximum number of positional arguments each function accepts.
 fn max_call_positional(name: &str) -> Option<usize> {
     Some(match name {
@@ -3797,6 +3818,10 @@ impl<'a> Parser<'a> {
                 {
                     rgba[3] = av.as_num(&ctx)? as f32;
                 }
+                warn_if_outside_unit(self.scene, &ctx, "color", &rgba[..3]);
+                warn_if_outside_unit(self.scene, &ctx, "alpha", &rgba[3..]);
+                warn_if_outside_unit(self.scene, &ctx, "metallic", &[metallic]);
+                warn_if_outside_unit(self.scene, &ctx, "roughness", &[roughness]);
                 rgba = [
                     rgba[0].clamp(0.0, 1.0),
                     rgba[1].clamp(0.0, 1.0),
@@ -3805,11 +3830,9 @@ impl<'a> Parser<'a> {
                 ];
                 let emissive = if let Some(ev) = kw.get("emissive") {
                     let v = ev.as_vec3(&ctx)?;
-                    [
-                        (v.x as f32).clamp(0.0, 1.0),
-                        (v.y as f32).clamp(0.0, 1.0),
-                        (v.z as f32).clamp(0.0, 1.0),
-                    ]
+                    let e = [v.x as f32, v.y as f32, v.z as f32];
+                    warn_if_outside_unit(self.scene, &ctx, "emissive", &e);
+                    e.map(|c| c.clamp(0.0, 1.0))
                 } else {
                     [0.0, 0.0, 0.0]
                 };
@@ -3823,11 +3846,23 @@ impl<'a> Parser<'a> {
                     .map(|v| v.as_num(&ctx))
                     .transpose()?
                     .unwrap_or(0.0) as f32;
+                warn_if_outside_unit(self.scene, &ctx, "transmission", &[transmission]);
                 let ior = kw
                     .get("ior")
                     .map(|v| v.as_num(&ctx))
                     .transpose()?
                     .unwrap_or(1.5) as f32;
+                if !(1.0..=3.0).contains(&ior) {
+                    self.scene.push_warning(format!(
+                        "{ctx}: ior={ior} clamped to {} (supported range 1..3)",
+                        ior.clamp(1.0, 3.0)
+                    ));
+                }
+                if emissive_strength < 0.0 {
+                    self.scene.push_warning(format!(
+                        "{ctx}: emissive_strength={emissive_strength} clamped to 0 (it cannot be negative)"
+                    ));
+                }
                 let double_sided = kw
                     .get("double_sided")
                     .map(|v| v.as_bool(&ctx))
@@ -3897,6 +3932,8 @@ impl<'a> Parser<'a> {
                 {
                     rgba[3] = av.as_num(&ctx)? as f32;
                 }
+                warn_if_outside_unit(self.scene, &ctx, "color", &rgba[..3]);
+                warn_if_outside_unit(self.scene, &ctx, "alpha", &rgba[3..]);
                 rgba = [
                     rgba[0].clamp(0.0, 1.0),
                     rgba[1].clamp(0.0, 1.0),

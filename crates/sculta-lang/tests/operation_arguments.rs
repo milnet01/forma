@@ -76,3 +76,42 @@ fn named_mesh_list_warns_that_it_is_not_a_part() {
     .unwrap();
     assert!(obs.warnings.is_empty(), "{:?}", obs.warnings);
 }
+
+#[test]
+fn out_of_range_material_values_warn_when_clamped() {
+    // #776: mat() and color() clamp to 0..1; a value outside it now says so.
+    let mut scene = Scene::new();
+    let obs = eval_script(
+        &mut scene,
+        Dialect::Pipe,
+        r#"a = box(1, 1, 1) | mat("orange", color=(255, 128, 0), metallic=3, roughness=-1, alpha=2, emissive=(5, 0, 0), transmission=2, ior=9, emissive_strength=-1)
+b = box(1, 1, 1, at=(3, 0, 0)) | color(255, 0, 0, alpha=3)"#,
+    )
+    .unwrap();
+    let w = obs.warnings.join(" | ");
+    for needle in [
+        "mat(): color=(255, 128, 0) clamped to (1, 1, 0) (supported range 0..1; divide 0-255 values by 255)",
+        "emissive=(5, 0, 0) clamped to (1, 0, 0) (supported range 0..1; use emissive_strength= for a brighter glow)",
+        "ior=9 clamped to 3",
+        "emissive_strength=-1 clamped to 0",
+        "color(): alpha=3 clamped to 1",
+        "metallic=3 clamped to 1",
+        "roughness=-1 clamped to 0",
+        "alpha=2 clamped to 1",
+        "emissive=(5, 0, 0) clamped to (1, 0, 0)",
+        "transmission=2 clamped to 1",
+        "color(): color=(255, 0, 0) clamped to (1, 0, 0)",
+    ] {
+        assert!(w.contains(needle), "missing {needle:?} in {w}");
+    }
+
+    let mut scene = Scene::new();
+    let obs = eval_script(
+        &mut scene,
+        Dialect::Pipe,
+        r#"a = box(1, 1, 1) | mat("o", color=(1, 0.5, -0.0, 1), metallic=1, roughness=0, emissive=(1, 1, 1), transmission=1, ior=3)
+b = box(1, 1, 1, at=(3, 0, 0)) | color(0, 0, 1, alpha=1)"#,
+    )
+    .unwrap();
+    assert!(obs.warnings.is_empty(), "{:?}", obs.warnings);
+}
