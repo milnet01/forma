@@ -509,12 +509,17 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: security.
   Source: forma-0030-review-2026-12-16.
 
-- 📋 [FORMA-0038] **Bound the hole bridging in sculta-core triangulate_polygon_with_holes_2d.**
+- ✅ [FORMA-0038] **Bound the hole bridging in sculta-core triangulate_polygon_with_holes_2d.**
   choose_hole_bridge scans every stitched corner against every edge per hole,
   outside the ear-clip budget: about H*N^2. Measured 2026-12-16 through a
   STEP test face: 800 four-point holes took 4.6 s, 200 took 0.1 s. It
   serves extrude2d, text3d, ops, deform and remesh. Use earcut's ray-cast
   bridge (linear per hole) and rerun the 479-font sweep.
+  Shipped 2026-12-17 (99e9042): earcut's ray-cast bridge, checked with
+  the #184 tests; the old full search runs only when that check fails,
+  on one budget per operation, and a hole with no checked bridge fails
+  the triangulation. Measured in --profile ci: 800 holes 5.0 s to 0.05
+  s; 479-font sweep and glyph areas unchanged.
   **Layman:** Stops a shape with hundreds of holes from freezing Sculta.
   Kind: security.
   Source: review-code-2026-12-16.
