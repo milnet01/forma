@@ -1200,6 +1200,62 @@ fn issue_281_gear_shell_top_tear() {
 }
 
 #[test]
+fn shell_refuses_to_leave_a_large_pinched_off_lobe_solid() {
+    // Two 2x2 squares joined by a neck narrowing from 0.16 to 0.04: shell(0.03) pinches the
+    // narrow end shut, so the inner offset crosses itself and splits into two large cavities.
+    // Keeping one and leaving the other solid would hollow only part of the part with no
+    // message, so this must still fail as a too-thick wall.
+    let dumbbell = [
+        (-3.0, -1.0), (-1.0, -1.0), (-1.0, -0.08), (1.0, -0.02), (1.0, -1.0), (3.0, -1.0),
+        (3.0, 1.0), (1.0, 1.0), (1.0, 0.02), (-1.0, 0.08), (-1.0, 1.0), (-3.0, 1.0),
+    ];
+    let solid = sculta_core::primitives::make_extrude_2d(&dumbbell, 0.0, 1.0, 1).unwrap();
+    for open in [true, false] {
+        let r = sculta_core::ops::shell_solid(&solid, 0.03, open, 2);
+        assert!(r.is_err(), "dumbbell|shell(0.03, open={open}) hollowed only one lobe");
+    }
+}
+
+#[test]
+fn gear_shell_survives_tooth_neck_pinch_band() {
+    // A small-module gear's tooth neck (radial undercut) is narrower than its flank just above.
+    // For thicknesses between half the neck width and the full tooth collapse, the two inward
+    // flank offsets cross without any single edge inverting. shell() must still hollow the gear
+    // (keeping the pinched-off tooth stubs solid) instead of failing with "notch width".
+    for (z, m, h, band) in [
+        (20_usize, 0.1, 0.3, [0.074, 0.078, 0.082, 0.086, 0.088]),
+        (8, 0.1, 0.5, [0.089, 0.091, 0.093, 0.095, 0.097]),
+        (12, 0.1, 0.5, [0.095, 0.097, 0.099, 0.101, 0.103]),
+    ] {
+        let g = sculta_core::primitives::make_gear(z, m, h, 20.0, 0.0, 1).unwrap();
+        let mut prev_vol = 0.0;
+        for t in band {
+            for open in [true, false] {
+                let shelled = sculta_core::ops::shell_solid(&g, t, open, 2)
+                    .unwrap_or_else(|e| panic!("gear({z}, m={m})|shell({t}, open={open}): {e}"));
+                let inv = MeshInvariants::compute(&shelled);
+                assert!(
+                    inv.watertight
+                        && inv.consistent_winding
+                        && inv.non_manifold_edges == 0
+                        && inv.boundary_edges == 0,
+                    "gear({z})|shell({t}, open={open}): WT={} CW={} NM={} B={}",
+                    inv.watertight,
+                    inv.consistent_winding,
+                    inv.non_manifold_edges,
+                    inv.boundary_edges,
+                );
+                assert!(inv.volume > 0.0 && inv.volume < MeshInvariants::compute(&g).volume);
+                if open {
+                    assert!(inv.volume >= prev_vol, "wall volume must grow with thickness");
+                    prev_vol = inv.volume;
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn stl_over_face_budget_says_too_many_triangles() {
     // A valid binary STL one triangle over the import budget must name the budget,
     // not claim the file is neither binary nor ASCII.

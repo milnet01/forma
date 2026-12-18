@@ -7,7 +7,7 @@ use crate::boolean::{
     boolean_op, check_self_intersections, BoolOp, CollapseIndex, OverlapCheck, SELF_INTERSECTION_BUDGET,
 };
 use crate::curves::{
-    make_extrude_2d_with_holes, poly_area_2d, segs_properly_intersect,
+    make_extrude_2d_with_holes, poly_area_2d, seg_dist2_2d, segs_properly_intersect,
     triangulate_polygon_with_holes_2d,
 };
 use crate::invariants::MeshInvariants;
@@ -558,6 +558,99 @@ fn poly_has_self_intersection_2d(poly: &[(f64, f64)]) -> bool {
     false
 }
 
+/// Split a closed polygon at its proper self-crossings and return the largest resulting simple
+/// loop whose signed area has the same sign as `orient`, with the area of the largest other such
+/// loop (0 when there is none). Returns `None` if no such loop exists.
+fn largest_simple_loop_2d(poly: &[(f64, f64)], orient: f64) -> Option<(Vec<(f64, f64)>, f64)> {
+    let mut stack: Vec<Vec<(f64, f64)>> = vec![poly.to_vec()];
+    let mut best: Option<(f64, Vec<(f64, f64)>)> = None;
+    let mut runner_up = 0.0_f64;
+    // Every split removes one crossing and both halves are strictly shorter, so this is bounded.
+    let mut guard = 4 * poly.len() + 16;
+    while let Some(p) = stack.pop() {
+        if guard == 0 {
+            return None;
+        }
+        guard -= 1;
+        let n = p.len();
+        if n < 3 {
+            continue;
+        }
+        let mut hit = None;
+        'scan: for i in 0..n {
+            let a = p[i];
+            let b = p[(i + 1) % n];
+            for j in (i + 2)..n {
+                if i == 0 && j == n - 1 {
+                    continue;
+                }
+                if segs_properly_intersect(a, b, p[j], p[(j + 1) % n]) {
+                    hit = Some((i, j));
+                    break 'scan;
+                }
+            }
+        }
+        match hit {
+            None => {
+                let area = poly_area_2d(&p);
+                if area * orient > 1e-12 {
+                    match &best {
+                        Some((ba, _)) if area.abs() <= *ba => runner_up = runner_up.max(area.abs()),
+                        _ => {
+                            if let Some((ba, _)) = &best {
+                                runner_up = runner_up.max(*ba);
+                            }
+                            best = Some((area.abs(), p));
+                        }
+                    }
+                }
+            }
+            Some((i, j)) => {
+                let (a, b) = (p[i], p[(i + 1) % n]);
+                let (c, d) = (p[j], p[(j + 1) % n]);
+                let r = (b.0 - a.0, b.1 - a.1);
+                let s = (d.0 - c.0, d.1 - c.1);
+                let den = r.0 * s.1 - r.1 * s.0;
+                if den.abs() < 1e-300 {
+                    return None;
+                }
+                let t = ((c.0 - a.0) * s.1 - (c.1 - a.1) * s.0) / den;
+                let x = (a.0 + t * r.0, a.1 + t * r.1);
+                let mut l1 = Vec::with_capacity(j - i + 1);
+                l1.push(x);
+                l1.extend_from_slice(&p[i + 1..=j]);
+                let mut l2 = Vec::with_capacity(n - (j - i) + 1);
+                l2.push(x);
+                l2.extend_from_slice(&p[j + 1..]);
+                l2.extend_from_slice(&p[..=i]);
+                stack.push(l1);
+                stack.push(l2);
+            }
+        }
+    }
+    best.map(|(_, p)| (p, runner_up))
+}
+
+/// True when the closed loops `offset` and `src` stay at least `dist` (minus a small tolerance)
+/// apart, i.e. the offset loop never cuts a wall thinner than `dist`. Two segments that do not
+/// cross are closest at an endpoint of one of them, so after ruling out crossings, checking each
+/// loop's vertices against the other loop's edges covers every pair of edges.
+fn offset_loop_clears_boundary_2d(offset: &[(f64, f64)], src: &[(f64, f64)], dist: f64) -> bool {
+    let min = dist.abs() - 1e-7 * dist.abs().max(1e-9);
+    let min2 = min * min;
+    let clears = |pts: &[(f64, f64)], edges: &[(f64, f64)]| {
+        let n = edges.len();
+        pts.iter()
+            .all(|&p| (0..n).all(|i| seg_dist2_2d(p, edges[i], edges[(i + 1) % n]) >= min2))
+    };
+    let (n, m) = (offset.len(), src.len());
+    let crosses = (0..n).any(|i| {
+        let (a, b) = (offset[i], offset[(i + 1) % n]);
+        (0..m).any(|j| segs_properly_intersect(a, b, src[j], src[(j + 1) % m]))
+    });
+    !crosses && clears(offset, src) && clears(src, offset)
+}
+
 fn loops_disjoint_and_contained(outer: &[(f64, f64)], hole: &[(f64, f64)]) -> bool {
     if hole.is_empty() || outer.len() < 3 {
         return false;
@@ -782,11 +875,34 @@ fn offset_polygon_2d(pts: &[(f64, f64)], dist: f64) -> Option<Vec<(f64, f64)>> {
             return None;
         }
         let new_area = poly_area_2d(&simp);
-        if (orig_area > 0.0 && new_area <= 1e-12) || (orig_area < 0.0 && new_area >= -1e-12) {
+        let area_flipped =
+            (orig_area > 0.0 && new_area <= 1e-12) || (orig_area < 0.0 && new_area >= -1e-12);
+        let self_crossing = poly_has_self_intersection_2d(&simp);
+        if area_flipped && !self_crossing {
             return None;
         }
-        if poly_has_self_intersection_2d(&simp) {
-            return None;
+        if self_crossing {
+            // Non-adjacent offset fronts can cross without any single edge inverting, e.g. a
+            // gear tooth whose neck is narrower than `2 * dist` but whose tip is wider. Split the
+            // bow-tie at its crossings and keep the largest loop. Each smaller loop is a region
+            // walled off by the pinch, left solid: harmless for a tooth tip (even on a 6-tooth
+            // gear, whose tips are large next to its hollow), but one half the kept loop's size
+            // or more is a second body left unhollowed with no message, so refuse it.
+            let (main, runner_up) = largest_simple_loop_2d(&simp, orig_area)?;
+            let main = simplify_collinear_2d(&main, 1e-7);
+            if main.len() < 3 || runner_up >= 0.5 * poly_area_2d(&main).abs() {
+                return None;
+            }
+            // An outer loop's offset lies inside it; a hole's offset encloses the hole.
+            let inside = if orig_area > 0.0 {
+                point_in_poly_2d(main[0], pts)
+            } else {
+                point_in_poly_2d(pts[0], &main)
+            };
+            if !inside || !offset_loop_clears_boundary_2d(&main, pts, dist) {
+                return None;
+            }
+            return Some(main);
         }
         return Some(simp);
     }
