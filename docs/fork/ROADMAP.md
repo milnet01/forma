@@ -595,10 +595,9 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: fix.
   Source: upstream-issues-2026-12-17.
 
-- 📋 [FORMA-0047] **Let shell() on a small-module gear handle the band of thicknesses it refuses (upstream #767).**
-  gear(20,m=0.1,h=0.3) | shell(0.080) fails while 0.072 and 0.090 work.
-  The issue has a patch for offset_polygon_2d (split the bow-tie loop);
-  review it against the issue_281 shell test.
+- ✅ [FORMA-0047] **Let shell() on a small-module gear handle the band of thicknesses it refuses (upstream #767).**
+  Shipped 2026-12-18 (279fedb): the bow-tie offset is split and the
+  largest loop kept; a dropped loop half its size or more still fails.
   **Layman:** Lets thin gear shells work at every thickness, not just some.
   Kind: fix.
   Source: upstream-issues-2026-12-17.
