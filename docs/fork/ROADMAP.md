@@ -1,6 +1,6 @@
 <!-- ants-roadmap-format: 1 -->
 <!-- Generated from the Ants Terminal roadmap store. Edit it with roadmap_log; hand edits are discarded by the next write. -->
-<!-- ants-roadmap-id-high-water: FORMA=49 -->
+<!-- ants-roadmap-id-high-water: FORMA=50 -->
 # Forma (fork) — Roadmap
 
 Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.md`.
@@ -609,10 +609,20 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: fix.
   Source: upstream-issues-2026-12-17.
 
-- 📋 [FORMA-0049] **Import STEP faces whose surface or trim curve is a COMPLEX instance (upstream #768).**
-  The issue has a patch, checked on a real file by the reporter; it
-  asked for de-duplication and a test that checks geometry. B-spline
-  trimming (#769) is a separate, larger job.
+- ✅ [FORMA-0049] **Import STEP faces whose surface or trim curve is a COMPLEX instance (upstream #768).**
+  Shipped 2026-12-22 (a985ee1e): ported from upstream 4fc3de6c and 70816cdc,
+  which also trims b-spline faces (#769). The fork adds bounds on crafted
+  files, keeps the cavity of hollow parts and gives repeatable meshes.
   **Layman:** Imports more CAD files from programs like HiCAD without missing faces.
   Kind: fix.
   Source: upstream-issues-2026-12-17.
+
+- 📋 [FORMA-0050] **Merge upstream main of 2026-12-22 into ants-integration.**
+  27 commits past the last merge, up to eb26fb2f; a trial merge conflicts in
+  22 files. Upstream fixed #682, #765, #767, #774, #775, #776 and #777 its
+  own way: compare each with the fork's fix and keep one. The sculta-cad
+  STEP import is already ported (FORMA-0049): keep the fork's side there and
+  restore upstream's #789 test. SKILL.md moved upstream. Needs review-code.
+  **Layman:** Brings in the original project's newest features and fixes while keeping our own.
+  Kind: chore.
+  Source: upstream-check-2026-12-22.
