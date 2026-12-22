@@ -1,0 +1,8 @@
+noto-sans-cjk-jp-2-glyphs.otf is Noto Sans CJK JP (variable, version 2.004) cut
+down to the two characters the test uses. Its licence is in
+noto-sans-cjk-jp-2-glyphs.LICENSE. Made with fontTools 4.62.1:
+
+  pyftsubset NotoSansCJKjp-VF.otf --text=日本 --layout-features= \
+    --name-IDs=0,1,2,3,4,5,6,13,14 --name-languages=0x409 \
+    --no-hinting --desubroutinize \
+    --output-file=noto-sans-cjk-jp-2-glyphs.otf
