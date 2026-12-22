@@ -459,11 +459,13 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: security.
   Source: hearth-review-2026-12-16.
 
-- 📋 [FORMA-0035] **Check in a small CFF2 test font so the variable-font test runs everywhere.**
+- ✅ [FORMA-0035] **Check in a small CFF2 test font so the variable-font test runs everywhere.**
   tests/font_text3d.rs reads openSUSE's NotoSansCJKjp-VF.otf and skips
   where it is missing (GitHub's Ubuntu runners). Subset the two test
   glyphs into an OFL fixture with its licence. Running the subsetter
   was blocked in the 2026-12-16 session.
+  Shipped 2026-12-23 (22340b43): the test reads a 3.7 KB two-character cut
+  of the font, stored with its licence and the command that made it.
   **Layman:** Makes one font test run on every computer, not only this one.
   Kind: test.
   Source: hearth-review-2026-12-16.
