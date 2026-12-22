@@ -1,6 +1,6 @@
 <!-- ants-roadmap-format: 1 -->
 <!-- Generated from the Ants Terminal roadmap store. Edit it with roadmap_log; hand edits are discarded by the next write. -->
-<!-- ants-roadmap-id-high-water: FORMA=51 -->
+<!-- ants-roadmap-id-high-water: FORMA=52 -->
 # Forma (fork) — Roadmap
 
 Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.md`.
@@ -626,7 +626,7 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: chore.
   Source: upstream-check-2026-12-22.
 
-- 📋 [FORMA-0051] **Make repair()'s hole filling follow ear_clip_2d's rules.**
+- ✅ [FORMA-0051] **Make repair()'s hole filling follow ear_clip_2d's rules.**
   Upstream's new ear_clip_hole_3d (core repair.rs), merged by FORMA-0050,
   cuts a corner unchecked when no valid ear is left
   (`tris.push([prev, curr, next]);`), so a patch can leave the opening's
@@ -634,6 +634,19 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   FORMA-0036 and FORMA-0038. Found by reading, not yet reproduced: write
   the failing test first. Not fixed in the merge: it is upstream's own
   new code, not a merge fault.
+  Shipped 2026-12-23 (82b27b1a): a patch that would leave the opening or
+  reuse a full edge is refused and the hole stays open. Clipping is
+  O(n^2): 4096 points took 85 s, now under 1 s. Openings that meet at a
+  corner are filled one by one. An island inside an opening: FORMA-0052.
   **Layman:** Stops the mesh repair tool from filling a gap with a patch that sticks out.
   Kind: fix.
   Source: review-code-2026-12-22.
+
+- 📋 [FORMA-0052] **Stop repair() capping both the opening and an island inside it.**
+  repair_mesh traces each boundary loop on its own, so a ring-shaped
+  opening gets one patch over its outer rim and another over the
+  island. Upstream code; found by reading in the FORMA-0051 review, not
+  yet reproduced: write the failing test first.
+  **Layman:** Stops the repair tool covering a loose piece that sits in the middle of a gap.
+  Kind: review-fix.
+  Source: review-code-2026-12-23.
