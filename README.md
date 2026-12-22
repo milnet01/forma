@@ -8,6 +8,8 @@
 
 Sculta replaces headless Blender's 3D mesh modeling, boolean, and studio-preview workflow for AI agents with a single pure-Rust binary—trading the 953 MB desktop stack and brittle `bpy` scripting for a compact declarative pipe language (`Sculta-Pipe`), semantic edge/face selectors, strict-by-default manifold CSG booleans, transactional snapshots, and a built-in zero-GPU studio renderer.
 
+> **This is a fork** of [wrong-nebula/sculta](https://github.com/wrong-nebula/sculta). The `ants-integration` branch adds a [texture add-on](crates/sculta-texture/README.md) and the fixes listed in the [fork's roadmap](docs/fork/ROADMAP.md). The install steps below fetch the original project. To build the fork instead, start from `git clone -b ants-integration https://github.com/milnet01/forma.git`.
+
 | Metric | Stock Headless Blender 5.3 (`bpy`) | **Sculta** | Improvement |
 |---|---:|---:|---:|
 | **Cold-Start Eval + GLB Export** | 1,306.8 ms | **15.3 ms** 8-model suite (`3.9 ms` batch flange) | **~77×–89× faster** |

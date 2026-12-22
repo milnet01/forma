@@ -617,12 +617,11 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: fix.
   Source: upstream-issues-2026-12-17.
 
-- 📋 [FORMA-0050] **Merge upstream main of 2026-12-22 into ants-integration.**
-  27 commits past the last merge, up to eb26fb2f; a trial merge conflicts in
-  22 files. Upstream fixed #682, #765, #767, #774, #775, #776 and #777 its
-  own way: compare each with the fork's fix and keep one. The sculta-cad
-  STEP import is already ported (FORMA-0049): keep the fork's side there and
-  restore upstream's #789 test. SKILL.md moved upstream. Needs review-code.
+- ✅ [FORMA-0050] **Merge upstream main of 2026-12-22 into ants-integration.**
+  Shipped 2026-12-22 (0f5873f0): merged up to 9a2e4cae. The fork's own STEP
+  import, gear shell(), hole check and text3d stay; the rest is upstream's.
+  review-code found 12 problems: 11 fixed in the merge, one is FORMA-0051.
+  Two STEP import bugs went upstream as #866 and #867.
   **Layman:** Brings in the original project's newest features and fixes while keeping our own.
   Kind: chore.
   Source: upstream-check-2026-12-22.
