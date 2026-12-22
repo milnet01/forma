@@ -113,11 +113,11 @@ pub(crate) fn poly_area_2d(pts: &[(f64, f64)]) -> f64 {
     0.5 * a
 }
 
-fn cross2d(a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> f64 {
+pub(crate) fn cross2d(a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> f64 {
     (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0)
 }
 
-fn pt_in_tri_2d(p: (f64, f64), a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> bool {
+pub(crate) fn pt_in_tri_2d(p: (f64, f64), a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> bool {
     let c1 = cross2d(a, b, p);
     let c2 = cross2d(b, c, p);
     let c3 = cross2d(c, a, p);

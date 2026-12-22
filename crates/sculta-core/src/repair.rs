@@ -9,6 +9,7 @@
 //! 5. Connected-component BFS winding propagation & outward orientation
 //! 6. Newell-plane ear-clipping boundary hole filling
 
+use crate::curves::{cross2d, ear_clip_2d, pt_in_tri_2d};
 use crate::invariants::MeshInvariants;
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
@@ -517,8 +518,11 @@ pub fn repair_mesh(mesh: &PolyMesh, opts: &RepairOptions) -> (PolyMesh, RepairRe
                         break;
                     }
                 }
-                if closed && loop_vs.len() >= 3 {
-                    let tris = ear_clip_hole_3d(&out.verts, &loop_vs, &blocked_edges);
+                if !closed {
+                    continue;
+                }
+                for ring in split_at_repeats(&loop_vs) {
+                    let tris = ear_clip_hole_3d(&out.verts, &ring, &blocked_edges);
                     if !tris.is_empty() {
                         rep.holes_filled += 1;
                         rep.fill_triangles += tris.len();
@@ -564,9 +568,38 @@ pub fn repair_mesh(mesh: &PolyMesh, opts: &RepairOptions) -> (PolyMesh, RepairRe
     (out, rep)
 }
 
-/// Triangulate a 3D hole boundary loop by projecting onto its Newell best-fit plane
+/// How far a patch may stray outside its opening, as a share of the opening's size.
+/// The same share as the automatic weld tolerance.
+const HOLE_SLACK: f64 = 1e-6;
+
+/// Split a boundary loop that passes a vertex more than once into loops that do not, so
+/// openings that meet at a corner are filled one by one, as they are when the trace starts
+/// at that corner and finds them separately.
+fn split_at_repeats(loop_vs: &[usize]) -> Vec<Vec<usize>> {
+    let mut rings: Vec<Vec<usize>> = Vec::new();
+    let mut path: Vec<usize> = Vec::new();
+    let mut at: HashMap<usize, usize> = HashMap::new();
+    for &v in loop_vs {
+        if let Some(&k) = at.get(&v) {
+            let ring = path.split_off(k);
+            for u in &ring {
+                at.remove(u);
+            }
+            rings.push(ring);
+        }
+        at.insert(v, path.len());
+        path.push(v);
+    }
+    rings.push(path);
+    rings
+}
+
+/// Triangulate a 3D hole boundary loop, which passes no vertex twice, by projecting onto its Newell best-fit plane
 /// and running ear-clipping while refusing diagonals that already exist as degree >= 2 edges
 /// (preventing hole-capping from introducing non-manifold edges).
+///
+/// Empty when no such patch is found that stays inside the outline seen in that plane: the
+/// caller then leaves the hole open and the report counts its edges.
 fn ear_clip_hole_3d(
     verts: &[Vec3],
     loop_vs: &[usize],
@@ -576,122 +609,322 @@ fn ear_clip_hole_3d(
     if n < 3 {
         return Vec::new();
     }
-    if n == 3 {
-        return vec![[loop_vs[0], loop_vs[1], loop_vs[2]]];
-    }
 
-    // Compute Newell normal of the loop.
-    let mut normal = Vec3::ZERO;
-    for i in 0..n {
-        let a = verts[loop_vs[i]];
-        let b = verts[loop_vs[(i + 1) % n]];
-        normal.x += (a.y - b.y) * (a.z + b.z);
-        normal.y += (a.z - b.z) * (a.x + b.x);
-        normal.z += (a.x - b.x) * (a.y + b.y);
-    }
-    if normal.len_sq() < 1e-18 {
-        // Fallback fan
-        return (1..(n - 1))
-            .map(|i| [loop_vs[0], loop_vs[i], loop_vs[i + 1]])
-            .collect();
-    }
-    let n_unit = normal.normalized();
-    let ref_ax = if n_unit.x.abs() < 0.9 {
-        Vec3::X
+    // Measured from the loop's first vertex, so a loop far from the origin keeps its precision.
+    let origin = verts[loop_vs[0]];
+    let pts3: Vec<Vec3> = loop_vs.iter().map(|&v| verts[v] - origin).collect();
+    let size = pts3.iter().map(|p| p.len()).fold(0.0, f64::max);
+
+    let normal = face_area_vec(verts, loop_vs);
+    let all: Vec<usize> = (0..n).collect();
+    let patch = if n == 3 {
+        Some(fan(&all))
+    } else if normal.len() <= 1e-12 * size * size {
+        // No plane to project onto: a slit with no width, or an outline crossing itself.
+        is_slit(&pts3, &all, size).then(|| fan(&all))
     } else {
-        Vec3::Y
-    };
-    let u_ax = n_unit.cross(ref_ax).normalized();
-    let v_ax = n_unit.cross(u_ax);
-
-    let proj = |vi: usize| -> (f64, f64) {
-        let p = verts[vi];
-        (p.dot(u_ax), p.dot(v_ax))
-    };
-
-    let mut rem: Vec<usize> = loop_vs.to_vec();
-    let mut tris = Vec::with_capacity(n - 2);
-
-    let pt_in_tri = |p: (f64, f64), a: (f64, f64), b: (f64, f64), c: (f64, f64)| -> bool {
-        let cross = |o: (f64, f64), u: (f64, f64), v: (f64, f64)| {
-            (u.0 - o.0) * (v.1 - o.1) - (u.1 - o.1) * (v.0 - o.0)
+        let n_unit = normal.normalized();
+        let ref_ax = if n_unit.x.abs() < 0.9 {
+            Vec3::X
+        } else {
+            Vec3::Y
         };
-        let c1 = cross(a, b, p);
-        let c2 = cross(b, c, p);
-        let c3 = cross(c, a, p);
-        c1 >= -1e-10 && c2 >= -1e-10 && c3 >= -1e-10
+        let u_ax = n_unit.cross(ref_ax).normalized();
+        let v_ax = n_unit.cross(u_ax);
+        // The clippers' tolerances are absolute, so a small loop is scaled up to meet them.
+        let scale = (100.0 / size).max(1.0);
+        let pts: Vec<(f64, f64)> = pts3
+            .iter()
+            .map(|p| (p.dot(u_ax) * scale, p.dot(v_ax) * scale))
+            .collect();
+        let slack = HOLE_SLACK * size * scale;
+        // A triangle facing the wrong way lies outside; its height is how far it reaches.
+        let inside = |tris: &Vec<[usize; 3]>| {
+            tris.iter().all(|&[a, b, c]| {
+                let side = |p: usize, q: usize| (pts[p].0 - pts[q].0).hypot(pts[p].1 - pts[q].1);
+                let longest = side(a, b).max(side(b, c)).max(side(c, a));
+                cross2d(pts[a], pts[b], pts[c]) >= -slack * longest
+            })
+        };
+
+        let (mut tris, rem) = clip_shortest_ears(&pts, verts, loop_vs, blocked_edges);
+        if rem.len() == 3 || is_slit(&pts3, &rem, size) {
+            tris.extend(fan(&rem));
+        } else {
+            tris.clear();
+        }
+        if tris.is_empty() || !inside(&tris) {
+            // Stuck: ear_clip_2d can also split the outline along an inside diagonal.
+            tris = ear_clip_2d(&pts, &all);
+        }
+        inside(&tris).then_some(tris)
     };
 
-    let mut guard = n * n;
-    while rem.len() > 3 && guard > 0 {
-        guard -= 1;
-        let m = rem.len();
-        let mut clipped = false;
-        let mut best_idx = None;
-        let mut best_score = f64::INFINITY;
-
-        for i in 0..m {
-            let prev = rem[(i + m - 1) % m];
-            let curr = rem[i];
-            let next = rem[(i + 1) % m];
-            let a = proj(prev);
-            let b = proj(curr);
-            let c = proj(next);
-            let cross = (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0);
-            if cross <= 1e-12 {
-                continue;
-            }
-            if blocked_edges.contains(&undir_edge(prev, next)) {
-                continue;
-            }
-            let mut contains_other = false;
-            for &vj in &rem {
-                if vj == prev || vj == curr || vj == next {
-                    continue;
-                }
-                if pt_in_tri(proj(vj), a, b, c) {
-                    contains_other = true;
-                    break;
-                }
-            }
-            if !contains_other {
-                // Prefer shortest diagonal (prev, next) to avoid skinny sliver caps.
-                let diag_len = (verts[next] - verts[prev]).len();
-                if diag_len < best_score {
-                    best_score = diag_len;
-                    best_idx = Some(i);
-                }
-            }
-        }
-
-        if let Some(i) = best_idx {
-            let m = rem.len();
-            let prev = rem[(i + m - 1) % m];
-            let curr = rem[i];
-            let next = rem[(i + 1) % m];
-            tris.push([prev, curr, next]);
-            rem.remove(i);
-            clipped = true;
-        }
-        if !clipped {
-            // Non-planar / folded loop fallback: prefer a vertex whose diagonal isn't already degree >= 2.
-            let m = rem.len();
-            let pick = (0..m)
-                .find(|&i| {
-                    let prev = rem[(i + m - 1) % m];
-                    let next = rem[(i + 1) % m];
-                    !blocked_edges.contains(&undir_edge(prev, next))
-                })
-                .unwrap_or(1);
-            let prev = rem[(pick + m - 1) % m];
-            let curr = rem[pick];
-            let next = rem[(pick + 1) % m];
-            tris.push([prev, curr, next]);
-            rem.remove(pick);
-        }
-    }
-    if rem.len() == 3 {
-        tris.push([rem[0], rem[1], rem[2]]);
+    let tris: Vec<[usize; 3]> = patch
+        .unwrap_or_default()
+        .into_iter()
+        .map(|t| t.map(|i| loop_vs[i]))
+        .collect();
+    let uses_blocked = tris.iter().any(|&[a, b, c]| {
+        [(a, b), (b, c), (c, a)]
+            .iter()
+            .any(|&(u, v)| blocked_edges.contains(&undir_edge(u, v)))
+    });
+    if uses_blocked {
+        return Vec::new();
     }
     tris
+}
+
+/// Triangles from the first corner of `ring` to each edge not touching it.
+fn fan(ring: &[usize]) -> Vec<[usize; 3]> {
+    (1..ring.len().saturating_sub(1))
+        .map(|i| [ring[0], ring[i], ring[i + 1]])
+        .collect()
+}
+
+/// Whether the `ring` corners of a loop of the given size all lie on one line, within
+/// `HOLE_SLACK`: any patch over them then has no width to stick out by.
+fn is_slit(pts: &[Vec3], ring: &[usize], size: f64) -> bool {
+    let a = pts[ring[0]];
+    let far = ring
+        .iter()
+        .map(|&i| pts[i] - a)
+        .fold(Vec3::ZERO, |best, d| if d.len_sq() > best.len_sq() { d } else { best });
+    let len = far.len();
+    ring.iter()
+        .all(|&i| (pts[i] - a).cross(far).len() <= HOLE_SLACK * size * len)
+}
+
+/// Cut ears from a loop, the one with the shortest diagonal first (to avoid skinny sliver
+/// caps), until three corners remain or no ear is left. Returns the triangles and the
+/// corners left, both as positions in the loop.
+///
+/// Cutting only ever removes corners, so a corner blocked by a point inside its triangle
+/// is looked at again only once that point is cut, and its scan resumes there. The whole
+/// loop costs O(n^2), with no step budget needed.
+fn clip_shortest_ears(
+    pts: &[(f64, f64)],
+    verts: &[Vec3],
+    loop_vs: &[usize],
+    blocked_edges: &HashSet<(usize, usize)>,
+) -> (Vec<[usize; 3]>, Vec<usize>) {
+    /// What is known of a corner's triangle; `Scan(j)` still has to check points from `j` on.
+    #[derive(Clone, Copy)]
+    enum Corner {
+        Scan(usize),
+        HeldBy(usize),
+        NotEar,
+        Ear(f64),
+    }
+    let n = pts.len();
+    let mut rem: Vec<usize> = (0..n).collect();
+    let mut tris = Vec::with_capacity(n - 2);
+    let mut present = vec![true; n];
+    let mut corners = vec![Corner::Scan(0); n];
+
+    while rem.len() > 3 {
+        let m = rem.len();
+        let mut best: Option<(usize, f64)> = None;
+        for i in 0..m {
+            let (p, c, x) = (rem[(i + m - 1) % m], rem[i], rem[(i + 1) % m]);
+            if let Corner::Scan(from) = corners[c] {
+                let (vp, vx) = (loop_vs[p], loop_vs[x]);
+                corners[c] = if cross2d(pts[p], pts[c], pts[x]) <= 1e-12
+                    || blocked_edges.contains(&undir_edge(vp, vx))
+                {
+                    Corner::NotEar
+                } else {
+                    let holder = (from..n).find(|&j| {
+                        present[j]
+                            && ![p, c, x].contains(&j)
+                            && pt_in_tri_2d(pts[j], pts[p], pts[c], pts[x])
+                    });
+                    match holder {
+                        Some(j) => Corner::HeldBy(j),
+                        None => Corner::Ear((verts[vx] - verts[vp]).len()),
+                    }
+                };
+            }
+            if let Corner::Ear(diagonal) = corners[c] {
+                if best.is_none_or(|(_, shortest)| diagonal < shortest) {
+                    best = Some((i, diagonal));
+                }
+            }
+        }
+        let Some((i, _)) = best else { break };
+        let (p, c, x) = (rem[(i + m - 1) % m], rem[i], rem[(i + 1) % m]);
+        tris.push([p, c, x]);
+        rem.remove(i);
+        present[c] = false;
+        for state in &mut corners {
+            if matches!(state, Corner::HeldBy(j) if *j == c) {
+                *state = Corner::Scan(c + 1);
+            }
+        }
+        corners[p] = Corner::Scan(0);
+        corners[x] = Corner::Scan(0);
+    }
+    (tris, rem)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Area the triangles cover seen along z, counting any overlap twice.
+    fn covered_xy(verts: &[Vec3], tris: &[[usize; 3]]) -> f64 {
+        tris.iter()
+            .map(|&[a, b, c]| {
+                let (a, b, c) = (verts[a], verts[b], verts[c]);
+                ((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)).abs() * 0.5
+            })
+            .sum()
+    }
+
+    fn flat(pts: &[(f64, f64)]) -> Vec<Vec3> {
+        pts.iter().map(|&(x, y)| Vec3::new(x, y, 0.0)).collect()
+    }
+
+    // FORMA-0051: an arrowhead opening has one diagonal inside it. When another part
+    // already uses that edge, the opening must stay open, not get a patch that sticks out.
+    #[test]
+    fn hole_fill_never_leaves_the_opening() {
+        let mut m = PolyMesh::new();
+        m.verts = flat(&[(0.0, 3.0), (-2.0, -2.0), (0.0, 0.0), (2.0, -2.0)]);
+        for i in 0..4 {
+            let p = m.verts[i];
+            m.verts.push(Vec3::new(p.x, p.y, -1.0));
+        }
+        m.verts.push(Vec3::new(-0.1, 1.0, -0.5));
+        m.verts.push(Vec3::new(0.1, 1.0, -0.5));
+        for i in 0..4 {
+            let j = (i + 1) % 4;
+            m.add_face(SmallVec::from_slice(&[i + 4, j + 4, j, i]), 0, None);
+        }
+        m.add_face(SmallVec::from_slice(&[7, 6, 5, 4]), 0, None);
+        // A closed sliver on the arrowhead's one inside diagonal, 0-2.
+        for f in [[0, 2, 8], [2, 0, 9], [0, 8, 9], [2, 9, 8]] {
+            m.add_face(SmallVec::from_slice(&f), 0, None);
+        }
+        let (healed, rep) = repair_mesh(&m, &RepairOptions::default());
+        let patch: Vec<[usize; 3]> = healed.faces[healed.faces.len() - rep.fill_triangles..]
+            .iter()
+            .map(|f| [f.verts[0], f.verts[1], f.verts[2]])
+            .collect();
+        let area = covered_xy(&healed.verts, &patch);
+        assert!(area <= 6.0 + 1e-9, "patch covers {area}, the opening is 6");
+        assert_eq!((rep.holes_filled, rep.boundary_after), (0, 4), "{rep:?}");
+    }
+
+    // FORMA-0051: an outline that crosses itself has no patch that stays inside it.
+    #[test]
+    fn hole_fill_refuses_a_crossed_outline() {
+        let bow_tie = flat(&[(0.0, 0.0), (1.0, 1.0), (1.0, 0.0), (0.0, 1.0)]);
+        let uneven = flat(&[(0.0, 0.0), (4.0, 4.0), (4.0, 0.0), (0.0, 1.0)]);
+        for verts in [bow_tie, uneven] {
+            let tris = ear_clip_hole_3d(&verts, &[0, 1, 2, 3], &HashSet::new());
+            assert!(tris.is_empty(), "{verts:?} got {tris:?}");
+        }
+    }
+
+    // An edge that already has two faces must not get a third, in a three-corner hole too.
+    #[test]
+    fn hole_fill_never_reuses_a_full_edge() {
+        let verts = flat(&[(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)]);
+        let blocked = HashSet::from([(0, 1)]);
+        assert!(ear_clip_hole_3d(&verts, &[0, 1, 2], &blocked).is_empty());
+        assert_eq!(ear_clip_hole_3d(&verts, &[0, 1, 2], &HashSet::new()), [[0, 1, 2]]);
+    }
+
+    // Two openings that meet at a corner trace as one loop through that corner twice.
+    #[test]
+    fn hole_fill_handles_openings_that_touch_at_a_corner() {
+        let verts = flat(&[
+            (0.0, 0.0), (2.0, -1.0), (3.0, 0.5), (2.0, 1.0), (-2.0, 1.0), (-3.0, 0.0), (-2.0, -1.5),
+        ]);
+        let rings = split_at_repeats(&[1, 2, 3, 0, 4, 5, 6, 0]);
+        assert_eq!(rings, [vec![0, 4, 5, 6], vec![1, 2, 3, 0]]);
+        for ring in &rings {
+            assert_eq!(ear_clip_hole_3d(&verts, ring, &HashSet::new()).len(), 2);
+        }
+    }
+
+    // End to end: a plate with two square openings that share a corner is closed.
+    #[test]
+    fn repair_closes_openings_that_touch_at_a_corner() {
+        // A 4x4 grid of cells on top of a block, less the cells (1, 1) and (2, 2).
+        let mut m = PolyMesh::new();
+        for z in [0.0, -1.0] {
+            for y in 0..5 {
+                for x in 0..5 {
+                    m.verts.push(Vec3::new(x as f64, y as f64, z));
+                }
+            }
+        }
+        let at = |x: usize, y: usize| y * 5 + x;
+        for y in 0..4 {
+            for x in 0..4 {
+                let cell = [at(x, y), at(x + 1, y), at(x + 1, y + 1), at(x, y + 1)];
+                if (x, y) != (1, 1) && (x, y) != (2, 2) {
+                    m.add_face(SmallVec::from_slice(&cell), 0, None);
+                }
+                let mut under = cell.map(|v| v + 25);
+                under.reverse();
+                m.add_face(SmallVec::from_slice(&under), 0, None);
+            }
+        }
+        for i in 0..4 {
+            for (a, b) in [
+                (at(i, 0), at(i + 1, 0)),
+                (at(4, i), at(4, i + 1)),
+                (at(i + 1, 4), at(i, 4)),
+                (at(0, i + 1), at(0, i)),
+            ] {
+                m.add_face(SmallVec::from_slice(&[a + 25, b + 25, b, a]), 0, None);
+            }
+        }
+        let (_, rep) = repair_mesh(&m, &RepairOptions::default());
+        assert_eq!((rep.boundary_before, rep.holes_filled, rep.fill_triangles), (8, 2, 4), "{rep:?}");
+        assert!(rep.watertight_after, "{rep:?}");
+    }
+
+    // A slit with no area is still closed: its patch has nothing to stick out of.
+    #[test]
+    fn hole_fill_closes_a_flat_slit() {
+        let verts = flat(&[(0.0, 0.0), (1.0, 0.0), (3.0, 0.0), (2.0, 0.0)]);
+        let tris = ear_clip_hole_3d(&verts, &[0, 1, 2, 3], &HashSet::new());
+        assert_eq!(tris.len(), 2);
+    }
+
+    // A hole far smaller than the clippers' tolerances, far from the origin, still fills exactly.
+    #[test]
+    fn hole_fill_covers_a_tiny_far_hole() {
+        let s = 1e-6;
+        let verts: Vec<Vec3> = [(0.0, 3.0), (-2.0, -2.0), (0.0, 0.0), (2.0, -2.0)]
+            .iter()
+            .map(|&(x, y)| Vec3::new(50.0 + x * s, 50.0 + y * s, 0.0))
+            .collect();
+        let tris = ear_clip_hole_3d(&verts, &[0, 1, 2, 3], &HashSet::new());
+        let area = covered_xy(&verts, &tris) / (s * s);
+        assert!((area - 6.0).abs() < 1e-6, "patch covers {area}, the opening is 6");
+    }
+
+    // FORMA-0051: the longest loop the tracer returns must not cost n^3.
+    #[test]
+    fn hole_fill_is_quick_on_a_long_outline() {
+        let n = 4096;
+        let verts: Vec<Vec3> = (0..n)
+            .map(|i| {
+                let t = std::f64::consts::TAU * i as f64 / n as f64;
+                Vec3::new(100.0 * t.cos(), 100.0 * t.sin(), 0.0)
+            })
+            .collect();
+        let loop_vs: Vec<usize> = (0..n).collect();
+        let start = std::time::Instant::now();
+        let tris = ear_clip_hole_3d(&verts, &loop_vs, &HashSet::new());
+        let elapsed = start.elapsed();
+        assert_eq!(tris.len(), n - 2);
+        assert!(elapsed.as_secs_f64() < 5.0, "{n} points took {elapsed:?}");
+    }
 }
