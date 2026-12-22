@@ -282,6 +282,85 @@ impl NurbsSurface {
         (p, unit_n)
     }
 
+    /// Whether this is a single bilinear patch whose four corners lie in one plane.
+    pub fn is_flat_quad(&self) -> bool {
+        let [r0, r1] = self.ctrl_pts.as_slice() else { return false };
+        let ([a, b], [c, d]) = (r0.as_slice(), r1.as_slice()) else { return false };
+        let (e1, e2, e3) = (*b - *a, *c - *a, *d - *a);
+        let size = e1.len().max(e2.len()).max(e3.len());
+        e1.cross(e2).dot(e3).abs() <= 1e-9 * size * size * size
+    }
+
+    /// Surface samples on a coarse `(u, v)` grid, the starting guesses for [`Self::project_uv`].
+    pub fn projection_seeds(&self) -> Vec<(f64, f64, Vec3)> {
+        let ((u0, u1), (v0, v1)) = self.domain();
+        const GRID: usize = 16;
+        let mut seeds = Vec::with_capacity((GRID + 1) * (GRID + 1));
+        for i in 0..=GRID {
+            let u = u0 + (u1 - u0) * (i as f64 / GRID as f64);
+            for j in 0..=GRID {
+                let v = v0 + (v1 - v0) * (j as f64 / GRID as f64);
+                seeds.push((u, v, self.eval_point(u, v)));
+            }
+        }
+        seeds
+    }
+
+    /// Project a 3D point onto the closest `(u, v)` parameter in this NURBS patch's domain:
+    /// the nearest of `seeds` (from [`Self::projection_seeds`]), then damped Gauss-Newton.
+    pub fn project_uv(&self, seeds: &[(f64, f64, Vec3)], target: Vec3) -> (f64, f64) {
+        let ((u0, u1), (v0, v1)) = self.domain();
+        let mut best_u = 0.5 * (u0 + u1);
+        let mut best_v = 0.5 * (v0 + v1);
+        let mut best_d2 = f64::INFINITY;
+        for &(u, v, p) in seeds {
+            let d2 = (p - target).len_sq();
+            if d2 < best_d2 {
+                best_d2 = d2;
+                best_u = u;
+                best_v = v;
+            }
+        }
+        let (mut u, mut v) = (best_u, best_v);
+        for _ in 0..12 {
+            let (p, su, sv) = self.eval_point_and_partials(u, v);
+            let r = p - target;
+            let d2 = r.len_sq();
+            if d2 <= 1e-22 {
+                break;
+            }
+            let a00 = su.dot(su);
+            let a01 = su.dot(sv);
+            let a11 = sv.dot(sv);
+            let det = a00 * a11 - a01 * a01;
+            if det.abs() <= 1e-24 {
+                break;
+            }
+            let b0 = -su.dot(r);
+            let b1 = -sv.dot(r);
+            let du = (a11 * b0 - a01 * b1) / det;
+            let dv = (a00 * b1 - a01 * b0) / det;
+            let mut step = 1.0;
+            let mut improved = false;
+            for _ in 0..5 {
+                let nu = (u + du * step).clamp(u0, u1);
+                let nv = (v + dv * step).clamp(v0, v1);
+                let nd2 = (self.eval_point(nu, nv) - target).len_sq();
+                if nd2 < d2 {
+                    u = nu;
+                    v = nv;
+                    improved = true;
+                    break;
+                }
+                step *= 0.5;
+            }
+            if !improved || (du * step).abs().max((dv * step).abs()) <= 1e-11 {
+                break;
+            }
+        }
+        (u, v)
+    }
+
     /// Tessellate the NURBS patch into an open manifold quad sheet [`PolyMesh`].
     pub fn tessellate(&self, opts: NurbsTessOptions) -> Result<PolyMesh> {
         let u_segs = opts.u_segs.clamp(2, 256);
@@ -324,6 +403,60 @@ impl NurbsSurface {
 /// Highest STEP surface degree accepted, OpenCascade's `Geom_BSplineSurface::MaxDegree()`.
 /// Evaluation allocates (degree + 1)² per point, so a file must not choose it freely (#682).
 const MAX_STEP_DEGREE: usize = 25;
+
+/// Evaluate a 1D (possibly rational) STEP `B_SPLINE_CURVE_WITH_KNOTS` into `segs + 1` points
+/// along its valid parameter domain.
+pub fn eval_bspline_curve_step(
+    degree: usize,
+    mults: &[usize],
+    unique_knots: &[f64],
+    ctrl_pts: &[Vec3],
+    weights: Option<&[f64]>,
+    segs: usize,
+) -> Option<Vec<Vec3>> {
+    let n = ctrl_pts.len();
+    if degree == 0 || degree >= n || degree > MAX_STEP_DEGREE {
+        return None;
+    }
+    let expected = n.checked_add(degree)?.checked_add(1)?;
+    let knots = expand_step_knots(mults, unique_knots, expected).ok()?;
+    if let Some(ws) = weights {
+        if ws.len() != n || ws.iter().any(|&w| !w.is_finite() || w <= 0.0) {
+            return None;
+        }
+    }
+    let t0 = knots[degree];
+    let t1 = knots[n];
+    let ordered = knots.iter().all(|k| k.is_finite()) && knots.windows(2).all(|w| w[0] <= w[1]);
+    if !ordered || t1 <= t0 {
+        return None;
+    }
+    let steps = segs.clamp(4, 64);
+    let mut out = Vec::with_capacity(steps + 1);
+    for i in 0..=steps {
+        let t = t0 + (t1 - t0) * (i as f64 / steps as f64);
+        let span = find_knot_span(n, degree, t, &knots);
+        let (basis, _) = basis_and_first_deriv(span, t, degree, &knots);
+        let mut acc = Vec3::ZERO;
+        let mut w_sum = 0.0;
+        for (j, &bj) in basis.iter().enumerate().take(degree + 1) {
+            let ci = span - degree + j;
+            let wt = weights.map_or(1.0, |ws| ws[ci]);
+            let b = bj * wt;
+            acc += ctrl_pts[ci] * b;
+            w_sum += b;
+        }
+        if w_sum.abs() <= 1e-15 {
+            return None;
+        }
+        let p = acc / w_sum;
+        if !p.is_finite() {
+            return None;
+        }
+        out.push(p);
+    }
+    Some(out)
+}
 
 /// Expand STEP multiplicities into a knot vector. The multiplicities come from the file, so
 /// their sum is checked against the `expected` count (control points + degree + 1, which
