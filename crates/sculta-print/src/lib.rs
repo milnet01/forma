@@ -852,7 +852,7 @@ pub fn load_input_path_with_roots(path_or_stdin: &str, roots: &[PathBuf]) -> Res
             load_sculta_script_with_roots(&src, stem, roots)
         }
         "stl" | "obj" | "glb" => {
-            let bytes = std::fs::read(path)?;
+            let bytes = sculta_core::import::read_import_file(path)?;
             load_mesh_bytes(&bytes, &ext, stem)
         }
         _ => {

@@ -32,7 +32,7 @@ flowchart LR
 - **`sculta-core`**: The double-precision (`f64`) polyhedral modeling kernel. It owns `PolyMesh` storage, semantic face/edge selectors, BVH-localized tolerance-guided CSG booleans with coplanar tie-breaking and perturbation retry, subdivision and bevel/shell/deform/curve/UV/remesh modifiers, the `Scene` transaction manager, `MeshInvariants`, the pure-Rust software PNG rasterizer and SVG orthographic drafter, the `Unit` model, and all native exporters/importers.
 - **`sculta-lang`**: The language front end. It implements the `Sculta-Pipe` pipeline dialect, the line-oriented `Sculta-DSL` compact dialect, the embedded GBNF grammar (`grammar/sculta_pipe.gbnf`), and the compiled core and on-demand topic specifications.
 - **`sculta-cli`**: The native command-line binary (`sculta`). It wires terminal flags and exit codes onto `sculta-lang` and `sculta-core` (including the `.blend` Blender bridge in `sculta-core::export`).
-- **`sculta-mcp`**: The native stdio JSON-RPC 2.0 MCP server (`sculta-mcp`). It exposes exactly four tools (`eval`, `inspect`, `tx`, `export`) in `1,074` `o200k` tokens (upstream's budget is `< 800`).
+- **`sculta-mcp`**: The native stdio JSON-RPC 2.0 MCP server (`sculta-mcp`). It exposes exactly four tools (`eval`, `inspect`, `tx`, `export`) in `1,224` `o200k` tokens (upstream's budget is `< 800`).
 
 ### Opt-in surfaces (excluded from `default-members`)
 
@@ -90,7 +90,7 @@ flowchart LR
   STATE --> EXP["export(path, scene?) -> GLB / STEP / 3MF / BLEND / PNG / SVG"]
 ```
 
-- The base tool catalog (`eval`, `inspect`, `tx`, `export`) carries only the compact `Sculta-Pipe` core grammar inside `eval`'s description (`1,074` `o200k` tokens total).
+- The base tool catalog (`eval`, `inspect`, `tx`, `export`) carries only the compact `Sculta-Pipe` core grammar inside `eval`'s description (`1,224` `o200k` tokens total).
 - Specialized domain capabilities (deformers and solidify, Bezier/NURBS curves, LSCM UV unwrapping and QEM decimation, Surface Nets remeshing and bisect, and multi-object glTF/Blender scene graphs) remain compiled inside `sculta-lang` at zero base-prompt cost and are fetched on demand through `inspect(topic)`.
 - Explicit checkpoints (`tx` with `checkpoint`, `rollback`, `undo`, `reset`) complement per-evaluation auto-rollback, letting an agent branch a design safely before exporting meshes or 4-view visual renders.
 

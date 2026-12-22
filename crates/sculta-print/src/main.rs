@@ -66,7 +66,7 @@ fn print_help() {
            sculta-print orient <input|-> [--printer <id>] [--material <id>] [--unit m|mm|auto] [--scale <f64>] [--layer-height <f64>] [--nozzle <f64>] [--out <path>] [--json] [--detail summary|compact|full] [--include-faces]\n\
            sculta-print export <input|-> --out <path.(3mf|step|stl|obj|glb)> [--printer <id>] [--material <id>] [--unit m|mm|auto] [--scale <f64>] [--layer-height <f64>] [--nozzle <f64>] [--orient] [--no-thumbnail] [--modifier <part>] [--json]\n\
            sculta-print profiles [--tech fdm|sla|msla|sls] [--json]\n\
-           sculta-print --mcp [--root DIR]...   (or SCULTA_MCP_ROOT=DIR[:DIR]) limit MCP file access to DIR\n\
+           sculta-print --mcp [--root DIR]... [--log FILE]  limit MCP file access / write JSONL session journal\n\
            sculta-print --version\n\
            sculta-print --help",
         env!("CARGO_PKG_VERSION")
@@ -791,10 +791,13 @@ fn run() -> Result<ExitCode, CliErr> {
             Ok(ExitCode::Ok)
         }
         "--mcp" => {
+            let (log_path, root_args) =
+                mcp::extract_log_arg(&args[1..], std::env::var("SCULTA_MCP_LOG").ok())
+                    .map_err(CliErr::usage)?;
             let roots = sculta_core::fs_roots::root_env()
-                .and_then(|env| sculta_core::fs_roots::parse_mcp_root_args(&args[1..], env))
+                .and_then(|env| sculta_core::fs_roots::parse_mcp_root_args(&root_args, env))
                 .map_err(CliErr::usage)?;
-            mcp::run_mcp_stdio_with_roots(&roots)?;
+            mcp::run_mcp_stdio_with_roots_and_log(&roots, log_path.as_deref())?;
             Ok(ExitCode::Ok)
         }
         "check" => run_check(&args[1..]),

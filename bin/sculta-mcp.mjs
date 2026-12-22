@@ -22,23 +22,28 @@ function buildToolsSchema(specPipe) {
   return [
     {
       name: "eval",
-      description: `Sculta-Pipe; strict rolls back errors.\n${specPipe}`,
+      description: `Sculta-Pipe; strict rolls back errors; inline=false skips PNG embed.\n${specPipe}`,
       inputSchema: {
         type: "object",
         properties: {
           code: { type: "string" },
-          strict: { type: "boolean" },
+          inline: { type: "boolean" },
           out: {
             type: ["string", "array"],
             items: { type: "string" },
-            description: "Export paths; .png returns inline",
+            description: "Export paths",
           },
           part: { type: "string" },
           scene: { type: "boolean" },
           size: { type: "integer" },
+          strict: { type: "boolean" },
           view: {
             type: "string",
             enum: ["quad", "front", "back", "right", "left", "top", "iso"],
+          },
+          mode: {
+            type: "string",
+            enum: ["shaded", "section", "wire", "scale"],
           },
         },
         required: ["code"],
@@ -50,13 +55,13 @@ function buildToolsSchema(specPipe) {
       inputSchema: {
         type: "object",
         properties: {
+          lint: { type: "boolean" },
+          part: { type: "string" },
           topic: {
             type: "string",
-            enum: ["deform", "curves", "uv", "normals", "remesh", "scene"],
+            enum: ["deform", "curves", "uv", "normals", "remesh", "scene", "stdlib", "limits"],
             description: "Spec topic.",
           },
-          part: { type: "string" },
-          lint: { type: "boolean" },
         },
       },
     },
@@ -74,16 +79,18 @@ function buildToolsSchema(specPipe) {
     },
     {
       name: "export",
-      description: "Export .glb .step .3mf .stl .obj .svg .blend .png (PNG inline)",
+      description: "Export .glb .step .3mf .stl .obj .svg .blend .png (inline=false skips PNG embed)",
       inputSchema: {
         type: "object",
         properties: {
+          inline: { type: "boolean" },
+          part: { type: "string" },
           path: { type: "string" },
           paths: { type: "array", items: { type: "string" } },
-          part: { type: "string" },
           scene: { type: "boolean", description: "All parts." },
           size: { type: "integer", description: "PNG px." },
           view: { type: "string", enum: ["quad", "front", "back", "right", "left", "top", "iso"] },
+          mode: { type: "string", enum: ["shaded", "section", "wire", "scale"] },
         },
       },
     },
@@ -211,7 +218,7 @@ function parseLogPath(argv, envLog) {
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === "--log" && i + 1 < argv.length) {
       const val = argv[i + 1].trim();
-      if (val) return val;
+      if (val && !val.startsWith("-")) return val;
     } else if (argv[i].startsWith("--log=")) {
       const val = argv[i].slice("--log=".length).trim();
       if (val) return val;
@@ -311,24 +318,25 @@ function pngDimensions(bytes, fallback) {
   return [fallback, fallback];
 }
 
-async function exportSinglePath(session, p, { part, isScene, size, view }) {
+async function exportSinglePath(session, p, { part, isScene, size, view, mode = "shaded" }) {
   const parent = dirname(p);
   if (parent && parent !== ".") {
     await mkdir(parent, { recursive: true });
   }
   const ext = extname(p).replace(/^\./, "").toLowerCase();
+  const modeTag = mode === "shaded" ? "" : ` [${mode}]`;
   if (isScene) {
     const partsCount = Object.keys(session.inspect().parts ?? {}).length;
     if (ext === "png") {
       const t0 = performance.now();
       const deferMark = typeof session.canMarkRendered === "function" && session.canMarkRendered();
-      const bytes = session.exportViewPngBytes({ size, view, scene: true, markRendered: !deferMark });
+      const bytes = session.exportViewPngBytes({ size, view, mode, scene: true, markRendered: !deferMark });
       await writeFile(p, bytes);
       if (deferMark) session.markRendered();
       const [w, h] = pngDimensions(bytes, size);
       const ms = performance.now() - t0;
       return [
-        `OK rendered ${w}x${h} scene ${view} preview '${p}' (parts=${partsCount}) [${ms.toFixed(2)}ms]`,
+        `OK rendered ${w}x${h} scene ${view}${modeTag} preview '${p}' (parts=${partsCount}) [${ms.toFixed(2)}ms]`,
         bytes,
       ];
     }
@@ -355,12 +363,12 @@ async function exportSinglePath(session, p, { part, isScene, size, view }) {
   const t0 = performance.now();
   if (ext === "png") {
     const deferMark = typeof session.canMarkRendered === "function" && session.canMarkRendered();
-    const bytes = session.exportViewPngBytes({ part, size, view, scene: false, markRendered: !deferMark });
+    const bytes = session.exportViewPngBytes({ part, size, view, mode, scene: false, markRendered: !deferMark });
     await writeFile(p, bytes);
     if (deferMark) session.markRendered();
     const [w, h] = pngDimensions(bytes, size);
     const ms = performance.now() - t0;
-    return [`OK rendered ${w}x${h} ${view} preview '${p}' [${ms.toFixed(2)}ms]`, bytes];
+    return [`OK rendered ${w}x${h} ${view}${modeTag} preview '${p}' [${ms.toFixed(2)}ms]`, bytes];
   }
   if (ext === "blend") {
     await writeBlendFromGlbBytes(session.exportBytes("glb", { part }), p);
@@ -381,13 +389,28 @@ async function exportSinglePath(session, p, { part, isScene, size, view }) {
   ];
 }
 
+function formatOmittedList(omitted, totalOmitted) {
+  if (!Array.isArray(omitted) || omitted.length === 0) return "";
+  if (totalOmitted > omitted.length) {
+    return `${omitted.join(", ")}, ... (+${totalOmitted - omitted.length} more)`;
+  }
+  return omitted.join(", ");
+}
+
 function multiPartSingleExportNote(session, part, isScene) {
   if (isScene || part) return null;
   const sync = session.syncStatus();
   const count = Number(sync.parts ?? 0);
-  if (count <= 1) return null;
-  const last = sync.last_part || "last";
-  return `NOTE: exported last part '${last}' only (parts=${count}); pass scene=true for all parts`;
+  const insts = Number(sync.instances ?? 0);
+  const last = sync.last_part;
+  const totalOmitted = Number(sync.omitted_count ?? (last ? Math.max(0, count - 1) + insts : 0));
+  if (!last || totalOmitted <= 0) return null;
+  const omittedStr = formatOmittedList(sync.omitted_parts, totalOmitted);
+  const suffix = omittedStr ? ` [omitted: ${omittedStr}]` : "";
+  if (insts === 0) {
+    return `NOTE: exported last part '${last}' only (parts=${count}); pass scene=true for all parts${suffix}`;
+  }
+  return `NOTE: exported last part '${last}' only (parts=${count}, instances=${insts}); pass scene=true for all parts${suffix}`;
 }
 
 function consumedHelperExportNote(session, isScene) {
@@ -397,31 +420,79 @@ function consumedHelperExportNote(session, isScene) {
   return `note: scene includes ${helpers.length} consumed helper(s) [${helpers.join(", ")}]; prefix with '_' or del() to omit`;
 }
 
-async function preloadLocalAssets(session, code) {
-  const re = /\b(?:load|import)\s*\(\s*(?:(?:path|file)\s*=\s*)?["']([^"']+)["']/g;
-  const seen = new Set();
-  for (const m of code.matchAll(re)) {
-    const key = m[1].trim();
+const MAX_IMPORT_BYTES = 32 * 1024 * 1024;
+
+function stripPipeComments(code) {
+  let out = "";
+  let quote = null;
+  for (let i = 0; i < code.length; i++) {
+    const ch = code[i];
+    if (quote) {
+      out += ch;
+      if (ch === "\\" && i + 1 < code.length) {
+        out += code[++i];
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      out += ch;
+    } else if (ch === "#") {
+      while (i < code.length && code[i] !== "\n") i++;
+      if (i < code.length) out += "\n";
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+async function preloadLocalAssets(session, code, seen = new Set(), depth = 0) {
+  if (depth > 8) return;
+  const cleaned = stripPipeComments(code);
+  const re = /\b(load|import|load_scene|load_solid|include)\s*\(\s*(?:(?:path|file)\s*=\s*)?["']([^"']+)["']/g;
+  for (const m of cleaned.matchAll(re)) {
+    const fnName = m[1];
+    const key = m[2].trim();
     if (!key || seen.has(key)) continue;
     seen.add(key);
-    assertInsideRoots(key, "load() path");
+    assertInsideRoots(key, `${fnName}() path`);
     try {
+      const info = await stat(key);
+      if (!info.isFile() || info.size > MAX_IMPORT_BYTES) continue;
       const bytes = await readFile(key);
       session.insertAsset(key, bytes);
+      if (fnName === "include") {
+        await preloadLocalAssets(session, bytes.toString("utf-8"), seen, depth + 1);
+      }
     } catch {
-      // Let Sculta's own load() report missing/invalid files cleanly
+      // Let Sculta's own load()/include() report missing/invalid files cleanly
     }
   }
 }
 
 const renderViews = new Set(["quad", "all", "front", "f", "back", "b", "right", "r", "left", "l", "top", "t", "iso", "hero"]);
+const renderModes = new Map([
+  ["shaded", "shaded"], ["default", "shaded"], ["studio", "shaded"],
+  ["section", "section"], ["cutaway", "section"], ["cross", "section"],
+  ["wire", "wire"], ["wireframe", "wire"], ["clay", "wire"],
+  ["scale", "scale"], ["ruler", "scale"], ["dim", "scale"], ["dimensioned", "scale"],
+]);
 
 function exportOptions(args, paths) {
   const part = optStr(args, "part") ?? "";
   const isScene = optArg(args, "scene", "boolean") ?? false;
+  const inline = optArg(args, "inline", "boolean") ?? true;
   if (paths.length && part && isScene) throw new Error("Choose 'part' or 'scene=true' for export, not both");
   const size = optArg(args, "size", "size") ?? 512;
   const view = optArg(args, "view", "string")?.trim() ?? "quad";
+  const modeRaw = (optArg(args, "mode", "string")?.trim() ?? "shaded").toLowerCase();
+  const mode = renderModes.get(modeRaw);
+  if (!mode) {
+    throw new Error(`unknown render mode '${modeRaw}' (expected shaded|section|wire|scale)`);
+  }
   if (paths.some((path) => extname(path).toLowerCase() === ".png")) {
     if (size < 0 || size > 0xffffffff) {
       throw new Error(`'size' must be a non-negative 32-bit integer, got ${size}`);
@@ -430,7 +501,7 @@ function exportOptions(args, paths) {
       throw new Error("'view' must name a preview angle: quad, front, back, right, left, top, or iso");
     }
   }
-  return { part, isScene, size, view };
+  return { part, isScene, size, view, mode, inline };
 }
 
 /**
@@ -454,7 +525,7 @@ async function handleToolCall(engine, session, name, args) {
       }
       const outPaths = collectEvalOutPaths(args);
       for (const p of outPaths) assertInsideRoots(p, "output path");
-      const { part, isScene, size, view } = exportOptions(args, outPaths);
+      const { part, isScene, size, view, mode, inline } = exportOptions(args, outPaths);
       const strict = optArg(args, "strict", "boolean") ?? true;
       await preloadLocalAssets(session, args.code);
       const obs = session.eval(args.code, { strict });
@@ -469,9 +540,9 @@ async function handleToolCall(engine, session, name, args) {
       const pngs = [];
       for (const p of outPaths) {
         try {
-          const [msg, pngBytes] = await exportSinglePath(session, p, { part, isScene, size, view });
+          const [msg, pngBytes] = await exportSinglePath(session, p, { part, isScene, size, view, mode });
           lines.push(msg);
-          if (pngBytes) pngs.push(pngBytes);
+          if (inline && pngBytes) pngs.push(pngBytes);
         } catch (exportErr) {
           const detail = exportErr instanceof Error ? exportErr.message : String(exportErr);
           const rev = session.syncStatus().rev;
@@ -513,14 +584,14 @@ async function handleToolCall(engine, session, name, args) {
     if (name === "export") {
       const paths = collectExportPaths(args);
       for (const p of paths) assertInsideRoots(p, "output path");
-      const { part, isScene, size, view } = exportOptions(args, paths);
+      const { part, isScene, size, view, mode, inline } = exportOptions(args, paths);
       const lines = [];
       const pngs = [];
       for (const p of paths) {
         try {
-          const [msg, pngBytes] = await exportSinglePath(session, p, { part, isScene, size, view });
+          const [msg, pngBytes] = await exportSinglePath(session, p, { part, isScene, size, view, mode });
           lines.push(msg);
-          if (pngBytes) pngs.push(pngBytes);
+          if (inline && pngBytes) pngs.push(pngBytes);
         } catch (err) {
           const detail = err instanceof Error ? err.message : String(err);
           lines.push(`ERR: export '${p}' failed: ${detail}`);
@@ -539,7 +610,7 @@ async function handleToolCall(engine, session, name, args) {
   }
 }
 
-async function appendJournal(logPath, recSeq, tool, args, session, isError, text, pngs, ms) {
+async function appendJournal(logPath, recSeq, tool, args, session, isError, text, pngs, ms, isRetry = false) {
   try {
     const parent = dirname(logPath);
     if (parent && parent !== ".") {
@@ -551,6 +622,20 @@ async function appendJournal(logPath, recSeq, tool, args, session, isError, text
     } catch {
       // Ignore if session trapped
     }
+    const argsBytes = Buffer.byteLength(JSON.stringify(args ?? {}), "utf-8");
+    const codeBytes = typeof args?.code === "string" ? Buffer.byteLength(args.code, "utf-8") : 0;
+    const textStr = String(text || "");
+    const respTextBytes = Buffer.byteLength(textStr, "utf-8");
+    let imageBytes = 0;
+    const imageDims = [];
+    if (!isError && Array.isArray(pngs)) {
+      for (const pngBytes of pngs) {
+        if (pngBytes instanceof Uint8Array && pngBytes.length > 0) {
+          imageBytes += pngBytes.length;
+          imageDims.push(pngDimensions(pngBytes, 512));
+        }
+      }
+    }
     const entry = {
       rec: `r${recSeq}`,
       tool,
@@ -561,8 +646,16 @@ async function appendJournal(logPath, recSeq, tool, args, session, isError, text
       stale_export: sync.stale_export,
       images: isError ? 0 : pngs.length,
       args,
-      summary: String(text || "").split("\n")[0] || "",
+      summary: textStr.split("\n")[0] || "",
       text,
+      telemetry: {
+        args_bytes: argsBytes,
+        code_bytes: codeBytes,
+        resp_text_bytes: respTextBytes,
+        image_bytes: imageBytes,
+        image_dims: imageDims,
+        is_retry: Boolean(isRetry),
+      },
     };
     await appendFile(logPath, JSON.stringify(entry) + "\n", "utf-8");
     return null;
@@ -589,6 +682,7 @@ async function runServer() {
   let session = engine.createSession();
   let recSeq = 0;
   let journalWarningShown = false;
+  let prevCallFailed = false;
 
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
   const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\n");
@@ -640,6 +734,8 @@ async function runServer() {
         engine = await loadSculta(undefined, { fresh: true });
         session = engine.createSession();
       }
+      const isRetry = prevCallFailed && !isError;
+      prevCallFailed = Boolean(isError);
       if (logPath) {
         const error = await appendJournal(
           logPath,
@@ -650,7 +746,8 @@ async function runServer() {
           isError,
           text,
           pngs,
-          performance.now() - t0
+          performance.now() - t0,
+          isRetry
         );
         if (error && !journalWarningShown) {
           journalWarningShown = true;

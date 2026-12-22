@@ -169,6 +169,8 @@ export interface ExportOptions extends EvalOptions {
   size?: number;
   /** Camera view for PNG renders (`quad|front|back|right|left|top|iso`, default `"quad"`). */
   view?: ScultaRenderView | string;
+  /** Diagnostic render mode for PNG renders (`shaded|section|wire|scale`, default `"shaded"`). */
+  mode?: "shaded" | "section" | "wire" | "scale" | string;
 }
 
 export interface EngineSpecOptions {
@@ -221,6 +223,8 @@ export class ScultaSession {
     transparent?: boolean;
     /** Draw view names and quad dividers. Defaults to true. */
     labels?: boolean;
+    /** Diagnostic render mode (`shaded|section|wire|scale`). Defaults to `"shaded"`. */
+    mode?: "shaded" | "section" | "wire" | "scale" | string;
   }): Uint8Array;
   /** Record that the current scene revision has been visually rendered (e.g. after writing a PNG). */
   markRendered(): void;

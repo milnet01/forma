@@ -1,7 +1,7 @@
 //! The Blender bridge hands Blender a private temp file and passes paths as arguments (FORMA-0009).
 #![cfg(target_os = "linux")]
 
-use sculta_core::export::write_blend_from_glb_bytes;
+use sculta_core::export::{read_blend_to_glb_bytes, write_blend_from_glb_bytes, write_fbx_from_glb_bytes};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
@@ -94,6 +94,26 @@ fn blend_bridge_uses_private_temp_file_and_path_arguments() {
         !std::path::Path::new(failed_dir).exists(),
         "temp folder left behind after a failed run: {failed_dir}"
     );
+
+    // .fbx export and .blend import go the same way.
+    let fbx = work.join("out dir").join("we\"ird')(.fbx");
+    write_fbx_from_glb_bytes(glb, &fbx).expect("fbx run");
+    let log = fs::read_to_string(work.join("log.txt")).unwrap();
+    let args: Vec<&str> = log.lines().filter_map(|l| l.strip_prefix("ARG ")).collect();
+    assert!(!args[5].contains("out dir"), "path pasted into Python: {}", args[5]);
+    assert_eq!(args[8], fbx.to_str().unwrap(), "{log}");
+    assert!(log.contains("DIRMODE 700") && log.contains("FILEMODE 600"), "{log}");
+    assert!(!std::path::Path::new(args[7]).parent().unwrap().exists());
+    assert_eq!(fs::read(&fbx).unwrap(), glb);
+
+    assert_eq!(read_blend_to_glb_bytes(&out).expect("blend import"), glb);
+    let log = fs::read_to_string(work.join("log.txt")).unwrap();
+    let args: Vec<&str> = log.lines().filter_map(|l| l.strip_prefix("ARG ")).collect();
+    assert!(!args[5].contains("out dir"), "path pasted into Python: {}", args[5]);
+    assert_eq!(args[7], out.to_str().unwrap(), "{log}");
+    let read_dir = std::path::Path::new(args[8]).parent().unwrap();
+    assert_ne!(read_dir, std::env::temp_dir(), "temp file not in its own folder");
+    assert!(!read_dir.exists(), "temp folder left behind");
 
     fs::remove_dir_all(&work).unwrap();
 }

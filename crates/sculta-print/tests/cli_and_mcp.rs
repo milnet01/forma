@@ -129,11 +129,11 @@ fn test_cli_profiles_subcommand() {
     let all = run_cli(&["profiles", "--json"], None);
     assert_eq!(all.status.code(), Some(0));
     let v: Value = serde_json::from_slice(&all.stdout).expect("profiles json");
-    assert_eq!(v["printers"].as_array().unwrap().len(), 18);
+    assert_eq!(v["printers"].as_array().unwrap().len(), 20);
     assert_eq!(v["materials"].as_array().unwrap().len(), 9);
     assert_eq!(v["heat_inserts"].as_array().unwrap().len(), 6);
 
-    for (tech, expected_printers) in [("fdm", 14), ("sla", 3), ("msla", 3), ("sls", 1)] {
+    for (tech, expected_printers) in [("fdm", 16), ("sla", 3), ("msla", 3), ("sls", 1)] {
         let out = run_cli(&["profiles", "--tech", tech, "--json"], None);
         assert_eq!(out.status.code(), Some(0));
         let j: Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -485,8 +485,23 @@ fn test_mcp_stdio_all_4_tools_and_protocol_boundaries() {
         r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"print_profiles","arguments":{"tech":"sla"}}}"#,
     );
     assert_eq!(prof["result"]["isError"], false);
-    let prof_json: Value = serde_json::from_str(prof["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let prof_raw = prof["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(!prof_raw.contains('\n'), "print_profiles MCP response must be compact JSON");
+    let prof_json: Value = serde_json::from_str(prof_raw).unwrap();
     assert_eq!(prof_json["printers"].as_array().unwrap().len(), 3);
+    // Summary default omits verbose notes/exclusion_zones; printer lookup returns the full profile.
+    assert!(prof_json["printers"][0].get("exclusion_zones").is_none());
+    let single_prof = send_and_read(
+        &mut stdin,
+        &mut reader,
+        r#"{"jsonrpc":"2.0","id":801,"method":"tools/call","params":{"name":"print_profiles","arguments":{"printer":"bambu_x1c"}}}"#,
+    );
+    assert_eq!(single_prof["result"]["isError"], false);
+    let sp_json: Value =
+        serde_json::from_str(single_prof["result"]["content"][0]["text"].as_str().unwrap())
+            .unwrap();
+    assert_eq!(sp_json["printer"]["id"], "bambu_x1c");
+    assert!(sp_json["printer"].get("exclusion_zones").is_some());
 
     // 7. print_check (inline script + failing file with heatmap_out)
     let inline_chk = send_and_read(
@@ -562,8 +577,9 @@ fn test_mcp_stdio_all_4_tools_and_protocol_boundaries() {
         .to_string(),
     );
     assert_eq!(prep["result"]["isError"], false);
-    let prep_json: Value =
-        serde_json::from_str(prep["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let prep_text = prep["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(!prep_text.contains('\n'), "print_prep MCP JSON must be compact");
+    let prep_json: Value = serde_json::from_str(prep_text).unwrap();
     assert_eq!(prep_json["rotated_from_input"], true);
     assert_eq!(prep_json["report"]["printable"], true);
     // The runners-up, best first, without repeating `best`.
@@ -1691,4 +1707,10 @@ fn test_mcp_root_limits_reads_writes_and_load() {
     let typo = run_cli(&["--mcp", "--roots", root.to_str().unwrap()], None);
     assert_eq!(typo.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&typo.stderr).contains("--root"));
+
+    // Nor may a --log with its path left out take the next option as the path.
+    let root_opt = format!("--root={}", root.to_str().unwrap());
+    let no_path = run_cli(&["--mcp", "--log", &root_opt], None);
+    assert_eq!(no_path.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&no_path.stderr).contains("--log requires a file path"));
 }

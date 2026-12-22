@@ -18,7 +18,7 @@ A quick look at what works today, what's up next, and where to jump in. See [`CO
 | **3D Printing (`sculta-print` Tier 2/3)** | Tier 1 shipped (`crates/sculta-print`); next: SLA suction-cup/hollowing, 2D plate nesting, auto-split dovetails, PIP hinges/joints, `@sculta/print` WASM, optional slicer CLI & LAN dispatch | [`contribute/sculta-print.md`](contribute/sculta-print.md) | [Milestone #2](https://github.com/wrong-nebula/sculta/milestone/2) |
 | **Unreal Engine (`sculta-ue`)** | Opt-in crate: `UCX_`/`UBX_` collision hulls, lightmap UV2, auto-LODs, pure-Rust `.usda` (OpenUSD) | [`contribute/sculta-ue.md`](contribute/sculta-ue.md) | [Milestone #3](https://github.com/wrong-nebula/sculta/milestone/3) |
 
-*Later / Deferred:* Curvature-aligned quad retopology (`sculta-retopo`) — feasibility note in [`contribute/retopo.md`](contribute/retopo.md).
+*Cross-Engine Retopology:* Curvature-aligned & loop-simple quad retopology lives in [`Hullyeah`](https://github.com/wrong-nebula/hullyeah) (`quadrify(retopo=true, all_quads=true)`), fed by Sculta's `.glb` analytic-surface & quad-pair `extras` handshake — see [`contribute/retopo.md`](contribute/retopo.md).
 
 ## Separate Companion Apps (Out of Core Scope)
 

@@ -6,7 +6,7 @@ Sculta is a ~1.7 MB native (~0.8 MB WASM) pure-Rust headless 3D polyhedral model
 
 ## 1. Connect via MCP (`sculta-mcp`) — Recommended
 
-`sculta-mcp` is a stateful stdio JSON-RPC 2.0 server with **4 tools** totaling **1,074 `o200k` tokens** (including the compact `Sculta-Pipe` syntax spec and advertised topic ops), with full Native ↔ WASM parity, automatic zero-token-when-clean lint on `eval`, and optional `--log <path>` / `SCULTA_MCP_LOG` JSONL session journaling.
+`sculta-mcp` is a stateful stdio JSON-RPC 2.0 server with **4 tools** totaling **1,224 `o200k` tokens** (including the compact `Sculta-Pipe` syntax spec and advertised topic ops), with full Native ↔ WASM parity, automatic zero-token-when-clean lint on `eval`, and optional `--log <path>` / `SCULTA_MCP_LOG` JSONL session journaling.
 
 Build the binary once:
 ```bash
@@ -25,7 +25,7 @@ Add to your MCP client config (Claude Code, Cursor, Codex, Antigravity, etc.) �
 }
 ```
 
-> Also see [`docs/agent-setup.md`](docs/agent-setup.md) for an agent-driven interactive setup runbook and [`SKILL.md`](SKILL.md) for a compact, drop-in Agent Skill file ready for LLM skill loaders.
+> Also see [`docs/agent-setup.md`](docs/agent-setup.md) for an agent-driven interactive setup runbook and [`skills/sculta/SKILL.md`](skills/sculta/SKILL.md) for a compact, drop-in Agent Skill file ready for LLM skill loaders.
 
 ### Exposed Tools
 | Tool | Purpose |
@@ -42,7 +42,7 @@ Add to your MCP client config (Claude Code, Cursor, Codex, Antigravity, etc.) �
 If your agent already has a shell tool, you don't even need MCP—pipe scripts directly into `sculta`:
 
 ```bash
-# 1. Read the compact zero-shot language spec (690 o200k tokens) and optional topics
+# 1. Read the compact zero-shot language spec (780 o200k tokens) and optional topics
 sculta spec
 sculta spec --topic deform   # also: curves, uv, remesh, scene
 

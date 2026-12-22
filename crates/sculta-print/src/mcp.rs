@@ -1,4 +1,4 @@
-//! Opt-in JSON-RPC 2.0 stdio MCP server for `sculta-print` (`391` `o200k` tokens).
+//! Opt-in JSON-RPC 2.0 stdio MCP server for `sculta-print` (`448` `o200k` tokens).
 
 use crate::dfm::{CompactDfmIssue, DfmCheckStatus, DfmOptions, DfmReport, PrintStats};
 use crate::export_3mf::Export3mfOptions;
@@ -14,8 +14,10 @@ use crate::{
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 pub fn tools_list_json() -> Value {
     json!([
@@ -71,11 +73,14 @@ pub fn tools_list_json() -> Value {
         },
         {
             "name": "print_profiles",
-            "description": "List built-in FDM/MSLA/SLS printers, materials, and M2-M5 heat-set inserts.",
+            "description": "List built-in FDM/MSLA/SLS printers, materials, and M2-M5 heat-set inserts (compact summary by default; pass printer/material or detail='full' for all fields).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "tech": { "type": "string", "enum": ["fdm", "sla", "msla", "sls"] }
+                    "tech": { "type": "string", "enum": ["fdm", "sla", "msla", "sls"] },
+                    "printer": { "type": "string" },
+                    "material": { "type": "string" },
+                    "detail": { "type": "string", "enum": ["summary", "full"] }
                 }
             }
         }
@@ -252,32 +257,6 @@ fn check_out_paths(roots: &[PathBuf], paths: &[Option<&String>]) -> std::result:
     Ok(())
 }
 
-/// Standard base64 (RFC 4648, padded) for inline PNG content. sculta-mcp and sculta-texture keep
-/// their own copies, so each MCP server stays one dependency-free crate.
-fn base64_encode(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    for chunk in input.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
-        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
-        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
-        out.push(if chunk.len() > 1 {
-            TABLE[((triple >> 6) & 0x3f) as usize] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            TABLE[(triple & 0x3f) as usize] as char
-        } else {
-            '='
-        });
-    }
-    out
-}
-
 /// A tool's text reply, plus the heatmap PNG to show inline when the call wrote one.
 type ToolReply = (String, Option<Vec<u8>>);
 
@@ -290,16 +269,17 @@ fn handle_print_check(args: &Value, roots: &[PathBuf]) -> std::result::Result<To
         .loaded_mm
         .audit(resolved.printer, resolved.material, &DfmOptions::default());
 
-    let mut heatmap_png = None;
-    if let Some(ref hm_path) = heatmap_out {
+    let heatmap_png = if let Some(ref hm_path) = heatmap_out {
         let png = resolved
             .loaded_mm
             .render_heatmap_png(&report, 512)
             .map_err(|e| e.to_string())?;
         std::fs::write(hm_path, &png)
             .map_err(|e| format!("failed writing heatmap '{hm_path}': {e}"))?;
-        heatmap_png = Some(png);
-    }
+        Some(png)
+    } else {
+        None
+    };
 
     let out = McpCheckOutput::from_report(
         report,
@@ -336,15 +316,16 @@ fn handle_print_prep(args: &Value, roots: &[PathBuf]) -> std::result::Result<Too
         std::fs::write(p, &bytes).map_err(|e| format!("failed writing '{path_str}': {e}"))?;
     }
 
-    let mut heatmap_png = None;
-    if let Some(ref hm_path) = heatmap_out {
+    let heatmap_png = if let Some(ref hm_path) = heatmap_out {
         let png = oriented
             .render_heatmap_png(&orient_res.report, 512)
             .map_err(|e| e.to_string())?;
         std::fs::write(hm_path, &png)
             .map_err(|e| format!("failed writing heatmap '{hm_path}': {e}"))?;
-        heatmap_png = Some(png);
-    }
+        Some(png)
+    } else {
+        None
+    };
 
     // Candidates come in the order they were tried; list the next best (lowest score) after `best`.
     let best_idx = orient_res.best.index;
@@ -431,11 +412,86 @@ fn handle_print_profiles(args: &Value) -> std::result::Result<String, String> {
         Some(t) => Some(parse_tech(t).map_err(|e| e.to_string())?),
         None => None,
     };
-    let payload = json!({
-        "printers": list_printers(tech),
-        "materials": list_materials(tech),
-        "heat_inserts": list_heat_inserts(),
-    });
+    let printer_filter = opt_nonempty_str_arg(args, &["printer", "printer_id"], "printer")?;
+    let material_filter = opt_nonempty_str_arg(args, &["material", "material_id"], "material")?;
+    let detail = opt_str_arg(args, &["detail"])?.unwrap_or("summary");
+    let full = match detail.trim().to_ascii_lowercase().as_str() {
+        "summary" => false,
+        "full" => true,
+        other => return Err(format!("'detail' must be 'summary' or 'full', got '{other}'")),
+    };
+
+    if printer_filter.is_some() || material_filter.is_some() {
+        let mut obj = serde_json::Map::new();
+        if let Some(pid) = printer_filter {
+            let p = get_printer(pid)
+                .ok_or_else(|| PrintError::UnknownPrinter(pid.to_string()).to_string())?;
+            obj.insert(
+                "printer".into(),
+                serde_json::to_value(p).map_err(|e| format!("json serialization failed: {e}"))?,
+            );
+        }
+        if let Some(mid) = material_filter {
+            let m = get_material(mid)
+                .ok_or_else(|| PrintError::UnknownMaterial(mid.to_string()).to_string())?;
+            obj.insert(
+                "material".into(),
+                serde_json::to_value(m).map_err(|e| format!("json serialization failed: {e}"))?,
+            );
+        }
+        return serde_json::to_string(&Value::Object(obj))
+            .map_err(|e| format!("json serialization failed: {e}"));
+    }
+
+    let payload = if full {
+        json!({
+            "printers": list_printers(tech),
+            "materials": list_materials(tech),
+            "heat_inserts": list_heat_inserts(),
+        })
+    } else {
+        let printers: Vec<Value> = list_printers(tech)
+            .into_iter()
+            .map(|p| {
+                json!({
+                    "id": p.id,
+                    "name": p.name,
+                    "tech": p.tech,
+                    "build_volume_mm": p.build_volume_mm,
+                    "default_nozzle_mm": p.default_nozzle_mm,
+                    "min_wall_mm": p.min_wall_mm,
+                })
+            })
+            .collect();
+        let materials: Vec<Value> = list_materials(tech)
+            .into_iter()
+            .map(|m| {
+                json!({
+                    "id": m.id,
+                    "name": m.name,
+                    "tech": m.tech,
+                    "min_wall_mm": m.min_wall_mm,
+                    "max_overhang_deg": m.max_overhang_deg,
+                })
+            })
+            .collect();
+        let heat_inserts: Vec<Value> = list_heat_inserts()
+            .iter()
+            .map(|h| {
+                json!({
+                    "id": h.id,
+                    "pilot_hole_mm": h.pilot_hole_mm,
+                    "blind_depth_mm": h.blind_depth_mm,
+                    "min_boss_od_mm": h.min_boss_od_mm,
+                })
+            })
+            .collect();
+        json!({
+            "printers": printers,
+            "materials": materials,
+            "heat_inserts": heat_inserts,
+        })
+    };
     serde_json::to_string(&payload).map_err(|e| format!("json serialization failed: {e}"))
 }
 
@@ -524,23 +580,32 @@ pub fn handle_jsonrpc_value_with_roots(req: &Value, roots: &[PathBuf]) -> Option
                 None | Some(Value::Null) => json!({}),
                 Some(v) => v.clone(),
             };
-            let (is_err, text, png) = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                handle_tool_call(name, &args, roots)
-            })) {
-                Ok(Ok((text, png))) => (false, text, png),
-                Ok(Err(e)) => (true, format!("ERR: {e}"), None),
-                Err(payload) => {
-                    let msg = payload
-                        .downcast_ref::<&str>()
-                        .copied()
-                        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
-                        .unwrap_or("internal panic");
-                    (true, format!("ERR: internal panic in tool '{name}': {msg}"), None)
-                }
-            };
+            let (is_err, text, inline_png) =
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    handle_tool_call(name, &args, roots)
+                })) {
+                    Ok(Ok((text, png))) => (false, text, png),
+                    Ok(Err(e)) => (true, format!("ERR: {e}"), None),
+                    Err(payload) => {
+                        let msg = payload
+                            .downcast_ref::<&str>()
+                            .copied()
+                            .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+                            .unwrap_or("internal panic");
+                        (
+                            true,
+                            format!("ERR: internal panic in tool '{name}': {msg}"),
+                            None,
+                        )
+                    }
+                };
             let mut content = vec![json!({ "type": "text", "text": text })];
-            if let Some(png) = png.filter(|p| !p.is_empty()) {
-                content.push(json!({ "type": "image", "data": base64_encode(&png), "mimeType": "image/png" }));
+            if let Some(png_bytes) = inline_png {
+                content.push(json!({
+                    "type": "image",
+                    "mimeType": "image/png",
+                    "data": sculta_core::base64_encode(&png_bytes),
+                }));
             }
             json!({
                 "jsonrpc": "2.0",
@@ -590,14 +655,123 @@ pub fn handle_jsonrpc_request_with_roots(line: &str, roots: &[PathBuf]) -> Optio
     handle_jsonrpc_value_with_roots(&req, roots).map(|v| v.to_string())
 }
 
+/// Extract `--log PATH` / `--log=PATH` (or `SCULTA_MCP_LOG`), returning `(log_path, remaining_args)`.
+///
+/// # Errors
+/// Returns an error if `--log` is given with a missing or empty value.
+pub fn extract_log_arg(
+    args: &[String],
+    env_log: Option<String>,
+) -> std::result::Result<(Option<PathBuf>, Vec<String>), String> {
+    let mut log_path: Option<PathBuf> = None;
+    let mut rest = Vec::with_capacity(args.len());
+    let mut i = 0;
+    while i < args.len() {
+        let s = args[i].as_str();
+        if s == "--log" {
+            // An option here means the path was left out; taking it would drop that option.
+            let Some(val) = args
+                .get(i + 1)
+                .map(|v| v.trim())
+                .filter(|v| !v.is_empty() && !v.starts_with('-'))
+            else {
+                return Err("--log requires a file path".into());
+            };
+            log_path = Some(PathBuf::from(val));
+            i += 2;
+        } else if let Some(val) = s.strip_prefix("--log=") {
+            let trimmed = val.trim();
+            if trimmed.is_empty() {
+                return Err("--log= requires a non-empty file path".into());
+            }
+            log_path = Some(PathBuf::from(trimmed));
+            i += 1;
+        } else {
+            rest.push(args[i].clone());
+            i += 1;
+        }
+    }
+    if log_path.is_none() {
+        log_path = env_log
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
+    }
+    Ok((log_path, rest))
+}
+
+fn append_journal(
+    log_path: &Path,
+    rec_seq: u64,
+    tool: &str,
+    args: &Value,
+    resp: &Value,
+    elapsed_ms: f64,
+    is_retry: bool,
+) -> io::Result<()> {
+    if let Some(parent) = log_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)?;
+    }
+    let result = resp.get("result");
+    let is_error = result
+        .and_then(|r| r.get("isError"))
+        .and_then(Value::as_bool)
+        .unwrap_or(resp.get("error").is_some());
+    let text = result
+        .and_then(|r| r.get("content"))
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(|b| b.get("text"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let args_bytes = serde_json::to_string(args).map(|s| s.len()).unwrap_or(0);
+    let code_bytes = args.get("input").and_then(Value::as_str).map_or(0, str::len);
+    let summary = text.lines().next().unwrap_or("");
+    let entry = json!({
+        "rec": format!("r{rec_seq}"),
+        "server": "sculta-print",
+        "tool": tool,
+        "rev": 0,
+        "ms": (elapsed_ms * 100.0).round() / 100.0,
+        "ok": !is_error,
+        "stale_render": false,
+        "stale_export": false,
+        "images": 0,
+        "args": args,
+        "summary": summary,
+        "text": text,
+        "telemetry": {
+            "args_bytes": args_bytes,
+            "code_bytes": code_bytes,
+            "resp_text_bytes": text.len(),
+            "image_bytes": 0,
+            "image_dims": [],
+            "is_retry": is_retry,
+        },
+    });
+    let mut file = OpenOptions::new().create(true).append(true).open(log_path)?;
+    writeln!(file, "{entry}")
+}
+
 pub fn run_mcp_stdio() -> crate::Result<()> {
-    run_mcp_stdio_with_roots(&[])
+    run_mcp_stdio_with_roots_and_log(&[], None)
 }
 
 /// Run the stdio server with file access limited to `roots` (empty = unrestricted).
 pub fn run_mcp_stdio_with_roots(roots: &[PathBuf]) -> crate::Result<()> {
+    run_mcp_stdio_with_roots_and_log(roots, None)
+}
+
+/// Run the stdio server with file access limited to `roots` and optional JSONL session journaling.
+pub fn run_mcp_stdio_with_roots_and_log(
+    roots: &[PathBuf],
+    log_path: Option<&Path>,
+) -> crate::Result<()> {
     let stdin = io::stdin();
     let stdout = io::stdout();
+    let mut rec_seq: u64 = 0;
+    let mut prev_failed = false;
+    let mut journal_warned = false;
 
     loop {
         let mut line = String::new();
@@ -605,7 +779,47 @@ pub fn run_mcp_stdio_with_roots(roots: &[PathBuf]) -> crate::Result<()> {
         if n == 0 {
             break;
         }
-        if let Some(resp) = handle_jsonrpc_request_with_roots(&line, roots) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let t0 = Instant::now();
+        let req_val = serde_json::from_str::<Value>(trimmed).ok();
+        let resp_val = match req_val.as_ref() {
+            Some(v) => handle_jsonrpc_value_with_roots(v, roots),
+            None => handle_jsonrpc_request_with_roots(&line, roots)
+                .and_then(|s| serde_json::from_str::<Value>(&s).ok()),
+        };
+        if let Some(resp) = resp_val {
+            if let (Some(lp), Some(req)) = (log_path, req_val.as_ref()) {
+                if req.get("method").and_then(Value::as_str) == Some("tools/call") {
+                    rec_seq += 1;
+                    let params = req.get("params").unwrap_or(&Value::Null);
+                    let tool = params.get("name").and_then(Value::as_str).unwrap_or("");
+                    let args = params.get("arguments").unwrap_or(&Value::Null);
+                    let is_err = resp
+                        .get("result")
+                        .and_then(|r| r.get("isError"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(resp.get("error").is_some());
+                    let is_retry = prev_failed && !is_err;
+                    prev_failed = is_err;
+                    if let Err(err) = append_journal(
+                        lp,
+                        rec_seq,
+                        tool,
+                        args,
+                        &resp,
+                        t0.elapsed().as_secs_f64() * 1000.0,
+                        is_retry,
+                    ) {
+                        if !journal_warned {
+                            journal_warned = true;
+                            eprintln!("WARN: could not write MCP journal '{}': {err}", lp.display());
+                        }
+                    }
+                }
+            }
             let mut out = io::BufWriter::new(stdout.lock());
             writeln!(out, "{resp}")?;
             out.flush()?;

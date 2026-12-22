@@ -196,6 +196,21 @@ pub fn add_glb_provenance_with_decals(
 /// (see [`ExportSettings`]) and the node is translated to `pivot + translation`, so world placement
 /// is unchanged. Every node keeps its own mesh.
 pub fn write_glb_nodes(nodes: &[GlbNode], opts: &GlbOptions) -> Result<Vec<u8>, String> {
+    write_glb_nodes_with_mode(nodes, opts, false)
+}
+
+/// Like [`write_glb_nodes`], but keeps separate polygon corners when packing primitives so
+/// distinct faces never share vertex indices even when positions, normals, UVs, and quantized
+/// colors coincide. Triangles from the same polygon still reuse corners.
+pub fn write_glb_nodes_by_corner(nodes: &[GlbNode], opts: &GlbOptions) -> Result<Vec<u8>, String> {
+    write_glb_nodes_with_mode(nodes, opts, true)
+}
+
+fn write_glb_nodes_with_mode(
+    nodes: &[GlbNode],
+    opts: &GlbOptions,
+    by_corner: bool,
+) -> Result<Vec<u8>, String> {
     let prepared: Vec<(Arc<PolyMesh>, Vec3)> = nodes
         .iter()
         .map(|n| match prepare_mesh(n.mesh, &opts.settings) {
@@ -221,6 +236,7 @@ pub fn write_glb_nodes(nodes: &[GlbNode], opts: &GlbOptions) -> Result<Vec<u8>, 
         yup: opts.yup,
         deduplicate: false,
         preserve_node_names: true,
+        by_corner,
         ..Default::default()
     };
     let glb = write_scene_glb_bytes_with_options(&wrapped, opts.unit, scene_opts)?;
@@ -287,7 +303,7 @@ pub fn write_glb_bytes_opts_named(
     add_glb_provenance(&glb, opts.unit, &[])
 }
 
-/// Export by extension string into memory bytes; `.glb` honours `opts.settings` (pivot, smoothing).
+/// Export by extension string into memory bytes; `.glb` and `.gltf` honour `opts.settings` (pivot, smoothing).
 pub fn export_mesh_bytes_opts(
     mesh: &PolyMesh,
     ext: &str,
@@ -295,6 +311,7 @@ pub fn export_mesh_bytes_opts(
 ) -> Result<Vec<u8>, String> {
     match ext.trim_start_matches('.').to_lowercase().as_str() {
         "glb" => write_glb_bytes_opts(mesh, opts),
+        "gltf" => crate::export::glb_to_gltf_bytes(&write_glb_bytes_opts(mesh, opts)?),
         _ => export_mesh_bytes_with_unit(mesh, ext, opts.unit),
     }
 }
@@ -324,6 +341,11 @@ pub fn export_mesh_with_options_named(
         "glb" => {
             let bytes = write_glb_bytes_opts_named(mesh, opts, name)?;
             std::fs::write(path, bytes).map_err(|e| format!("create {}: {e}", path.display()))
+        }
+        "gltf" => {
+            let glb = write_glb_bytes_opts_named(mesh, opts, name)?;
+            let gltf = crate::export::glb_to_gltf_bytes(&glb)?;
+            std::fs::write(path, gltf).map_err(|e| format!("create {}: {e}", path.display()))
         }
         #[cfg(not(target_arch = "wasm32"))]
         "blend" => crate::export::write_blend_from_glb_bytes(&write_glb_bytes_opts_named(mesh, opts, name)?, path),

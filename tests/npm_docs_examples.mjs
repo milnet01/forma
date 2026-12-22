@@ -53,8 +53,8 @@ try {
   const { asset } = JSON.parse(glb.toString("utf8", 20, 20 + glb.readUInt32LE(12)));
   assert.equal(asset.extras.sculta_version, pkgVersion, "stale packed WASM engine");
 
-  // 3. Every ```sculta recipe in the shipped SKILL.md evaluates strictly.
-  const skill = readFileSync(join(pkgDir, "SKILL.md"), "utf8");
+  // 3. Every ```sculta recipe in the shipped skills/sculta/SKILL.md evaluates strictly.
+  const skill = readFileSync(join(pkgDir, "skills", "sculta", "SKILL.md"), "utf8");
   const recipes = fencedBlocks(skill, "sculta");
   assert.ok(recipes.length >= 5, `expected >=5 sculta recipes in SKILL.md, found ${recipes.length}`);
   for (const [i, code] of recipes.entries()) {

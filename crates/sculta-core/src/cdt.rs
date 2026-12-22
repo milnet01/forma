@@ -659,6 +659,10 @@ impl Cdt {
         let tol_cross = self.tol * len;
         let inv_len_sq = 1.0 / len_sq;
         let s_eps = self.tol / len;
+        let min_x = pa[0].min(pb[0]) - self.tol;
+        let max_x = pa[0].max(pb[0]) + self.tol;
+        let min_y = pa[1].min(pb[1]) - self.tol;
+        let max_y = pa[1].max(pb[1]) + self.tol;
         // A vertex lying on the segment splits it.
         let mut on_seg: Option<(f64, u32)> = None;
         for w in 0..self.p.len() as u32 {
@@ -666,6 +670,9 @@ impl Cdt {
                 continue;
             }
             let pw = self.pt(w);
+            if pw[0] < min_x || pw[0] > max_x || pw[1] < min_y || pw[1] > max_y {
+                continue;
+            }
             if orient(pa, pb, pw).abs() > tol_cross {
                 continue;
             }

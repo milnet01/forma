@@ -112,9 +112,15 @@ impl MeshInvariants {
             Vec3::ZERO
         };
 
-        // Single-pass half-edge collection, face area/tri count, and signed volume!
-        let mut half_edges: Vec<(u32, u32, u32, i8)> = Vec::with_capacity(if certified { 0 } else { faces * 4 });
-        let mut corner_count: Vec<u32> = vec![0; if certified { 0 } else { verts }];
+        // Single-pass area/tri/volume + per-bucket half-edge counts (no upfront edge copy, #818).
+        let mut bucket_start: Vec<u32> = if certified {
+            Vec::new()
+        } else {
+            vec![0; verts + 1]
+        };
+        let mut all_valid_tris = !certified
+            && (verts as u64) < (1u64 << 32)
+            && (faces as u64).saturating_mul(3) < (1u64 << 31);
         let mut half_edge_total = 0usize;
         let mut degenerate_faces = 0usize;
         let mut topo_invalid_faces = 0usize;
@@ -130,6 +136,7 @@ impl MeshInvariants {
                 degenerate_faces += 1;
                 topo_invalid_faces += 1;
                 consistent_winding = false;
+                all_valid_tris = false;
                 continue;
             }
             if n >= 3 {
@@ -145,6 +152,7 @@ impl MeshInvariants {
                     let c = v2 - vol_origin;
                     vol6 += a.dot(b.cross(c));
                 } else {
+                    all_valid_tris = false;
                     for k in 1..(n - 1) {
                         let e1 = mesh.verts[fv[k]] - v0;
                         let e2 = mesh.verts[fv[k + 1]] - v0;
@@ -165,46 +173,26 @@ impl MeshInvariants {
             } else {
                 degenerate_faces += 1;
                 topo_invalid_faces += 1;
+                all_valid_tris = false;
             }
-            let fi32 = fi as u32;
             let mut face_edges = 0usize;
             for i in 0..n {
                 let u = fv[i];
                 let v = fv[(i + 1) % n];
                 if u == v {
+                    all_valid_tris = false;
                     continue;
                 }
                 face_edges += 1;
-                if certified {
-                    continue;
-                }
-                if u < v {
-                    half_edges.push((u as u32, v as u32, fi32, 1));
-                } else {
-                    half_edges.push((v as u32, u as u32, fi32, -1));
+                if !certified {
+                    let lo = u.min(v);
+                    bucket_start[lo + 1] += 1;
                 }
             }
             half_edge_total += face_edges;
-            if certified {
-                if n < 3 || face_edges < 3 {
-                    topo_invalid_faces += 1;
-                }
-                continue;
-            }
-            if n >= 3 {
-                if face_edges < 3 {
-                    topo_invalid_faces += 1;
-                } else if face_edges == n {
-                    for &vi in fv {
-                        corner_count[vi] += 1;
-                    }
-                } else {
-                    for i in 0..n {
-                        if fv[i] != fv[(i + 1) % n] {
-                            corner_count[fv[i]] += 1;
-                        }
-                    }
-                }
+            if n < 3 || face_edges < 3 {
+                topo_invalid_faces += 1;
+                all_valid_tris = false;
             }
         }
 
@@ -232,72 +220,224 @@ impl MeshInvariants {
                 }
             }
             (half_edge_total / 2, 0, 0, 0, n_comp)
-        } else {
-            // Group half-edges by (u, v): a counting sort on `u` (O(V + E)) followed by tiny per-bucket
-            // sorts on `v`, instead of one O(E log E) sort over the whole mesh.
-            let half_edges = {
-                let mut start: Vec<u32> = vec![0; verts + 1];
-                for &(u, ..) in &half_edges {
-                    start[u as usize + 1] += 1;
-                }
-                for k in 0..verts {
-                    start[k + 1] += start[k];
-                }
-                let mut fill = start.clone();
-                let mut grouped: Vec<(u32, u32, u32, i8)> = vec![(0, 0, 0, 0); half_edges.len()];
-                for &he in &half_edges {
-                    let slot = &mut fill[he.0 as usize];
-                    grouped[*slot as usize] = he;
-                    *slot += 1;
-                }
-                for k in 0..verts {
-                    let bucket = &mut grouped[start[k] as usize..start[k + 1] as usize];
-                    if bucket.len() > 1 {
-                        bucket.sort_unstable_by_key(|&(_, v, f, d)| (v, f, d));
+        } else if all_valid_tris {
+            // Triangle-only single-buffer path (#818): pack each half-edge into one u64
+            // `(hi << 32) | ((3*fi + e) << 1) | fwd`, scatter straight into its `lo` bucket,
+            // and compute edge counts, winding, components, and vertex-star manifoldness in one walk.
+            for k in 0..verts {
+                bucket_start[k + 1] += bucket_start[k];
+            }
+            let total_he = bucket_start[verts] as usize;
+            let mut grouped: Vec<u64> = vec![0; total_he];
+            {
+                let mut fill = bucket_start[..verts].to_vec();
+                for (fi, f) in mesh.faces.iter().enumerate() {
+                    let fv = &f.verts;
+                    let base_c = (fi * 3) as u64;
+                    for e in 0..3usize {
+                        let u = fv[e];
+                        let v = fv[(e + 1) % 3];
+                        let (lo, hi, fwd) = if u < v { (u, v, 1u64) } else { (v, u, 0u64) };
+                        let slot = fill[lo] as usize;
+                        fill[lo] += 1;
+                        grouped[slot] = ((hi as u64) << 32) | ((base_c + e as u64) << 1) | fwd;
                     }
                 }
-                grouped
-            };
+            }
+
+            let mut face_parent: Vec<u32> = (0..faces as u32).collect();
+            let mut corner_parent: Vec<u32> = (0..(faces * 3) as u32).collect();
+            let mut edges = 0usize;
+            let mut boundary_edges = 0usize;
+            let mut non_manifold_edges = 0usize;
+
+            #[inline]
+            fn edge_corners(packed: u64) -> (u32, u32, u32) {
+                let c = ((packed >> 1) & 0x7FFF_FFFF) as u32;
+                let fwd = (packed & 1) != 0;
+                let fi = c / 3;
+                let e = c % 3;
+                let c_next = fi * 3 + if e == 2 { 0 } else { e + 1 };
+                if fwd {
+                    (fi, c, c_next)
+                } else {
+                    (fi, c_next, c)
+                }
+            }
+
+            for k in 0..verts {
+                let s = bucket_start[k] as usize;
+                let e = bucket_start[k + 1] as usize;
+                if s == e {
+                    continue;
+                }
+                let bucket = &mut grouped[s..e];
+                if bucket.len() > 1 {
+                    bucket.sort_unstable();
+                }
+                let mut i = 0;
+                let blen = bucket.len();
+                while i < blen {
+                    let hi0 = bucket[i] >> 32;
+                    let (f0, lo_c0, hi_c0) = edge_corners(bucket[i]);
+                    let mut dir_sum: i32 = if (bucket[i] & 1) != 0 { 1 } else { -1 };
+                    let mut intra_face_self_pair = false;
+                    let mut j = i + 1;
+                    while j < blen && (bucket[j] >> 32) == hi0 {
+                        let (fj, lo_cj, hi_cj) = edge_corners(bucket[j]);
+                        dir_sum += if (bucket[j] & 1) != 0 { 1 } else { -1 };
+                        if fj == f0 {
+                            intra_face_self_pair = true;
+                        }
+                        dsu_union(&mut face_parent, f0, fj);
+                        dsu_union(&mut corner_parent, lo_c0, lo_cj);
+                        dsu_union(&mut corner_parent, hi_c0, hi_cj);
+                        j += 1;
+                    }
+                    edges += 1;
+                    let run = j - i;
+                    if intra_face_self_pair {
+                        non_manifold_edges += 1;
+                        consistent_winding = false;
+                    } else if run == 1 {
+                        boundary_edges += 1;
+                    } else if run == 2 {
+                        if dir_sum != 0 {
+                            consistent_winding = false;
+                        }
+                    } else {
+                        non_manifold_edges += 1;
+                        consistent_winding = false;
+                    }
+                    i = j;
+                }
+            }
+            drop(grouped);
+
+            // Reuse `bucket_start` as per-vertex first corner-fan root (`u32::MAX` = unseen,
+            // `u32::MAX - 1` = already counted as non-manifold vertex).
+            const UNSEEN: u32 = u32::MAX;
+            const MARKED_NM: u32 = u32::MAX - 1;
+            bucket_start.truncate(verts);
+            bucket_start.fill(UNSEEN);
+            let mut non_manifold_verts = 0usize;
+            for (fi, f) in mesh.faces.iter().enumerate() {
+                let base_c = (fi * 3) as u32;
+                for (e, &vi) in f.verts.iter().enumerate() {
+                    let r = dsu_find(&mut corner_parent, base_c + e as u32);
+                    let slot = &mut bucket_start[vi];
+                    if *slot == UNSEEN {
+                        *slot = r;
+                    } else if *slot != MARKED_NM && *slot != r {
+                        *slot = MARKED_NM;
+                        non_manifold_verts += 1;
+                    }
+                }
+            }
+
+            let mut components = 0usize;
+            for fi in 0..faces as u32 {
+                if dsu_find(&mut face_parent, fi) == fi {
+                    components += 1;
+                }
+            }
+            (edges, boundary_edges, non_manifold_edges, non_manifold_verts, components)
+        } else {
+            // General polygon / invalid-face path: single bucketed edge buffer (no duplicate copy, #818).
+            for k in 0..verts {
+                bucket_start[k + 1] += bucket_start[k];
+            }
+            let total_he = bucket_start[verts] as usize;
+            let mut grouped: Vec<(u32, u32, i8)> = vec![(0, 0, 0); total_he];
+            let mut corner_count: Vec<u32> = vec![0; verts];
+            {
+                let mut fill = bucket_start[..verts].to_vec();
+                for (fi, f) in mesh.faces.iter().enumerate() {
+                    let fv = &f.verts;
+                    let n = fv.len();
+                    if fv.iter().any(|&vi| vi >= verts) {
+                        continue;
+                    }
+                    let fi32 = fi as u32;
+                    let mut face_edges = 0usize;
+                    for i in 0..n {
+                        let u = fv[i];
+                        let v = fv[(i + 1) % n];
+                        if u == v {
+                            continue;
+                        }
+                        face_edges += 1;
+                        let (lo, hi, dir) = if u < v { (u, v, 1i8) } else { (v, u, -1i8) };
+                        let slot = fill[lo] as usize;
+                        fill[lo] += 1;
+                        grouped[slot] = (hi as u32, fi32, dir);
+                    }
+                    if n >= 3 && face_edges >= 3 {
+                        if face_edges == n {
+                            for &vi in fv {
+                                corner_count[vi] += 1;
+                            }
+                        } else {
+                            for i in 0..n {
+                                if fv[i] != fv[(i + 1) % n] {
+                                    corner_count[fv[i]] += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
             let mut parent: Vec<u32> = (0..faces as u32).collect();
             let mut edges = 0usize;
             let mut boundary_edges = 0usize;
             let mut non_manifold_edges = 0usize;
 
-            let mut i = 0;
-            let m = half_edges.len();
-            while i < m {
-                let u = half_edges[i].0;
-                let v = half_edges[i].1;
-                let f0 = half_edges[i].2;
-                let mut j = i + 1;
-                let mut dir_sum = half_edges[i].3 as i32;
-                let mut intra_face_self_pair = false;
-                while j < m && half_edges[j].0 == u && half_edges[j].1 == v {
-                    dir_sum += half_edges[j].3 as i32;
-                    if half_edges[j].2 == f0 {
-                        intra_face_self_pair = true;
-                    }
-                    dsu_union(&mut parent, f0, half_edges[j].2);
-                    j += 1;
+            for k in 0..verts {
+                let s = bucket_start[k] as usize;
+                let e = bucket_start[k + 1] as usize;
+                if s == e {
+                    continue;
                 }
-                edges += 1;
-                let run = j - i;
-                if intra_face_self_pair {
-                    non_manifold_edges += 1;
-                    consistent_winding = false;
-                } else if run == 1 {
-                    boundary_edges += 1;
-                } else if run == 2 {
-                    if dir_sum != 0 {
+                let bucket = &mut grouped[s..e];
+                if bucket.len() > 1 {
+                    bucket.sort_unstable();
+                }
+                let mut i = 0;
+                let blen = bucket.len();
+                while i < blen {
+                    let v = bucket[i].0;
+                    let f0 = bucket[i].1;
+                    let mut j = i + 1;
+                    let mut dir_sum = bucket[i].2 as i32;
+                    let mut intra_face_self_pair = false;
+                    while j < blen && bucket[j].0 == v {
+                        dir_sum += bucket[j].2 as i32;
+                        if bucket[j].1 == f0 {
+                            intra_face_self_pair = true;
+                        }
+                        dsu_union(&mut parent, f0, bucket[j].1);
+                        j += 1;
+                    }
+                    edges += 1;
+                    let run = j - i;
+                    if intra_face_self_pair {
+                        non_manifold_edges += 1;
+                        consistent_winding = false;
+                    } else if run == 1 {
+                        boundary_edges += 1;
+                    } else if run == 2 {
+                        if dir_sum != 0 {
+                            consistent_winding = false;
+                        }
+                    } else {
+                        non_manifold_edges += 1;
                         consistent_winding = false;
                     }
-                } else {
-                    non_manifold_edges += 1;
-                    consistent_winding = false;
+                    i = j;
                 }
-                i = j;
             }
+            drop(grouped);
 
             // O(V + F) flat-array vertex-star (link) manifoldness check:
             // every vertex used by >= 2 faces must have all incident corners in one edge-connected fan.

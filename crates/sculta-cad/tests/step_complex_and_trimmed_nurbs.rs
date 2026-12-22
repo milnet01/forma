@@ -249,3 +249,46 @@ fn a_hollow_part_keeps_its_cavity() {
     let volume = imported.scene.get_part(&name).expect("part mesh").signed_volume();
     assert!((volume - 936.0).abs() < 0.01, "expected 1000 - 64 mm^3, got {volume}");
 }
+
+#[test]
+fn issue_789_step_export_preserves_nested_group_hierarchy_and_multishell_names() {
+    let src = r#"
+units("mm")
+body = box(100, 100, 100) | group("asm/main")
+lid = box(100, 100, 20) | on(body) | group("asm/main")
+_pin = cyl(5, 15, segs=16)
+inst(_pin, at=[(-30, -30, 120), (30, 30, 120)], group="asm/fasteners", name="pin")
+bolts = box(4, 4, 10) | array(2, (20, 0, 0)) | move(0, 80, 0) | group("asm/fasteners")
+"#;
+    let mut scene = Scene::new();
+    eval_script(&mut scene, Dialect::Pipe, src).expect("eval grouped scene");
+    let step_bytes = scene.export_scene_bytes("step").expect("export grouped STEP");
+    let summary = inspect_step_bytes(&step_bytes).expect("inspect grouped STEP");
+
+    let has_edge = |parent: &str, child: &str| {
+        summary
+            .assembly
+            .iter()
+            .any(|n| n.parent == parent && n.child == child)
+    };
+    assert!(has_edge("sculta_scene", "asm"), "missing sculta_scene -> asm: {:?}", summary.assembly);
+    assert!(has_edge("asm", "main"), "missing asm -> main: {:?}", summary.assembly);
+    assert!(has_edge("main", "body"), "missing main -> body: {:?}", summary.assembly);
+    assert!(has_edge("main", "lid"), "missing main -> lid: {:?}", summary.assembly);
+    assert!(has_edge("asm", "fasteners"), "missing asm -> fasteners: {:?}", summary.assembly);
+    assert!(has_edge("fasteners", "pin_0"), "missing fasteners -> pin_0: {:?}", summary.assembly);
+    assert!(has_edge("fasteners", "pin_1"), "missing fasteners -> pin_1: {:?}", summary.assembly);
+    assert!(has_edge("fasteners", "bolts"), "missing fasteners -> bolts: {:?}", summary.assembly);
+
+    // Multi-shell `bolts` part must emit distinct `bolts_0` and `bolts_1` solid names.
+    let solid_names: Vec<&str> = summary.solids.iter().map(|s| s.name.as_str()).collect();
+    assert!(solid_names.contains(&"bolts_0"), "expected bolts_0 in {solid_names:?}");
+    assert!(solid_names.contains(&"bolts_1"), "expected bolts_1 in {solid_names:?}");
+
+    let imported = import_step_bytes(&step_bytes).expect("reimport grouped STEP");
+    assert!(
+        imported.is_watertight(),
+        "grouped STEP reimport not watertight: {:?}",
+        imported.defect_summary()
+    );
+}

@@ -41,6 +41,10 @@ pub struct NurbsSurface {
     pub weights: Vec<Vec<f64>>,
 }
 
+/// Highest NURBS degree accepted, OpenCascade's `Geom_BSplineSurface::MaxDegree()`.
+/// Evaluation allocates (degree + 1)² per point, so a file must not choose it freely (#682).
+pub const MAX_NURBS_DEGREE: usize = 25;
+
 impl NurbsSurface {
     /// Construct and validate a rational tensor-product NURBS surface.
     pub fn new(
@@ -63,9 +67,10 @@ impl NurbsSurface {
                 "NURBS control net must be rectangular with at least 2 columns in V".into(),
             ));
         }
-        if degree_u == 0 || degree_u >= nu || degree_v == 0 || degree_v >= nv {
+        let bad = |degree: usize, n: usize| degree == 0 || degree >= n || degree > MAX_NURBS_DEGREE;
+        if bad(degree_u, nu) || bad(degree_v, nv) {
             return Err(CadError::Nurbs(format!(
-                "invalid NURBS degrees ({degree_u}, {degree_v}) for control net {nu}×{nv}"
+                "invalid NURBS degrees ({degree_u}, {degree_v}) for control net {nu}×{nv} (max degree {MAX_NURBS_DEGREE})"
             )));
         }
         if knots_u.len() != nu + degree_u + 1 {
@@ -136,10 +141,10 @@ impl NurbsSurface {
         let nv = ctrl_pts.first().map_or(0, Vec::len);
         // The degree also comes from the file: check it before it sizes the knot vector.
         for (degree, n, dir) in [(degree_u, nu, 'U'), (degree_v, nv, 'V')] {
-            if degree == 0 || degree >= n || degree > MAX_STEP_DEGREE {
+            if degree == 0 || degree >= n || degree > MAX_NURBS_DEGREE {
                 return Err(CadError::Nurbs(format!(
-                    "STEP surface degree {degree} in {dir} is invalid for {n} control points (1 to {})",
-                    n.saturating_sub(1).min(MAX_STEP_DEGREE)
+                    "STEP surface degree {degree} in {dir} is invalid for {n} control points (max degree {})",
+                    n.saturating_sub(1).min(MAX_NURBS_DEGREE)
                 )));
             }
         }
@@ -400,10 +405,6 @@ impl NurbsSurface {
     }
 }
 
-/// Highest STEP surface degree accepted, OpenCascade's `Geom_BSplineSurface::MaxDegree()`.
-/// Evaluation allocates (degree + 1)² per point, so a file must not choose it freely (#682).
-const MAX_STEP_DEGREE: usize = 25;
-
 /// Evaluate a 1D (possibly rational) STEP `B_SPLINE_CURVE_WITH_KNOTS` into `segs + 1` points
 /// along its valid parameter domain.
 pub fn eval_bspline_curve_step(
@@ -415,7 +416,7 @@ pub fn eval_bspline_curve_step(
     segs: usize,
 ) -> Option<Vec<Vec3>> {
     let n = ctrl_pts.len();
-    if degree == 0 || degree >= n || degree > MAX_STEP_DEGREE {
+    if degree == 0 || degree >= n || degree > MAX_NURBS_DEGREE {
         return None;
     }
     let expected = n.checked_add(degree)?.checked_add(1)?;
@@ -469,11 +470,12 @@ fn expand_step_knots(mults: &[usize], unique: &[f64], expected: usize) -> Result
     }
     let total = match mults.iter().try_fold(0usize, |acc, &m| acc.checked_add(m)) {
         Some(total) if total == expected => total,
-        _ => {
+        Some(_) => {
             return Err(CadError::Nurbs(format!(
-                "STEP knot multiplicities {mults:?} do not sum to control points + degree + 1 ({expected})"
+                "STEP knot multiplicities {mults:?} do not sum to the expected knot count {expected} (control points + degree + 1)"
             )))
         }
+        None => return Err(CadError::Nurbs("the sum of the STEP knot multiplicities overflows".into())),
     };
     let mut out = Vec::with_capacity(total);
     for (&m, &k) in mults.iter().zip(unique.iter()) {
@@ -605,7 +607,7 @@ mod step_knot_tests {
         assert!(err.to_string().contains("STEP surface degree"), "{err}");
         let tall: Vec<Vec<Vec3>> = (0..40).map(|i| vec![Vec3::new(i as f64, 0.0, 0.0), Vec3::new(i as f64, 1.0, 0.0)]).collect();
         let err = NurbsSurface::from_step_knots(30, 1, &[31, 9, 31], &[0.0, 0.5, 1.0], &[2, 2], &[0.0, 1.0], tall, None)
-            .expect_err("a degree above MAX_STEP_DEGREE must be refused");
+            .expect_err("a degree above MAX_NURBS_DEGREE must be refused");
         assert!(err.to_string().contains("degree 30"), "{err}");
     }
 

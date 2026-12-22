@@ -279,6 +279,11 @@ pub fn remesh_voxel(mesh: &PolyMesh, voxel_size: f64, op_id: u32) -> Result<Poly
     out.materials = mesh.materials.clone();
     out.smooth_angle_deg = mesh.smooth_angle_deg;
     out.weighted_normals = mesh.weighted_normals;
+    out.pivot = mesh.pivot;
+    out.render_meta = mesh.render_meta.clone();
+    out.surfaces = mesh.surfaces.clone();
+    out.smooth_angle_deg = mesh.smooth_angle_deg;
+    out.weighted_normals = mesh.weighted_normals;
 
     // Flat O(1) cell-to-vertex table (zero HashMap allocations!)
     let mut cell_vert = vec![u32::MAX; nx * ny * nz];
@@ -508,7 +513,7 @@ pub fn remesh_voxel(mesh: &PolyMesh, voxel_size: f64, op_id: u32) -> Result<Poly
 
 /// Direct half-space clipping with a planar cap when no original boundary survives the cut.
 /// Shares exact boundary vertex indices between the clipped shell and cap without 3D CSG splitting.
-fn bisect_plane_direct(
+pub(crate) fn bisect_plane_direct(
     mesh: &PolyMesh,
     dir: Vec3,
     d_plane: f64,
@@ -542,6 +547,11 @@ fn bisect_plane_direct(
 
     let mut out = PolyMesh::new();
     out.materials = mesh.materials.clone();
+    out.smooth_angle_deg = mesh.smooth_angle_deg;
+    out.weighted_normals = mesh.weighted_normals;
+    out.pivot = mesh.pivot;
+    out.render_meta = mesh.render_meta.clone();
+    out.surfaces = mesh.surfaces.clone();
     let mut vert_map: Vec<Option<usize>> = vec![None; mesh.verts.len()];
     let mut edge_cut: std::collections::BTreeMap<(usize, usize), usize> =
         std::collections::BTreeMap::new();
@@ -588,16 +598,20 @@ fn bisect_plane_direct(
         idx
     };
 
-    // Clip every triangulated face of `mesh`, preserving original material & face tag.
+    // Clip every triangulated face of `mesh`, preserving original material, surface, lineage & tags.
     for fi in 0..mesh.faces.len() {
         let mat_id = mesh.faces[fi].mat_id;
         let tags = mesh.faces[fi].tags.clone();
         let face_op = mesh.faces[fi].op_id;
+        let face_lineage = mesh.faces[fi].lineage;
+        let face_surface = mesh.faces[fi].surface;
         let emit = |out: &mut PolyMesh, a: usize, b: usize, c: usize| {
             if a != b && b != c && c != a {
                 let id = out.add_face(smallvec![a, b, c], face_op, None);
                 out.faces[id].mat_id = mat_id;
                 out.faces[id].tags = tags.clone();
+                out.faces[id].lineage = face_lineage;
+                out.faces[id].surface = face_surface;
             }
         };
         for tri in mesh.triangulate_face(fi) {

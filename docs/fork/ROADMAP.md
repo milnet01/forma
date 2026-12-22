@@ -1,6 +1,6 @@
 <!-- ants-roadmap-format: 1 -->
 <!-- Generated from the Ants Terminal roadmap store. Edit it with roadmap_log; hand edits are discarded by the next write. -->
-<!-- ants-roadmap-id-high-water: FORMA=50 -->
+<!-- ants-roadmap-id-high-water: FORMA=51 -->
 # Forma (fork) — Roadmap
 
 Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.md`.
@@ -626,3 +626,15 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   **Layman:** Brings in the original project's newest features and fixes while keeping our own.
   Kind: chore.
   Source: upstream-check-2026-12-22.
+
+- 📋 [FORMA-0051] **Make repair()'s hole filling follow ear_clip_2d's rules.**
+  Upstream's new ear_clip_hole_3d (core repair.rs), merged by FORMA-0050,
+  cuts a corner unchecked when no valid ear is left
+  (`tris.push([prev, curr, next]);`), so a patch can leave the opening's
+  outline, and it has no step budget. ear_clip_2d lost both faults in
+  FORMA-0036 and FORMA-0038. Found by reading, not yet reproduced: write
+  the failing test first. Not fixed in the merge: it is upstream's own
+  new code, not a merge fault.
+  **Layman:** Stops the mesh repair tool from filling a gap with a patch that sticks out.
+  Kind: fix.
+  Source: review-code-2026-12-22.

@@ -11,16 +11,20 @@
 //! - A scene-level model length unit (default metre) that unit-aware exporters (3MF, STEP, GLB) honour
 
 pub mod analytic;
+mod bevel_pro;
 pub mod boolean;
 #[doc(hidden)]
 pub mod bvh4;
 mod cdt;
+pub(crate) mod codecs;
+pub mod convert;
 pub mod curves;
 pub mod deform;
 pub mod export;
 pub mod export_opts;
 pub mod features;
 pub mod font;
+pub(crate) mod formats;
 pub mod fs_roots;
 pub mod import;
 pub mod instancing;
@@ -32,10 +36,13 @@ pub mod ops;
 pub mod primitives;
 pub mod remesh;
 pub mod render;
+pub mod repair;
 pub mod roots;
 pub mod scene;
+pub mod sdf_blend;
 pub mod selector;
 pub(crate) mod simd;
+pub mod sketch2d;
 pub mod spatial;
 pub mod step_brep;
 pub mod units;
@@ -43,12 +50,32 @@ pub mod uv;
 pub mod uv_policy;
 
 pub use analytic::{AnalyticSurface, SurfaceRef, MIN_ANALYTIC_CURVED_SEGS};
+pub use codecs::base64_encode;
+pub use convert::{
+    convert_bytes, convert_file, ConvertError, ConvertOptions, ConvertReport, Encoding, Format,
+    PartMode, UpAxis,
+};
 pub use export_opts::{ExportSettings, GlbOptions};
 pub use features::{CylindricalFeature, MeshFeatures, PlanarRegion, WallThicknessReport};
-pub use invariants::{LintFinding, LintOptions, LintProfile, LintReport, LintSeverity, MeshInvariants};
-pub use mesh::{DecalAnchor, Face, LineageId, Material, Pivot, PolyMesh, Tag, TangentMode, Texture};
+pub use invariants::{
+    LintFinding, LintOptions, LintProfile, LintReport, LintSeverity, MeshInvariants,
+};
+pub use mesh::{
+    DecalAnchor, Face, LineageId, Material, Pivot, PolyMesh, Tag, TangentMode, Texture,
+};
+pub use render::{BlueprintOptions, FitCalloutSpec, PreviewOptions, RenderMode};
+pub use repair::{repair_mesh, RepairOptions, RepairReport};
 pub use roots::Roots;
 pub use scene::{Observation, Scene, SceneError};
+pub use sdf_blend::{smooth_boolean, SmoothBoolOp};
 pub use selector::{EdgeSelector, FaceSelector};
-pub use spatial::{ClearanceReport, ContactKind, PartContact, SectionReport};
+pub use sketch2d::{
+    boolean_2d, chamfer_2d, circle_2d, ellipse_2d, extrude_region_2d, fillet_2d, offset_2d,
+    rect_2d, regpoly_2d, slot_2d, BoolOp2d, JoinStyle2d, Pt2,
+};
+pub use spatial::{
+    is_assembly_connected, slide_clearance, swing_clearance, AnalyticClearanceReport,
+    ClearanceReport, ClearanceSource, ContactKind, PartContact, SectionReport,
+    SweepClearanceReport,
+};
 pub use units::Unit;

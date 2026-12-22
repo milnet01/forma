@@ -31,7 +31,7 @@ Three files in one folder: a script, a texture set, and a picture
 
 `crate.sculta` — the script. `mat("wood", ...)` names the material the
 texture set refers to; `color=(1,1,1)` keeps the picture's own colours.
-The script language is described in Sculta's `SKILL.md` and `llms.txt`.
+The script language is described in Sculta's `skills/sculta/SKILL.md` and `llms.txt`.
 
 ```text
 a = box(1, 1, 1) | mat("wood", color=(1,1,1))

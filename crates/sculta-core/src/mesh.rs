@@ -240,6 +240,32 @@ impl Pivot {
     }
 }
 
+/// Per-face-range normal smoothing policy recorded in [`MeshRenderMeta::smooth_spans`] when
+/// heterogeneous meshes are merged via [`PolyMesh::append_mesh`].
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SmoothSpan {
+    /// Exclusive upper face index covered by this span (spans are strictly ascending and
+    /// partition `0..faces.len()`).
+    pub face_end: usize,
+    pub smooth_angle_deg: Option<f64>,
+    pub weighted_normals: bool,
+}
+
+impl SmoothSpan {
+    #[inline]
+    fn same_policy(
+        a: (Option<f64>, bool),
+        b: (Option<f64>, bool),
+    ) -> bool {
+        a.1 == b.1
+            && match (a.0, b.0) {
+                (None, None) => true,
+                (Some(x), Some(y)) => (x - y).abs() <= 1e-9,
+                _ => false,
+            }
+    }
+}
+
 /// Optional rendering & decal metadata boxed on [`PolyMesh`] so intermediate CSG primitives
 /// pay only 8 bytes and zero heap allocations when unused.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -248,6 +274,8 @@ pub struct MeshRenderMeta {
     pub tangent_mode: Option<TangentMode>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub decal_anchors: Vec<DecalAnchor>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub smooth_spans: Vec<SmoothSpan>,
 }
 /// Tangent-frame generation policy for glTF 2.0 `TANGENT` (`VEC4`) export.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -384,28 +412,7 @@ impl DecalAnchor {
         let sz_n = scale_vec(self.normal).len().max(1e-12);
 
         // Surface normal transforms by inverse-transpose (reflecting across negative axes).
-        let n_cof = Vec3::new(
-            if s.x.abs() > 1e-12 {
-                self.normal.x / s.x
-            } else {
-                self.normal.x
-            },
-            if s.y.abs() > 1e-12 {
-                self.normal.y / s.y
-            } else {
-                self.normal.y
-            },
-            if s.z.abs() > 1e-12 {
-                self.normal.z / s.z
-            } else {
-                self.normal.z
-            },
-        );
-        let n = if n_cof.len_sq() > 1e-18 {
-            n_cof.normalized()
-        } else {
-            self.normal
-        };
+        let n = self.normal.scaled_normal(s);
         let u_sc = scale_vec(self.up);
         let u_proj = u_sc - n * n.dot(u_sc);
         let u = if u_proj.len_sq() > 1e-18 {
@@ -665,6 +672,56 @@ impl PolyMesh {
         }
     }
 
+    /// Per-face-range normal smoothing spans, non-empty only when heterogeneous parts were merged.
+    #[inline]
+    #[must_use]
+    pub fn smooth_spans(&self) -> &[SmoothSpan] {
+        self.render_meta
+            .as_deref()
+            .map_or(&[], |m| m.smooth_spans.as_slice())
+    }
+
+    /// True if any face in this mesh uses smooth shading (`smooth_angle_deg.is_some()`).
+    #[inline]
+    #[must_use]
+    pub fn has_any_smooth(&self) -> bool {
+        let spans = self.smooth_spans();
+        if spans.is_empty() {
+            self.smooth_angle_deg.is_some()
+        } else {
+            spans.iter().any(|s| s.smooth_angle_deg.is_some())
+        }
+    }
+
+    /// Return `(smooth_angle_deg, weighted_normals)` for face index `fi`.
+    #[inline]
+    #[must_use]
+    pub fn face_smooth_policy(&self, fi: usize) -> (Option<f64>, bool) {
+        let spans = self.smooth_spans();
+        if spans.is_empty() {
+            return (self.smooth_angle_deg, self.weighted_normals);
+        }
+        let idx = spans.partition_point(|s| s.face_end <= fi);
+        spans
+            .get(idx)
+            .map_or((self.smooth_angle_deg, self.weighted_normals), |s| {
+                (s.smooth_angle_deg, s.weighted_normals)
+            })
+    }
+
+    /// Replace any heterogeneous per-part smoothing spans (e.g. after remapping faces).
+    pub fn set_smooth_spans(&mut self, spans: Vec<SmoothSpan>) {
+        if spans.is_empty() {
+            if let Some(meta) = self.render_meta.as_deref_mut() {
+                meta.smooth_spans.clear();
+            }
+            return;
+        }
+        self.render_meta
+            .get_or_insert_with(|| Box::new(MeshRenderMeta::default()))
+            .smooth_spans = spans;
+    }
+
     /// Explicit tangent-frame generation mode, if configured.
     #[inline]
     #[must_use]
@@ -848,7 +905,8 @@ impl PolyMesh {
         let face_n: Vec<Vec3> = (0..nf).map(|fi| self.face_normal(fi)).collect();
         let any_degen = face_n.iter().any(|n| n.len_sq() <= 1e-18);
 
-        if self.smooth_angle_deg.is_none() && !any_degen {
+        let spans = self.smooth_spans();
+        if !self.has_any_smooth() && !any_degen {
             let mut flat = Vec::with_capacity(total_corners);
             for (fi, f) in self.faces.iter().enumerate() {
                 let n = face_n[fi];
@@ -859,15 +917,61 @@ impl PolyMesh {
             return (flat, face_offsets);
         }
 
-        let cos_thresh = self
-            .smooth_angle_deg
-            .map(|deg| deg.clamp(0.0, 180.0).to_radians().cos());
-        let raw_area: Vec<f64> = if self.weighted_normals || any_degen {
+        let has_spans = !spans.is_empty();
+        let (face_cos_thresh, face_weighted, face_span_id, any_weighted, any_smooth): (
+            Vec<Option<f64>>,
+            Vec<bool>,
+            Vec<usize>,
+            bool,
+            bool,
+        ) = if has_spans {
+            let mut f_ct = Vec::with_capacity(nf);
+            let mut f_wt = Vec::with_capacity(nf);
+            let mut f_sid = Vec::with_capacity(nf);
+            let mut any_w = false;
+            let mut any_s = false;
+            let mut si = 0usize;
+            for fi in 0..nf {
+                while si < spans.len() && fi >= spans[si].face_end {
+                    si += 1;
+                }
+                let (ang, wt) = spans
+                    .get(si)
+                    .map_or((self.smooth_angle_deg, self.weighted_normals), |s| {
+                        (s.smooth_angle_deg, s.weighted_normals)
+                    });
+                let ct = ang.map(|deg| deg.clamp(0.0, 180.0).to_radians().cos());
+                if ct.is_some() {
+                    any_s = true;
+                    if wt {
+                        any_w = true;
+                    }
+                }
+                f_ct.push(ct);
+                f_wt.push(wt);
+                f_sid.push(si);
+            }
+            (f_ct, f_wt, f_sid, any_w, any_s)
+        } else {
+            let ct = self
+                .smooth_angle_deg
+                .map(|deg| deg.clamp(0.0, 180.0).to_radians().cos());
+            let wt = self.weighted_normals;
+            (
+                vec![ct; nf],
+                vec![wt; nf],
+                vec![0usize; nf],
+                wt && ct.is_some(),
+                ct.is_some(),
+            )
+        };
+
+        let raw_area: Vec<f64> = if any_weighted || any_degen {
             (0..nf).map(|fi| self.face_area(fi).max(1e-12)).collect()
         } else {
             vec![1.0; nf]
         };
-        let is_bevel_face: Vec<bool> = if self.weighted_normals {
+        let is_bevel_face: Vec<bool> = if any_weighted {
             self.faces
                 .iter()
                 .map(|f| f.has_tag("bevel") || f.has_tag("bevel_corner"))
@@ -876,10 +980,11 @@ impl PolyMesh {
             vec![false; nf]
         };
 
-        // Group edge-connected coplanar faces (`dihedral < ~0.08°`) with matching bevel-ness so
-        // boolean triangulation into uneven sliver triangles never skews planar CAD shading normals.
+        // Group edge-connected coplanar faces (`dihedral < ~0.08°`) with matching bevel-ness and
+        // smoothing span so boolean triangulation into uneven sliver triangles never skews planar
+        // CAD shading normals.
         let (face_eff_n, face_eff_area): (Vec<Vec3>, Vec<f64>) =
-            if self.weighted_normals && cos_thresh.is_some() && nf > 0 {
+            if any_weighted && any_smooth && nf > 0 {
                 let adj = self.build_adjacency();
                 let mut cid = vec![usize::MAX; nf];
                 let mut c_area: Vec<f64> = Vec::new();
@@ -892,12 +997,20 @@ impl PolyMesh {
                     let id = c_area.len();
                     cid[seed] = id;
                     let n_seed = face_n[seed];
-                    if n_seed.len_sq() <= 1e-18 {
+                    if !face_weighted[seed]
+                        || face_cos_thresh[seed].is_none()
+                        || n_seed.len_sq() <= 1e-18
+                    {
                         c_area.push(raw_area[seed]);
-                        c_nrm.push(Vec3::ZERO);
+                        c_nrm.push(if n_seed.len_sq() <= 1e-18 {
+                            Vec3::ZERO
+                        } else {
+                            n_seed
+                        });
                         continue;
                     }
                     let bev_seed = is_bevel_face[seed];
+                    let sid_seed = face_span_id[seed];
                     let mut sum_a = 0.0;
                     let mut sum_n = Vec3::ZERO;
                     queue.clear();
@@ -913,6 +1026,7 @@ impl PolyMesh {
                             if let Some(inc) = adj.edge_faces.get(&ek) {
                                 for &nb in inc {
                                     if cid[nb] == usize::MAX
+                                        && face_span_id[nb] == sid_seed
                                         && is_bevel_face[nb] == bev_seed
                                         && face_n[nb].len_sq() > 1e-18
                                         && n_seed.dot(face_n[nb]) >= 1.0 - 1e-6
@@ -973,10 +1087,10 @@ impl PolyMesh {
                 continue;
             }
             fn_valid[fi] = true;
-            if cos_thresh.is_some() {
+            if face_cos_thresh[fi].is_some() {
                 let base = face_offsets[fi];
                 let k = f.verts.len();
-                let w_base = if self.weighted_normals {
+                let w_base = if face_weighted[fi] {
                     face_eff_area[fi]
                 } else {
                     1.0
@@ -1014,17 +1128,23 @@ impl PolyMesh {
         for (fi, f) in self.faces.iter().enumerate() {
             let fn0 = face_eff_n[fi];
             let fn0_valid = fn_valid[fi];
+            let ct_opt = face_cos_thresh[fi];
+            let wt_here = face_weighted[fi];
+            let sid_here = face_span_id[fi];
             for &vi in &f.verts {
                 let mut acc = Vec3::ZERO;
-                if let Some(ct) = cos_thresh {
+                if let Some(ct) = ct_opt {
                     let thresh = ct - 1e-6;
                     if fn0_valid && vi < nv {
                         let inc = &v_inc[v_ptr[vi] as usize..v_ptr[vi + 1] as usize];
                         let (mut max_primary_area, mut max_any_area) = (0.0f64, 0.0f64);
-                        if self.weighted_normals {
+                        if wt_here {
                             for &(nfi_u32, _) in inc {
                                 let nfi = nfi_u32 as usize;
-                                if fn_valid[nfi] && fn0.dot(face_eff_n[nfi]) >= thresh {
+                                if fn_valid[nfi]
+                                    && (!has_spans || face_span_id[nfi] == sid_here)
+                                    && fn0.dot(face_eff_n[nfi]) >= thresh
+                                {
                                     let a = face_eff_area[nfi];
                                     max_any_area = max_any_area.max(a);
                                     if !is_bevel_face[nfi] {
@@ -1035,8 +1155,11 @@ impl PolyMesh {
                         }
                         for &(nfi_u32, ngci_u32) in inc {
                             let nfi = nfi_u32 as usize;
-                            if fn_valid[nfi] && fn0.dot(face_eff_n[nfi]) >= thresh {
-                                if self.weighted_normals {
+                            if fn_valid[nfi]
+                                && (!has_spans || face_span_id[nfi] == sid_here)
+                                && fn0.dot(face_eff_n[nfi]) >= thresh
+                            {
+                                if wt_here {
                                     // G1 fillet-rail & dominant CAD plane normal locking:
                                     // Primary (non-bevel) CAD planes never absorb chord error from
                                     // `bevel` strips or micro-chamfers >= 16x smaller in coplanar area,
@@ -1504,6 +1627,8 @@ impl PolyMesh {
         out.render_meta = self.render_meta.clone();
         out.surfaces = self.surfaces.clone();
         out.next_lineage = self.next_lineage;
+        let has_spans = !self.smooth_spans().is_empty();
+        let mut new_spans: Vec<SmoothSpan> = Vec::new();
         for (fi, f) in self.faces.iter().enumerate() {
             let has_uvs = f.uvs.len() == f.verts.len();
             let has_colors = f.colors.len() == f.verts.len();
@@ -1531,6 +1656,30 @@ impl PolyMesh {
                     out.faces.push(nf);
                 }
             }
+            if has_spans && !out.faces.is_empty() {
+                let (ang, wt) = self.face_smooth_policy(fi);
+                let end = out.faces.len();
+                if let Some(last) = new_spans.last_mut() {
+                    if SmoothSpan::same_policy((last.smooth_angle_deg, last.weighted_normals), (ang, wt)) {
+                        last.face_end = end;
+                    } else {
+                        new_spans.push(SmoothSpan {
+                            face_end: end,
+                            smooth_angle_deg: ang,
+                            weighted_normals: wt,
+                        });
+                    }
+                } else {
+                    new_spans.push(SmoothSpan {
+                        face_end: end,
+                        smooth_angle_deg: ang,
+                        weighted_normals: wt,
+                    });
+                }
+            }
+        }
+        if has_spans {
+            out.set_smooth_spans(new_spans);
         }
         out
     }
@@ -1778,8 +1927,70 @@ impl PolyMesh {
 
     /// Merge another mesh's geometry, materials, and analytic surfaces into self (disjoint append, no boolean).
     pub fn append_mesh(&mut self, other: &PolyMesh) {
-        if !other.faces.is_empty() {
+        let base_faces = self.faces.len();
+        let other_faces = other.faces.len();
+        if other_faces > 0 {
             self.placement_count = 1;
+            if base_faces == 0 {
+                self.smooth_angle_deg = other.smooth_angle_deg;
+                self.weighted_normals = other.weighted_normals;
+                let other_spans = other.smooth_spans();
+                if !other_spans.is_empty() {
+                    self.set_smooth_spans(other_spans.to_vec());
+                }
+            } else {
+                let self_has_spans = !self.smooth_spans().is_empty();
+                let other_has_spans = !other.smooth_spans().is_empty();
+                let diff_policy = !SmoothSpan::same_policy(
+                    (self.smooth_angle_deg, self.weighted_normals),
+                    (other.smooth_angle_deg, other.weighted_normals),
+                );
+                if self_has_spans || other_has_spans || diff_policy {
+                    let mut spans = if self_has_spans {
+                        self.smooth_spans().to_vec()
+                    } else {
+                        vec![SmoothSpan {
+                            face_end: base_faces,
+                            smooth_angle_deg: self.smooth_angle_deg,
+                            weighted_normals: self.weighted_normals,
+                        }]
+                    };
+                    let push_coalesced = |spans: &mut Vec<SmoothSpan>, span: SmoothSpan| {
+                        if let Some(last) = spans.last_mut() {
+                            if SmoothSpan::same_policy(
+                                (last.smooth_angle_deg, last.weighted_normals),
+                                (span.smooth_angle_deg, span.weighted_normals),
+                            ) {
+                                last.face_end = span.face_end;
+                                return;
+                            }
+                        }
+                        spans.push(span);
+                    };
+                    if other_has_spans {
+                        for s in other.smooth_spans() {
+                            push_coalesced(
+                                &mut spans,
+                                SmoothSpan {
+                                    face_end: base_faces + s.face_end,
+                                    smooth_angle_deg: s.smooth_angle_deg,
+                                    weighted_normals: s.weighted_normals,
+                                },
+                            );
+                        }
+                    } else {
+                        push_coalesced(
+                            &mut spans,
+                            SmoothSpan {
+                                face_end: base_faces + other_faces,
+                                smooth_angle_deg: other.smooth_angle_deg,
+                                weighted_normals: other.weighted_normals,
+                            },
+                        );
+                    }
+                    self.set_smooth_spans(spans);
+                }
+            }
         }
         let offset = self.verts.len();
         self.verts.extend_from_slice(&other.verts);

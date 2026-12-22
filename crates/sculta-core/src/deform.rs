@@ -1006,6 +1006,67 @@ fn check_axis(axis: char) -> Result<(), String> {
     }
 }
 
+/// Compute connected face groups and their signed volumes before a vertex-moving deform.
+fn capture_shell_signs(mesh: &PolyMesh) -> Vec<(Vec<usize>, f64)> {
+    crate::boolean::connected_face_groups(mesh)
+        .into_iter()
+        .map(|faces| {
+            let vol = component_signed_volume(mesh, &faces);
+            (faces, vol)
+        })
+        .collect()
+}
+
+fn component_signed_volume(mesh: &PolyMesh, faces: &[usize]) -> f64 {
+    let mut bb = crate::math::Aabb::empty();
+    for &fi in faces {
+        for &vi in &mesh.faces[fi].verts {
+            bb.include(mesh.verts[vi]);
+        }
+    }
+    if !bb.is_valid() {
+        return 0.0;
+    }
+    let orig = bb.min;
+    let mut vol6 = 0.0;
+    for &fi in faces {
+        for [a, b, c] in mesh.triangulate_face(fi) {
+            let va = mesh.verts[a] - orig;
+            let vb = mesh.verts[b] - orig;
+            let vc = mesh.verts[c] - orig;
+            vol6 += va.dot(vb.cross(vc));
+        }
+    }
+    vol6 / 6.0
+}
+
+/// Flip any deformed component whose signed volume reversed sign relative to its pre-deform
+/// orientation (e.g. when `bend` pushes a shell past the bend center into negative radius),
+/// while preserving legitimate inward cavities that started with negative signed volume.
+fn restore_deformed_shell_winding(mesh: &mut PolyMesh, pre_shells: &[(Vec<usize>, f64)]) {
+    if pre_shells.len() <= 1 {
+        mesh.ensure_outward_winding();
+        return;
+    }
+    for (faces, orig_vol) in pre_shells {
+        if orig_vol.abs() <= 1e-18 {
+            continue;
+        }
+        let new_vol = component_signed_volume(mesh, faces);
+        if (*orig_vol > 0.0 && new_vol < 0.0) || (*orig_vol < 0.0 && new_vol > 0.0) {
+            for &fi in faces {
+                mesh.faces[fi].verts.reverse();
+                if !mesh.faces[fi].uvs.is_empty() {
+                    mesh.faces[fi].uvs.reverse();
+                }
+                if !mesh.faces[fi].colors.is_empty() {
+                    mesh.faces[fi].colors.reverse();
+                }
+            }
+        }
+    }
+}
+
 /// Non-linear Simple Deform modifiers (`bend`, `twist`, `taper`) matching Blender's SimpleDeform math.
 pub fn deform_simple(
     mesh: &PolyMesh,
@@ -1031,6 +1092,7 @@ pub fn deform_simple(
 
     // Subdivide along longitudinal axis for smooth curvature
     let mut out = subdivide_across_axis(mesh, axis, auto_steps, op_id);
+    let pre_shells = capture_shell_signs(&out);
     let bb = out.aabb();
     let c = bb.center();
     let sz = bb.size();
@@ -1112,7 +1174,7 @@ pub fn deform_simple(
         other => return Err(format!("deform: unknown mode '{other}' (expected bend|twist|taper|curve|lattice)")),
     }
 
-    out.ensure_outward_winding();
+    restore_deformed_shell_winding(&mut out, &pre_shells);
     Ok(out)
 }
 
@@ -1131,6 +1193,7 @@ pub fn deform_curve(
         return Err("deform_curve exceeds 256 path points".into());
     }
     let mut out = subdivide_across_axis(mesh, axis, path.len().clamp(8, 24), op_id);
+    let pre_shells = capture_shell_signs(&out);
     let bb = out.aabb();
     let c = bb.center();
     let sz = bb.size();
@@ -1204,7 +1267,7 @@ pub fn deform_curve(
         *v = p + nn * lx + nb * ly;
     }
 
-    out.ensure_outward_winding();
+    restore_deformed_shell_winding(&mut out, &pre_shells);
     Ok(out)
 }
 
@@ -1215,6 +1278,7 @@ pub fn deform_lattice(mesh: &PolyMesh, corners: &[Vec3; 8], op_id: u32) -> Resul
         return Err("lattice: empty mesh".into());
     }
     let mut out = subdivide_for_deform(mesh, 'z', 6, op_id);
+    let pre_shells = capture_shell_signs(&out);
     let bb = out.aabb();
     let sz = bb.size();
     let sx = sz.x.max(1e-6);
@@ -1233,6 +1297,6 @@ pub fn deform_lattice(mesh: &PolyMesh, corners: &[Vec3; 8], op_id: u32) -> Resul
         let c1 = c01 * (1.0 - w) + c11 * w;
         *v = c0 * (1.0 - t) + c1 * t;
     }
-    out.ensure_outward_winding();
+    restore_deformed_shell_winding(&mut out, &pre_shells);
     Ok(out)
 }

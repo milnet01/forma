@@ -500,10 +500,11 @@ fn test_scene_hierarchy_instancing_automatic_dedup_and_gpu_instancing() {
         glb_dedup.len(),
         glb_raw.len()
     );
-    // Round-trip import reconstructs all 48 instances' exact triangle count
+    // Round-trip import reconstructs all 48 instances' exact triangle count (preserving 4-gon side quads)
     let rt = read_glb_bytes(&glb_dedup).expect("round-trip dedup glb");
     let one_tris = s_naive.get_part("bar_0").unwrap().triangulated().faces.len();
-    assert_eq!(rt.faces.len(), one_tris * 48);
+    assert!(rt.faces.iter().any(|f| f.verts.len() == 4));
+    assert_eq!(rt.triangulated().faces.len(), one_tris * 48);
 
     // 2. Layer 2 + Layer 3: 504-instance Pavilion with nested group hierarchy + inst()
     let (mut s, obs) = eval_strict(

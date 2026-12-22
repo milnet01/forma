@@ -47,7 +47,7 @@ jobs:
           mkdir -p dist/sandbox
           cp "$out/sculta" dist/sandbox/sculta
           cp sandbox/sculta.py dist/sandbox/sculta.py
-          cp SKILL.md dist/sandbox/SKILL.md
+          cp skills/sculta/SKILL.md dist/sandbox/SKILL.md
           chmod +x dist/sandbox/sculta
           (cd dist/sandbox && zip -9 "../../sculta-sandbox-linux-${{ matrix.arch }}.zip" sculta sculta.py SKILL.md)
 
