@@ -111,6 +111,13 @@ pub fn run(req: &Request) -> Result<Outcome, Failure> {
         });
     }
 
+    if req.scene && req.render.is_some() {
+        // The preview draws every instance from its own copy of the triangles.
+        scene
+            .check_placed_budget()
+            .map_err(|e| Failure::error(e.to_string()))?;
+    }
+
     let mut stats = BTreeMap::new();
     let core_glb = if req.scene {
         export_scene(&scene, &req.textures.materials, &mut stats)?

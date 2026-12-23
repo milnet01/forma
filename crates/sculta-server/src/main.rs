@@ -253,6 +253,9 @@ fn handle_eval(body: &[u8]) -> HttpResponse {
     }
     scene.allow_fs_import = false; // Zero host filesystem access in multi-tenant server!
     scene.max_statements = 1_024;
+    // Half the desktop limits: several workers share the server's memory.
+    scene.max_total_instances = 2_048;
+    scene.max_total_faces = 500_000;
 
     // Attach any uploaded in-memory base64 assets (for `load("item.glb")` inside scripts)
     if let Some(assets) = req.get("assets").and_then(|v| v.as_object()) {

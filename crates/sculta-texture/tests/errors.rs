@@ -168,3 +168,25 @@ fn a_strict_failure_exits_3() {
     assert_eq!(o.status.code(), Some(3), "{}", stderr(&o));
     assert!(!dir.join("a.glb").exists());
 }
+
+/// 489 copies of a 2,048-face sphere are 1,001,472 faces once the preview unpacks them.
+/// The GLB alone keeps them shared.
+#[test]
+fn a_preview_that_unpacks_past_the_scene_budget_is_refused() {
+    let dir = scratch("err-budget");
+    copy_fixture(&dir, "base.png");
+    let script = r#"_s = sphere(1, segs=64) | mat("stone")
+inst(_s, at=[(i * 3, 0, 0) for i in range(489)])"#;
+    let set = r#"{"materials":{"stone":{"base":"base.png"}}}"#;
+    let o = eval(&dir, script, set, &["--scene", "--render", "a.png"]);
+    assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains("1001472 faces, exceeding safety budget (1000000)"),
+        "{}",
+        stderr(&o)
+    );
+    assert!(!dir.join("a.glb").exists() && !dir.join("a.png").exists());
+
+    let o = eval(&dir, script, set, &["--scene"]);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+}

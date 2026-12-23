@@ -373,6 +373,8 @@ pub fn load_sculta_script_with_roots(
             "sculta script produced no parts".into(),
         ));
     }
+    // The audit, orientation and export steps unpack every instance.
+    scene.check_placed_budget()?;
     Ok(LoadedInput {
         source_label: label.into(),
         is_sculta_source: true,

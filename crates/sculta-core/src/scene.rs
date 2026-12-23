@@ -228,6 +228,12 @@ pub struct Scene {
     pub allow_fs_import: bool,
     pub fs_import_root: Option<std::path::PathBuf>,
     pub max_faces_per_part: usize,
+    /// Most `inst()` copies the scene may hold, over all instance sets. 0 turns the check off.
+    pub max_total_instances: usize,
+    /// Most faces the scene may hold, and most it may unpack at once. Stored faces count each
+    /// instance prototype once, since its copies share it; see [`Scene::check_placed_budget`] for
+    /// the unpacked count. 0 turns both checks off.
+    pub max_total_faces: usize,
     pub max_statements: usize,
     pub assets: BTreeMap<String, Vec<u8>>,
     pub query_notes: Vec<String>,
@@ -271,6 +277,8 @@ impl Scene {
             allow_fs_import: true,
             fs_import_root: None,
             max_faces_per_part: 200_000,
+            max_total_instances: 4_096,
+            max_total_faces: 1_000_000,
             max_statements: 4_096,
             assets: BTreeMap::new(),
             query_notes: Vec::new(),
@@ -1358,6 +1366,7 @@ impl Scene {
         // Coordinate changes preserve face counts. Open meshes must remain available for diagnostics.
         out.strict_manifold = false;
         out.max_faces_per_part = 0;
+        out.max_total_faces = 0;
         out.allow_fs_import = self.allow_fs_import;
         out.fs_import_root = self.fs_import_root.clone();
         out.meta.fs_import_roots = self.meta.fs_import_roots.clone();
@@ -1395,7 +1404,55 @@ impl Scene {
         out.part_order.extend_from_slice(&self.part_order);
         out.strict_manifold = self.strict_manifold;
         out.max_faces_per_part = self.max_faces_per_part;
+        out.max_total_instances = self.max_total_instances;
+        out.max_total_faces = self.max_total_faces;
         out
+    }
+
+    /// Faces held in memory: every part, plus each instance prototype once.
+    fn stored_faces(&self) -> usize {
+        let parts = self.parts.values().map(|p| p.mesh.faces.len());
+        let protos = self
+            .instances
+            .values()
+            .filter_map(|set| set.first())
+            .map(|inst| inst.mesh.faces.len());
+        parts.chain(protos).sum()
+    }
+
+    /// Refuse to store `added` more faces for `name`, replacing `replaced`, past the scene budget.
+    fn check_stored_budget(
+        &self,
+        name: &str,
+        added: usize,
+        replaced: usize,
+    ) -> Result<(), SceneError> {
+        let total = (self.stored_faces() - replaced).saturating_add(added);
+        // A scene already over a lowered budget may still shrink a part.
+        if self.max_total_faces > 0 && total > self.max_total_faces && added > replaced {
+            return Err(SceneError::OpFailed(format!(
+                "'{name}' brings the scene to {total} faces, exceeding safety budget ({}). Lower segs/subsurf levels, decimate(), del() unused parts, or use inst() for copies",
+                self.max_total_faces
+            )));
+        }
+        Ok(())
+    }
+
+    /// Error if unpacking every instance into its own mesh would exceed `max_total_faces`.
+    ///
+    /// Call this before copying [`SceneExportNode::world_mesh`] for a whole scene: a few shared
+    /// prototypes can stand for hundreds of millions of placed faces.
+    pub fn check_placed_budget(&self) -> Result<(), SceneError> {
+        let total = self
+            .placed_nodes()
+            .fold(0usize, |n, node| n.saturating_add(node.mesh.faces.len()));
+        if self.max_total_faces > 0 && total > self.max_total_faces {
+            return Err(SceneError::OpFailed(format!(
+                "unpacking the scene's instances gives {total} faces, exceeding safety budget ({}). A whole-scene .glb export (--scene / scene: true) keeps them shared; otherwise lower the prototype's faces or the number of copies",
+                self.max_total_faces
+            )));
+        }
+        Ok(())
     }
 
     /// Collect every named scene part and transformed lightweight instance for multi-object export.
@@ -1405,6 +1462,7 @@ impl Scene {
         if self.parts.is_empty() && self.instances.is_empty() {
             return Err(SceneError::EmptyScene);
         }
+        self.check_placed_budget()?;
         Ok(self
             .placed_nodes()
             .map(|node| (node.name.to_owned(), node.world_mesh()))
@@ -1518,6 +1576,7 @@ impl Scene {
                 if self.parts.is_empty() && self.instances.is_empty() {
                     return Err(SceneError::EmptyScene);
                 }
+                self.check_placed_budget()?;
                 let nodes: Vec<(String, Option<String>, std::borrow::Cow<'_, PolyMesh>)> = self
                     .placed_nodes()
                     .map(|node| {
@@ -2106,6 +2165,8 @@ impl Scene {
                 self.max_faces_per_part
             )));
         }
+        let replaced = self.parts.get(&name).map_or(0, |p| p.mesh.faces.len());
+        self.check_stored_budget(&name, mesh.faces.len(), replaced)?;
         let mut certs_stamped = known_certs.is_none();
         // One fingerprint pass (or zero when `known_certs` is supplied) answers both certificates.
         let (mut si_ok, mut manifold_ok) = known_certs.unwrap_or_else(|| mesh.certificates());
@@ -2391,6 +2452,16 @@ impl Scene {
                 "instance prototype '{name}' has {} faces, exceeding safety budget ({}). Lower prototype segs/subsurf levels or decimate() before inst()",
                 proto.faces.len(),
                 self.max_faces_per_part
+            )));
+        }
+        let old_set = self.instances.get(&name).map_or(&[][..], Vec::as_slice);
+        let replaced = old_set.first().map_or(0, |i| i.mesh.faces.len());
+        self.check_stored_budget(&name, proto.faces.len(), replaced)?;
+        let total = self.total_instance_count() - old_set.len() + transforms.len();
+        if self.max_total_instances > 0 && total > self.max_total_instances {
+            return Err(SceneError::OpFailed(format!(
+                "inst '{name}' brings the scene to {total} instances, exceeding safety budget ({}). Use fewer copies or split them over several scenes",
+                self.max_total_instances
             )));
         }
         let mut inv = MeshInvariants::compute(&proto);
@@ -2861,6 +2932,7 @@ impl Scene {
         if self.parts.is_empty() && self.instances.is_empty() {
             return Err(SceneError::EmptyScene);
         }
+        self.check_placed_budget()?;
         let mut out: Option<PolyMesh> = None;
         for p in self.parts.values() {
             match &mut out {
@@ -3427,9 +3499,22 @@ impl Scene {
         });
 
         let mut contacts = Vec::new();
-        for (ia, ib) in candidate_pairs {
+        let pair_count = candidate_pairs.len();
+        let mut unpacked_faces = 0usize;
+        let mut stopped_at = None;
+        for (checked, (ia, ib)) in candidate_pairs.into_iter().enumerate() {
             let a = &entries[ia];
             let b = &entries[ib];
+            // Each instance is unpacked once and kept until the end of the lint.
+            for entry in [a, b] {
+                if entry.transform.is_some() && entry.transformed.get().is_none() {
+                    unpacked_faces = unpacked_faces.saturating_add(entry.source.faces.len());
+                }
+            }
+            if self.max_total_faces > 0 && unpacked_faces > self.max_total_faces {
+                stopped_at = Some(checked);
+                break;
+            }
             let (kind, dist) = classify_contact(
                 a.mesh(),
                 b.mesh(),
@@ -3462,7 +3547,19 @@ impl Scene {
                 ContactKind::FlushContact | ContactKind::Disjoint => {}
             }
         }
-        if skipped > 0 {
+        if let Some(checked) = stopped_at {
+            let at_least = if truncated { "at least " } else { "" };
+            let total = pair_count as u64 + skipped;
+            findings.push(LintFinding {
+                severity: LintSeverity::Warn,
+                code: "CONTACT_CHECK_INCOMPLETE".into(),
+                part: "scene".into(),
+                message: format!(
+                    "contact check stopped at the scene face budget ({}): {checked} of {at_least}{total} candidate pairs checked",
+                    self.max_total_faces
+                ),
+            });
+        } else if skipped > 0 {
             let counts = if truncated {
                 format!("{PAIR_BUDGET} candidate pairs checked, at least {skipped} skipped")
             } else {

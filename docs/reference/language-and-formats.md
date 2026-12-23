@@ -215,6 +215,8 @@ Import safety budgets (`crates/sculta-core/src/import.rs`): 32 MB max file size,
 
 Sculta-Pipe allows 512 items per `range()`, 8,192 comprehension steps and 2,048 macro calls per evaluation. The default statement limit is 4,096 (1,024 on the server). Macro calls can nest 16 deep. The parser allows 128 levels, or about 63 nested brackets or calls.
 
+A scene holds up to 4,096 `inst()` copies and 1,000,000 faces (2,048 and 500,000 on the server). Each instance prototype counts once, because its copies share it. A whole-scene `.glb`, `.gltf` or `.blend` export keeps them shared. The other scene outputs, `sculta convert`, `sculta-print` and `sculta-texture --scene --render` unpack the copies, and then each copy counts towards the same face limit. A STEP import counts all its solids towards that limit too.
+
 A primitive accepts up to 512 placements in `at=[...]`. Boolean batches allow 512 placed tools per call. For example, split a two-tool cut into calls with at most 256 placements each.
 
 ### Blender interoperability and companion boundaries

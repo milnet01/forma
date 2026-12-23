@@ -707,3 +707,15 @@ fn test_heatmap_orient_3mf_deflate_and_step_e2e() {
     assert!(step_str.contains("MANIFOLD_SOLID_BREP"));
     assert!(step_str.trim_end().ends_with("END-ISO-10303-21;"));
 }
+
+/// Print steps unpack every instance, so a small script must not stand for millions of faces.
+#[test]
+fn a_script_whose_instances_unpack_past_the_scene_budget_is_refused() {
+    // sphere(segs=64) has 2,048 faces: 488 copies stay under 1,000,000 and 489 do not.
+    let script = |n| format!("inst(sphere(1, segs=64), at=[(i * 3, 0, 0) for i in range({n})])");
+    sculta_print::load_sculta_script(&script(488), "ok").expect("999,424 faces");
+    let err = sculta_print::load_sculta_script(&script(489), "over")
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("1001472 faces, exceeding safety budget (1000000)"), "{err}");
+}

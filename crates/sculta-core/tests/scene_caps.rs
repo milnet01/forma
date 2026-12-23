@@ -1,0 +1,145 @@
+//! Whole-scene limits: stored faces, instance count, and faces unpacked from shared instances.
+
+use sculta_core::instancing::Trs;
+use sculta_core::invariants::LintOptions;
+use sculta_core::math::Vec3;
+use sculta_core::primitives::make_box;
+use sculta_core::{PolyMesh, Scene};
+
+/// A box has 6 faces.
+fn cube() -> PolyMesh {
+    make_box(1.0, 1.0, 1.0, 1)
+}
+
+fn row(n: usize, step: f64) -> Vec<Trs> {
+    (0..n)
+        .map(|i| Trs::from_translation(Vec3::new(i as f64 * step, 0.0, 0.0)))
+        .collect()
+}
+
+fn scene_with_face_cap(cap: usize) -> Scene {
+    let mut s = Scene::new();
+    s.max_total_faces = cap;
+    s
+}
+
+#[test]
+fn parts_stop_at_the_scene_face_budget() {
+    let mut s = scene_with_face_cap(12);
+    s.set_part("a", cube()).expect("6 of 12");
+    s.set_part("b", cube()).expect("12 of 12");
+    let err = s.set_part("c", cube()).unwrap_err().to_string();
+    assert!(err.contains("18 faces, exceeding safety budget (12)"), "{err}");
+    assert_eq!(s.part_names(), ["a", "b"]);
+    // Replacing a part frees its old faces first.
+    s.set_part("b", cube()).expect("replacement");
+    s.remove_part("a").expect("remove");
+    s.set_part("c", cube()).expect("room again");
+    // Over a lowered budget, a part may be replaced by one no larger, but not grow.
+    s.max_total_faces = 6;
+    s.set_part("c", cube()).expect("no growth");
+    let mut bigger = cube();
+    bigger.append_mesh(&cube());
+    assert!(s.set_part("c", bigger).is_err());
+}
+
+#[test]
+fn an_instance_prototype_counts_once_towards_stored_faces() {
+    let mut s = scene_with_face_cap(12);
+    s.add_instances("peg", cube(), row(100, 3.0), None)
+        .expect("copies share one prototype");
+    s.add_instances("peg", cube(), row(50, 3.0), None)
+        .expect("replacing a set");
+    s.set_part("a", cube()).expect("12 of 12");
+    let err = s
+        .add_instances("nut", cube(), row(1, 3.0), None)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("18 faces, exceeding safety budget (12)"), "{err}");
+}
+
+#[test]
+fn instance_count_is_capped_over_all_sets() {
+    let mut s = Scene::new();
+    s.max_total_instances = 4;
+    let err = s
+        .add_instances("a", cube(), row(5, 3.0), None)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("5 instances, exceeding safety budget (4)"), "{err}");
+    s.add_instances("a", cube(), row(3, 3.0), None).expect("3 of 4");
+    assert!(s.add_instances("b", cube(), row(2, 3.0), None).is_err());
+    s.add_instances("a", cube(), row(4, 3.0), None)
+        .expect("a replaced set does not count twice");
+}
+
+#[test]
+fn unpacking_instances_is_capped_but_glb_keeps_sharing() {
+    let mut s = scene_with_face_cap(30);
+    s.add_instances("peg", cube(), row(6, 3.0), None).expect("6 stored");
+    for ext in [
+        "obj", "3mf", "stl", "ply", "off", "usda", "usdz", "dae", "amf", "x3d", "wrl", "vox", "dxf",
+        "step", "png", "svg",
+    ] {
+        let err = s.export_scene_bytes(ext).unwrap_err().to_string();
+        assert!(err.contains("36 faces, exceeding safety budget (30)"), "{ext}: {err}");
+    }
+    s.export_scene_bytes("glb").expect("glb shares the prototype");
+    s.max_total_faces = 36;
+    s.export_scene_bytes("obj").expect("exactly at the budget");
+    s.max_total_faces = 0;
+    s.export_scene_bytes("stl").expect("0 turns the check off");
+}
+
+#[test]
+fn lint_stops_unpacking_instances_at_the_budget() {
+    let overlapping = |cap| {
+        let mut s = scene_with_face_cap(cap);
+        s.add_instances("peg", cube(), row(6, 0.5), None).expect("instances");
+        let report = s.lint(LintOptions::default());
+        report
+            .findings
+            .into_iter()
+            .find(|f| f.code == "CONTACT_CHECK_INCOMPLETE")
+            .map(|f| f.message)
+    };
+    assert_eq!(overlapping(36), None);
+    let msg = overlapping(18).expect("incomplete");
+    assert!(msg.contains("face budget (18)"), "{msg}");
+
+    // Past the pair limit as well: one finding, whose total counts every candidate pair.
+    let mut s = scene_with_face_cap(60);
+    s.add_instances("peg", cube(), row(100, 0.001), None).expect("instances");
+    let report = s.lint(LintOptions::default());
+    let msgs: Vec<&str> = report
+        .findings
+        .iter()
+        .filter(|f| f.code == "CONTACT_CHECK_INCOMPLETE")
+        .map(|f| f.message.as_str())
+        .collect();
+    assert_eq!(msgs.len(), 1, "{msgs:?}");
+    assert!(msgs[0].contains("of 4950 candidate pairs"), "{msgs:?}");
+}
+
+#[test]
+fn a_mapped_scene_keeps_the_limits() {
+    let mut s = scene_with_face_cap(12);
+    s.max_total_instances = 7;
+    s.add_instances("peg", cube(), row(6, 3.0), None).expect("instances");
+    let mapped = s.map_world_vertices(|v| v);
+    assert_eq!(mapped.part_names().len(), 6);
+    assert_eq!((mapped.max_total_faces, mapped.max_total_instances), (12, 7));
+}
+
+#[test]
+fn converting_a_scene_checks_the_unpacked_faces() {
+    use sculta_core::convert::{ConvertOptions, LoadedConversion};
+    let convert = |cap| {
+        let mut s = scene_with_face_cap(cap);
+        s.add_instances("peg", cube(), row(6, 3.0), None).expect("instances");
+        LoadedConversion::from_scene(s, "sculta", &ConvertOptions::default()).map(|c| c.scene)
+    };
+    assert_eq!(convert(36).expect("at the budget").part_names().len(), 6);
+    let err = convert(35).expect_err("over the budget").to_string();
+    assert!(err.contains("36 faces, exceeding safety budget (35)"), "{err}");
+}

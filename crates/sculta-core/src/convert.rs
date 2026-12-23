@@ -495,12 +495,16 @@ impl LoadedConversion {
     /// so it can be normalized (unit/axis/merge/pivot/smooth) and exported through the converter.
     ///
     /// # Errors
-    /// Returns [`ConvertError::EmptyScene`] if `scene` has no parts or instances.
+    /// Returns [`ConvertError::EmptyScene`] if `scene` has no parts or instances, and
+    /// [`ConvertError::Import`] if unpacking its instances would exceed its face budget.
     pub fn from_scene(
         scene: Scene,
         input_format_label: impl Into<String>,
         opts: &ConvertOptions,
     ) -> Result<Self, ConvertError> {
+        scene
+            .check_placed_budget()
+            .map_err(|e| ConvertError::Import(e.to_string()))?;
         let mut parts: Vec<(String, String, PolyMesh)> = scene
             .placed_nodes()
             .map(|n| {
@@ -551,6 +555,7 @@ impl LoadedConversion {
         let mut out_scene = Scene::new();
         out_scene.strict_manifold = false;
         out_scene.max_faces_per_part = 0;
+        out_scene.max_total_faces = 0;
         out_scene.unit = target_unit;
         out_scene.export_settings = if opts.export_settings != ExportSettings::default() {
             opts.export_settings
@@ -935,6 +940,7 @@ fn load_scene_internal(
     let mut scene = Scene::new();
     scene.strict_manifold = false;
     scene.max_faces_per_part = 0;
+    scene.max_total_faces = 0;
     scene.unit = target_unit;
     scene.export_settings = opts.export_settings;
 
