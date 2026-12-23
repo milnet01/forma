@@ -665,11 +665,14 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: review-fix.
   Source: review-code-2026-12-23.
 
-- 📋 [FORMA-0053] **Let a script set the normals of flat foliage shapes.**
+- ✅ [FORMA-0053] **Let a script set the normals of flat foliage shapes.**
   Vestige asked for this on 2026-12-23, after FORMA-0017 added card() and
   poly2d(). Two modes: every normal straight up (grass), and normals
   pointing outward from a centre (bushes, tree crowns). The .glb export must
   write the chosen normals, and later ops must keep or clearly drop them.
+  Done 2026-12-23: normals("up") and normals("out", at=). Flat shapes only.
+  Moves and copies keep them; ops that rebuild faces drop them with a note.
+  TANGENT.w now comes from the UVs, so normal maps stay consistent.
   **Layman:** Lets a game light leaf cards like a soft round bush instead of as flat boards.
   Kind: feature.
   Source: vestige-2026-12-23.
