@@ -5627,6 +5627,12 @@ impl Default for FaceGridOptions {
     }
 }
 
+/// Openings between bars that `grid_on_faces` cuts in one planar region; the work grows with
+/// their square.
+const MAX_GRID_CELLS: usize = 1024;
+/// Faces `grid_on_faces` makes in all, over every region.
+const MAX_GRID_FACES: usize = 200_000;
+
 /// Build a watertight grid of bars (mullions, louvres, or panel-joint cutters) in the plane of
 /// each selected planar face region, clipped to its exact outline (including holes) and aligned
 /// to `opts.origin`.
@@ -5878,8 +5884,16 @@ pub fn grid_on_faces(
             continue;
         }
 
-        let mut bars =
-            crate::sketch2d::extrude_region_2d(&clipped, z0, z1, op_id.wrapping_add(ci as u32))?;
+        let cells = clipped.iter().filter(|l| crate::curves::poly_area_2d(l) < 0.0).count();
+        if cells > MAX_GRID_CELLS {
+            return Err(format!(
+                "grid_on: {cells} openings on one face exceed the limit ({MAX_GRID_CELLS}); increase 'du' or 'dv'"
+            ));
+        }
+        let mut budget = crate::curves::ExtrudeBudget::new(u64::MAX);
+        budget.max_holes = MAX_GRID_CELLS;
+        let bars_op = op_id.wrapping_add(ci as u32);
+        let mut bars = crate::sketch2d::extrude_region_budgeted(&clipped, &[], z0, z1, bars_op, &mut budget)?;
         for v in &mut bars.verts {
             *v = origin_plane + u_axis * v.x + v_axis * v.y + n * v.z;
         }
@@ -5889,6 +5903,11 @@ pub fn grid_on_faces(
         match &mut combined {
             None => combined = Some(bars),
             Some(acc) => acc.append_mesh(&bars),
+        }
+        if combined.as_ref().is_some_and(|m| m.faces.len() > MAX_GRID_FACES) {
+            return Err(format!(
+                "grid_on: the bars need more than {MAX_GRID_FACES} faces; increase 'du' or 'dv', or select fewer faces"
+            ));
         }
     }
 

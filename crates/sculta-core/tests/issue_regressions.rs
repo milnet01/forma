@@ -2889,3 +2889,34 @@ fn issue_852_grid_on_faces_clips_leaning_tapered_and_holed_faces() {
         "holed-face grid must be watertight: {top_inv:?}"
     );
 }
+
+#[test]
+fn grid_on_cuts_more_cells_than_a_hand_written_outline_may_have() {
+    use sculta_core::ops::{grid_on_faces, FaceGridOptions};
+    let grid = |mesh: &sculta_core::PolyMesh, faces: &sculta_core::selector::FaceSelector, step: f64| {
+        let opts = FaceGridOptions {
+            du: Some(step),
+            dv: Some(step),
+            width: 0.05,
+            depth: 0.1,
+            origin: sculta_core::math::Vec3::ZERO,
+            offset: 1.0,
+        };
+        grid_on_faces(mesh, faces, opts, 2)
+    };
+    let top = sculta_core::selector::FaceSelector::Top;
+    let panel = sculta_core::primitives::make_box(10.0, 10.0, 1.0, 1);
+    // 100 square openings of 0.95 in a 10 x 10 face; the bars are 0.1 deep.
+    let bars = grid(&panel, &top, 1.0).expect("100 cells");
+    assert!(sculta_core::MeshInvariants::compute(&bars).is_valid_solid());
+    let want = (100.0 - 100.0 * 0.95 * 0.95) * 0.1;
+    assert!((bars.signed_volume() - want).abs() < 1e-6, "{} is not {want}", bars.signed_volume());
+    let bars = grid(&panel, &top, 10.0 / 32.0).expect("the most cells allowed");
+    assert!(sculta_core::MeshInvariants::compute(&bars).is_valid_solid());
+
+    let err = grid(&panel, &top, 0.1).expect_err("10,000 cells");
+    assert!(err.contains("increase 'du'"), "{err}");
+    let ball = sculta_core::primitives::make_sphere(10.0, 96, 48, 1);
+    let err = grid(&ball, &sculta_core::selector::FaceSelector::All, 0.08).expect_err("too many faces in all");
+    assert!(err.contains("faces"), "{err}");
+}

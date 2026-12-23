@@ -365,11 +365,13 @@ pub(crate) struct ExtrudeBudget {
     pub(crate) retry_steps: u64,
     /// Bounds the exhaustive hole-bridge search (see `BRIDGE_SEARCH_BUDGET`).
     pub(crate) bridge_steps: u64,
+    /// Most holes one outline may have: few for outlines a user writes, more for generated ones.
+    pub(crate) max_holes: usize,
 }
 
 impl ExtrudeBudget {
     pub(crate) fn new(retry_steps: u64) -> Self {
-        Self { retry_steps, bridge_steps: BRIDGE_SEARCH_BUDGET }
+        Self { retry_steps, bridge_steps: BRIDGE_SEARCH_BUDGET, max_holes: 32 }
     }
 }
 
@@ -778,8 +780,8 @@ pub(crate) fn make_extrude_2d_with_holes_budgeted(
     if outer_in.len() < 3 {
         return Err("extrude2d requires at least 3 outer polygon points".into());
     }
-    if holes_in.len() > 32 {
-        return Err("extrude2d exceeds maximum of 32 holes".into());
+    if holes_in.len() > budget.max_holes {
+        return Err(format!("extrude2d exceeds maximum of {} holes", budget.max_holes));
     }
     let (z_lo, z_hi) = if z0 <= z1 { (z0, z1) } else { (z1, z0) };
     if (z_hi - z_lo).abs() < 1e-6 {
@@ -805,7 +807,7 @@ pub(crate) fn make_extrude_2d_with_holes_budgeted(
 
     // An outline that crosses itself cannot be ear clipped; only then is it cut at its
     // crossings, so outlines that clip as they are keep their old result.
-    let ExtrudeBudget { retry_steps, bridge_steps } = budget;
+    let ExtrudeBudget { retry_steps, bridge_steps, .. } = budget;
     match extrude_pieces(outer.clone(), holes.clone(), None, bridge_steps, z_lo, z_hi, op_id) {
         Err(e) if e == TOO_COMPLEX => {
             extrude_pieces(outer, holes, Some(retry_steps), bridge_steps, z_lo, z_hi, op_id).map_err(|_| e)

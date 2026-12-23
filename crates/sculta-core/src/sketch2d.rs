@@ -979,6 +979,18 @@ pub fn extrude_region_with_holes_2d(
     z1: f64,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
+    extrude_region_budgeted(loops, holes, z0, z1, op_id, &mut ExtrudeBudget::new(u64::MAX))
+}
+
+/// `extrude_region_with_holes_2d` within the limits of `budget`.
+pub(crate) fn extrude_region_budgeted(
+    loops: &[Vec<Pt2>],
+    holes: &[Vec<Pt2>],
+    z0: f64,
+    z1: f64,
+    op_id: u32,
+    budget: &mut ExtrudeBudget,
+) -> Result<PolyMesh, String> {
     if !z0.is_finite() || !z1.is_finite() || (z1 - z0).abs() <= 1e-9 {
         return Err(format!(
             "extrude2d: z0 and z1 must be finite and distinct (got z0={z0}, z1={z1})"
@@ -1062,7 +1074,6 @@ pub fn extrude_region_with_holes_2d(
     }
 
     let mut merged: Option<PolyMesh> = None;
-    let mut budget = ExtrudeBudget::new(u64::MAX);
     for i in 0..n {
         if depth_of[i] % 2 != 0 {
             continue;
@@ -1096,7 +1107,7 @@ pub fn extrude_region_with_holes_2d(
                 .collect();
             check_named_holes(&outer, &holes, &names)?;
             let id = op_id.wrapping_add(i as u32);
-            make_extrude_2d_with_holes_budgeted(&outer, &holes, za, zb, id, &mut budget)?
+            make_extrude_2d_with_holes_budgeted(&outer, &holes, za, zb, id, budget)?
         };
         match &mut merged {
             None => merged = Some(solid),
