@@ -285,3 +285,38 @@ fn wrl_unbracketed_child_is_read_once() {
     let parts = read_wrl_parts(wrl.as_bytes(), true).expect("two shapes");
     assert_eq!(parts.len(), 2);
 }
+
+#[test]
+fn out_of_range_numbers_are_errors_not_panics() {
+    let box_3mf = tetrahedron_object(1).replace(r#"<object id="1">"#, r#"<object id="1" pid="5" pindex="0">"#);
+    let colors = "<basematerials id=\"5\"><base name=\"c\" displaycolor=\"#a\u{e9}bcd\"/></basematerials>";
+    let file = three_mf(&format!("{colors}{box_3mf}"), r#"<item objectid="1"/>"#);
+    import_mesh_bytes(&file, "3mf").expect("an unreadable colour leaves the default");
+
+    let off = format!("OFF\n3 1 0\n0 0 0\n1 0 0\n0 1 0\n{} 0 1 2\n", usize::MAX);
+    let err = import_error(off.as_bytes(), "off");
+    assert!(err.contains("missing vertex indices"), "{err}");
+
+    let dae = |offset: usize, vcount: &str| {
+        format!(
+            concat!(
+                r##"<COLLADA><library_geometries><geometry id="g"><mesh>"##,
+                r##"<source id="p"><float_array count="9">0 0 0 1 0 0 0 1 0</float_array></source>"##,
+                r##"<vertices id="v"><input semantic="POSITION" source="#p"/></vertices>"##,
+                r##"<polylist><input semantic="VERTEX" source="#v" offset="{}"/>"##,
+                r##"<vcount>{}</vcount><p>0 1 2</p></polylist>"##,
+                r##"</mesh></geometry></library_geometries></COLLADA>"##,
+            ),
+            offset, vcount
+        )
+    };
+    let err = import_error(dae(usize::MAX, "3").as_bytes(), "dae");
+    assert!(err.contains("offset exceeds 64"), "{err}");
+    let err = import_error(dae(0, &format!("3 {}", usize::MAX)).as_bytes(), "dae");
+    assert!(err.contains("vcount entry is too large"), "{err}");
+
+    let usda = "#usda 1.0\ndef Mesh \"m\" {\n point3f[] points = [(0,0,0), (1,0,0), (0,1,0)]\n \
+                int[] faceVertexCounts = [3, 1e30]\n int[] faceVertexIndices = [0, 1, 2]\n}\n";
+    let err = import_error(usda.as_bytes(), "usda");
+    assert!(err.contains("truncated"), "{err}");
+}

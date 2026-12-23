@@ -746,6 +746,10 @@ impl ThreeMfTransform {
 
 fn parse_3mf_hex_color(s: &str) -> Option<[f32; 4]> {
     let hex = s.trim().strip_prefix('#')?;
+    // The channels below are cut out by byte position.
+    if !hex.is_ascii() {
+        return None;
+    }
     match hex.len() {
         6 => {
             let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
@@ -2172,7 +2176,8 @@ pub fn read_off_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
         let k: usize = toks[0]
             .parse()
             .map_err(|e| format!("OFF face vertex count: {e}"))?;
-        if toks.len() < 1 + k {
+        // Not `1 + k`, which can overflow.
+        if k >= toks.len() {
             return Err("OFF face line missing vertex indices".into());
         }
         let fcol = if toks.len() >= 1 + k + 3 {

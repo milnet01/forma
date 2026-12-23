@@ -593,7 +593,7 @@ fn parse_usda_block(
                         continue;
                     }
                     let cnt = cf as usize;
-                    if cursor + cnt > inums.len() {
+                    if cnt > inums.len().saturating_sub(cursor) {
                         return Err("USDA faceVertexIndices truncated".into());
                     }
                     if ctx.total_faces >= MAX_IMPORT_FACES {

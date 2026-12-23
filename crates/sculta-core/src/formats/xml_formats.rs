@@ -17,6 +17,9 @@ use smallvec::SmallVec;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
+/// Largest `<input offset>` read; the offsets size the index stride.
+const MAX_DAE_INPUT_OFFSET: usize = 64;
+
 fn parse_f64_list(text: &str) -> Vec<f64> {
     text.split(|c: char| c.is_ascii_whitespace() || c == ',')
         .filter(|s| !s.is_empty())
@@ -352,8 +355,13 @@ pub fn read_dae_parts(bytes: &[u8]) -> Result<(Unit, bool, super::NamedParts), S
                                     } else if kind == "polylist" {
                                         let mut cursor = 0usize;
                                         for &vc in &prim_vcounts {
-                                            let need = vc.saturating_mul(stride);
-                                            if cursor + need > p_vals.len() {
+                                            let Some(end) = vc
+                                                .checked_mul(stride)
+                                                .and_then(|need| cursor.checked_add(need))
+                                            else {
+                                                return Err("DAE vcount entry is too large".into());
+                                            };
+                                            if end > p_vals.len() {
                                                 break;
                                             }
                                             if vc >= 3 {
@@ -374,7 +382,7 @@ pub fn read_dae_parts(bytes: &[u8]) -> Result<(Unit, bool, super::NamedParts), S
                                                 cur_faces.push(ring);
                                                 total_faces += 1;
                                             }
-                                            cursor += need;
+                                            cursor = end;
                                         }
                                     } else {
                                         // `<polygons>` has one `<p>` per polygon.
@@ -564,6 +572,11 @@ pub fn read_dae_parts(bytes: &[u8]) -> Result<(Unit, bool, super::NamedParts), S
                                 .attr("offset")
                                 .and_then(|v| v.parse::<usize>().ok())
                                 .unwrap_or(0);
+                            if off > MAX_DAE_INPUT_OFFSET {
+                                return Err(format!(
+                                    "DAE input offset exceeds {MAX_DAE_INPUT_OFFSET}"
+                                ));
+                            }
                             if off > prim_max_offset {
                                 prim_max_offset = off;
                             }
