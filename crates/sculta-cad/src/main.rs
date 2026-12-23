@@ -237,6 +237,7 @@ fn cmd_import_step(args: &[String]) -> std::result::Result<ExitCode, CliErr> {
     let bytes = std::fs::read(&path).map_err(|e| CliErr::runtime(format!("read '{path}': {e}")))?;
     let imported = import_step_bytes(&bytes)?;
     let part_names: Vec<String> = imported.scene.part_names();
+    let copies = imported.scene.total_instance_count();
     // Skipped faces or an open shell: strict (default) refuses to export, like `sculta --strict`.
     let defects = imported.defect_summary();
     let rejected = strict && defects.is_some();
@@ -258,6 +259,8 @@ fn cmd_import_step(args: &[String]) -> std::result::Result<ExitCode, CliErr> {
             "skipped_faces": imported.skipped_faces,
             "open_parts": imported.open_parts,
             "approximated_edges": imported.approximated_edges,
+            "unplaced_parts": imported.unplaced_parts,
+            "copies": copies,
             "exported": exported.as_ref().map(|(p, b)| json!({ "out": p, "bytes": b }))
         });
         println!(
@@ -272,6 +275,9 @@ fn cmd_import_step(args: &[String]) -> std::result::Result<ExitCode, CliErr> {
             imported.summary.unit,
             part_names.join(", ")
         );
+        if copies > 0 {
+            println!("Repeated parts placed as {copies} more copies");
+        }
         if let Some((out_p, written)) = exported {
             println!("Wrote {out_p} ({written} bytes)");
         }

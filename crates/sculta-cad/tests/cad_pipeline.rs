@@ -1000,3 +1000,102 @@ END-ISO-10303-21;",
     assert!(area["red"] > 1200.0 - 1e-3, "{area:?}");
     assert!(total - area["red"] - area["sky"] > 2000.0 - 1e-3, "{area:?}");
 }
+
+#[test]
+fn step_import_places_the_parts_of_an_assembly() {
+    let mut scene = Scene::new();
+    eval_script(&mut scene, Dialect::Pipe, "units(\"mm\")\nb = box(2, 4, 6)").expect("eval script");
+    let good = String::from_utf8(scene.export_scene_bytes("step").expect("export STEP")).unwrap();
+    let at = good.find("=ADVANCED_BREP_SHAPE_REPRESENTATION(").expect("shape representation");
+    let part = &good[good[..at].rfind('#').expect("entity id")..at];
+    let centre = |scene: &Scene| scene.get_part(&scene.part_names()[0]).expect("part").aabb().center();
+    let home = centre(&import_step_bytes(good.as_bytes()).expect("import STEP").scene);
+
+    // #900010 is the assembly. #900005 stands at x=100, turned a quarter about z.
+    let with = |links: &str| {
+        let step = good.replace(
+            "ENDSEC;\nEND-ISO-10303-21;",
+            &format!(
+                "#900001=CARTESIAN_POINT('',(0.,0.,0.));
+#900002=AXIS2_PLACEMENT_3D('',#900001,$,$);
+#900003=CARTESIAN_POINT('',(100.,0.,0.));
+#900004=DIRECTION('',(0.,1.,0.));
+#900005=AXIS2_PLACEMENT_3D('',#900003,#900006,#900004);
+#900006=DIRECTION('',(0.,0.,1.));
+#900010=SHAPE_REPRESENTATION('',(#900002,#900005,#900020,#900021),#13);
+{links}
+ENDSEC;
+END-ISO-10303-21;"
+            ),
+        );
+        import_step_bytes(step.as_bytes()).expect("import STEP")
+    };
+    let related = |id: usize, item: &str| {
+        format!(
+            "#{id}=(REPRESENTATION_RELATIONSHIP('','',{part},#900010)REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#{0})SHAPE_REPRESENTATION_RELATIONSHIP());
+#{0}=ITEM_DEFINED_TRANSFORMATION('','',#900002,{item});\n",
+            id + 1
+        )
+    };
+    let near = |a: Vec3, b: Vec3| (a - b).len() < 1e-6;
+    let moved = Vec3::new(100.0 - home.y, home.x, home.z);
+
+    // One placement moves the part itself.
+    let once = with(&related(900030, "#900005"));
+    assert_eq!(once.defect_summary(), None);
+    assert_eq!(once.scene.part_names().len(), 1);
+    assert_eq!(once.scene.total_instance_count(), 0);
+    assert!(near(centre(&once.scene), moved), "{:?}", centre(&once.scene));
+    let size = once.scene.get_part(&once.scene.part_names()[0]).expect("part").aabb().size();
+    assert!(near(size, Vec3::new(4.0, 2.0, 6.0)), "a quarter turn swaps x and y: {size:?}");
+
+    // Two uses give two copies, by relationship and by mapped item alike.
+    let mapped = format!(
+        "#900020=MAPPED_ITEM('',#900022,#900002);
+#900021=MAPPED_ITEM('',#900022,#900005);
+#900022=REPRESENTATION_MAP(#900002,{part});"
+    );
+    for links in [related(900030, "#900002") + &related(900040, "#900005"), mapped] {
+        let twice = with(&links);
+        assert_eq!(twice.defect_summary(), None);
+        let centres: Vec<Vec3> =
+            twice.scene.placed_nodes().map(|node| node.world_mesh().aabb().center()).collect();
+        assert_eq!(centres.len(), 2, "{links}");
+        assert!(centres.iter().any(|&c| near(c, home)), "{centres:?}");
+        assert!(centres.iter().any(|&c| near(c, moved)), "{centres:?}");
+    }
+
+    // A placement that cannot be read is reported.
+    let lost = with(&related(900030, "#900099"));
+    assert_eq!(lost.unplaced_parts, lost.scene.part_names());
+    assert!(lost.defect_summary().is_some_and(|note| note.contains("unread placement")));
+}
+
+#[test]
+fn step_import_refuses_an_assembly_past_the_instance_limit() {
+    // Each level places the one below it twice, so the part would have 2^13 copies.
+    let mut step = String::from(
+        "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;
+#1=CARTESIAN_POINT('',(0.,0.,0.));
+#2=AXIS2_PLACEMENT_3D('',#1,$,$);
+#3=SPHERICAL_SURFACE('',#2,1.);
+#4=ADVANCED_FACE('',(),#3,.T.);
+#5=CLOSED_SHELL('',(#4));
+#6=MANIFOLD_SOLID_BREP('ball',#5);
+#7=ITEM_DEFINED_TRANSFORMATION('','',#2,#2);
+#100=SHAPE_REPRESENTATION('',(#6,#2),#8);\n",
+    );
+    for level in 101..=113 {
+        step.push_str(&format!("#{level}=SHAPE_REPRESENTATION('',(#2),#8);\n"));
+        for copy in [1000, 2000] {
+            step.push_str(&format!(
+                "#{}=(REPRESENTATION_RELATIONSHIP('','',#{},#{level})REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#7));\n",
+                copy + level,
+                level - 1
+            ));
+        }
+    }
+    step.push_str("ENDSEC;\nEND-ISO-10303-21;\n");
+    let err = import_step_bytes(step.as_bytes()).expect_err("too many copies").to_string();
+    assert!(err.contains("4096 copies"), "{err}");
+}

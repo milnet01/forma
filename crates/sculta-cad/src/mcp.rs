@@ -440,6 +440,8 @@ fn tool_import_step(args: &Value, roots: &[PathBuf]) -> std::result::Result<Valu
         "skipped_faces": imported.skipped_faces,
         "open_parts": imported.open_parts,
         "approximated_edges": imported.approximated_edges,
+        "unplaced_parts": imported.unplaced_parts,
+        "copies": imported.scene.total_instance_count(),
         "exported": exported
     }))
 }

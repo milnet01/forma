@@ -3,7 +3,8 @@
 //! Reads STEP Part 21 files (including Sculta's own analytic B-Rep exports and external CAD
 //! exports) to extract:
 //! - Model length unit (`SI_UNIT` / `CONVERSION_BASED_UNIT`)
-//! - `PRODUCT` & `NEXT_ASSEMBLY_USAGE_OCCURRENCE` assembly hierarchy
+//! - `PRODUCT` & `NEXT_ASSEMBLY_USAGE_OCCURRENCE` assembly hierarchy, with each part's placements
+//!   (`ITEM_DEFINED_TRANSFORMATION`, `MAPPED_ITEM`)
 //! - `COLOUR_RGB` / `PRESENTATION_STYLE_ASSIGNMENT` / `STYLED_ITEM` materials
 //! - Analytic surfaces (`PLANE`, `CYLINDRICAL_SURFACE`, `CONICAL_SURFACE`, `SPHERICAL_SURFACE`,
 //!   `TOROIDAL_SURFACE`, `B_SPLINE_SURFACE_WITH_KNOTS`) and boundary curves (`LINE`, `CIRCLE`,
@@ -15,6 +16,7 @@ use crate::nurbs::{eval_bspline_curve_step, NurbsSurface, NurbsTessOptions};
 use crate::{CadError, Result};
 use sculta_core::analytic::{AnalyticSurface, SurfaceRef};
 use sculta_core::curves::{ear_clip_2d, triangulate_with_holes_2d};
+use sculta_core::instancing::Trs;
 use sculta_core::math::Vec3;
 use sculta_core::mesh::Material;
 use sculta_core::{PolyMesh, Scene, Unit};
@@ -76,6 +78,9 @@ pub struct StepImportedScene {
     /// Edges whose curve could not be followed, drawn straight or through its control points instead,
     /// counted by curve kind (e.g. `HYPERBOLA`). The shape is wrong there, though it may be closed.
     pub approximated_edges: BTreeMap<String, usize>,
+    /// Names of solids with a placement in the assembly that could not be read. That copy stands
+    /// where the rest of its placements put it.
+    pub unplaced_parts: Vec<String>,
 }
 
 impl StepImportedScene {
@@ -84,8 +89,8 @@ impl StepImportedScene {
         self.skipped_faces.is_empty() && self.open_parts.is_empty()
     }
 
-    /// One-line description of skipped faces, approximated edges and open parts, `None` for a
-    /// complete import.
+    /// One-line description of skipped faces, approximated edges, open parts and unplaced parts,
+    /// `None` for a complete import.
     pub fn defect_summary(&self) -> Option<String> {
         let mut notes = Vec::new();
         for (counts, what) in [
@@ -102,11 +107,13 @@ impl StepImportedScene {
                 kinds.join(", ")
             ));
         }
-        if !self.open_parts.is_empty() {
-            notes.push(format!(
-                "non-watertight part(s): {}",
-                self.open_parts.join(", ")
-            ));
+        for (names, what) in [
+            (&self.open_parts, "non-watertight part(s)"),
+            (&self.unplaced_parts, "part(s) with an unread placement"),
+        ] {
+            if !names.is_empty() {
+                notes.push(format!("{what}: {}", names.join(", ")));
+            }
         }
         (!notes.is_empty()).then(|| notes.join("; "))
     }
@@ -121,6 +128,124 @@ struct ConicFrame {
     y_ax: Vec3,
     ra: f64,
     rb: f64,
+}
+
+/// Deepest nesting of assemblies that is followed.
+const MAX_ASSEMBLY_DEPTH: usize = 64;
+
+/// The most placements worked out for one import, sub-assemblies included.
+const MAX_PLACEMENTS: usize = 262_144;
+
+fn too_many_copies(limit: usize) -> CadError {
+    CadError::StepParse(format!(
+        "the assembly places more than {limit} copies, exceeding safety budget"
+    ))
+}
+
+/// An axis placement: its origin, z axis and x axis.
+type Frame = (Vec3, Vec3, Vec3);
+
+/// The rigid move that takes `from` onto `to`, or `None` when a coordinate is not finite.
+fn placement_between(from: Frame, to: Frame) -> Option<Trs> {
+    let axes = |(_, z, x): Frame| [x, z.cross(x), z].map(|v| [v.x, v.y, v.z]);
+    let (a, b) = (axes(from), axes(to));
+    let turn: [[f64; 3]; 3] = std::array::from_fn(|row| {
+        std::array::from_fn(|col| (0..3).map(|axis| b[axis][row] * a[axis][col]).sum())
+    });
+    let shift = to.0 - from.0.mul_mat3(&turn);
+    if !shift.is_finite() {
+        return None;
+    }
+    Trs::from_mat3_translation(turn, shift).map(|t| Trs {
+        scale: Trs::IDENTITY.scale,
+        ..t
+    })
+}
+
+/// How the representations of a file are placed in each other.
+#[derive(Default)]
+struct Assembly {
+    /// A representation → another one of the same thing, in the same coordinates.
+    same: HashMap<usize, usize>,
+    /// A representation → each one that holds it, with its place there if that could be read.
+    parents: HashMap<usize, Vec<(usize, Option<Trs>)>>,
+    /// Finished placements in the model, and whether every step on the way could be read.
+    done: HashMap<usize, (Vec<Trs>, bool)>,
+    placed: usize,
+}
+
+impl Assembly {
+    /// The one representation that stands for all those joined with `rep`.
+    fn shared(&mut self, mut rep: usize) -> usize {
+        while let Some(&next) = self.same.get(&rep) {
+            // Shorten the chain, so that later look-ups stay quick.
+            if let Some(&after) = self.same.get(&next) {
+                self.same.insert(rep, after);
+            }
+            rep = next;
+        }
+        rep
+    }
+
+    fn join(&mut self, a: usize, b: usize) {
+        let (a, b) = (self.shared(a), self.shared(b));
+        if a != b {
+            self.same.insert(a, b);
+        }
+    }
+
+    /// Every place in the model of a solid that these representations list; at least one.
+    fn solid_placements(&mut self, reps: &[usize]) -> Result<(Vec<Trs>, bool)> {
+        let mut roots: BTreeSet<usize> = reps.iter().map(|&rep| self.shared(rep)).collect();
+        // A representation that nothing holds adds no copy when another one places the solid.
+        let held = |rep: &usize| self.parents.contains_key(rep);
+        if roots.iter().any(held) {
+            roots.retain(held);
+        }
+        let mut out = Vec::new();
+        let mut all_read = true;
+        for rep in roots {
+            let (placements, read) = self.placements(rep, 0)?;
+            all_read &= read;
+            out.extend(placements);
+        }
+        if out.is_empty() {
+            out.push(Trs::IDENTITY);
+        }
+        Ok((out, all_read))
+    }
+
+    fn placements(&mut self, rep: usize, depth: usize) -> Result<(Vec<Trs>, bool)> {
+        let rep = self.shared(rep);
+        if let Some(known) = self.done.get(&rep) {
+            return Ok(known.clone());
+        }
+        let Some(parents) = self.parents.get(&rep).cloned() else {
+            return Ok((vec![Trs::IDENTITY], true));
+        };
+        if depth >= MAX_ASSEMBLY_DEPTH {
+            return Ok((vec![Trs::IDENTITY], false));
+        }
+        // A representation met again above itself ends there.
+        self.done.insert(rep, (vec![Trs::IDENTITY], false));
+        let mut out = Vec::new();
+        let mut all_read = true;
+        for (parent, step) in parents {
+            let (above, read) = self.placements(parent, depth + 1)?;
+            self.placed += above.len();
+            if self.placed > MAX_PLACEMENTS {
+                return Err(too_many_copies(MAX_PLACEMENTS));
+            }
+            all_read &= read && step.is_some();
+            for outer in above {
+                let whole = step.map_or(Some(outer), |step| outer.compose(&step));
+                all_read &= whole.is_some();
+                out.push(whole.unwrap_or(outer));
+            }
+        }
+        self.done.insert(rep, (out.clone(), all_read));
+        Ok((out, all_read))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -146,7 +271,8 @@ pub fn import_step_bytes(bytes: &[u8]) -> Result<StepImportedScene> {
     let summary = doc.summarize()?;
     let mut skipped_faces = BTreeMap::new();
     let mut open_parts = Vec::new();
-    let scene = doc.build_scene(&mut skipped_faces, &mut open_parts)?;
+    let mut unplaced_parts = Vec::new();
+    let scene = doc.build_scene(&mut skipped_faces, &mut open_parts, &mut unplaced_parts)?;
     let mut approximated_edges = BTreeMap::new();
     for kind in doc.approximated.into_inner().into_values() {
         *approximated_edges.entry(kind).or_insert(0) += 1;
@@ -157,6 +283,7 @@ pub fn import_step_bytes(bytes: &[u8]) -> Result<StepImportedScene> {
         skipped_faces,
         open_parts,
         approximated_edges,
+        unplaced_parts,
     })
 }
 
@@ -585,6 +712,7 @@ impl ParsedStep {
         &self,
         skipped_faces: &mut BTreeMap<String, usize>,
         open_parts: &mut Vec<String>,
+        unplaced_parts: &mut Vec<String>,
     ) -> Result<Scene> {
         let item_colors = self.extract_item_colors();
         let mut scene = Scene::new();
@@ -595,6 +723,17 @@ impl ParsedStep {
         let mut solid_faces = BTreeSet::new();
         let contexts = self.context_units();
         let solid_contexts = self.solid_contexts();
+        let reps = self.representations();
+        let mut solid_reps: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (&rep, (items, _)) in &reps {
+            for &item in items {
+                solid_reps.entry(item).or_default().push(rep);
+            }
+        }
+        let mut assembly = self.assembly(&reps, &contexts);
+        // Every copy of a solid after its first, as instances that share one mesh.
+        let mut copies: Vec<(String, PolyMesh, Vec<Trs>)> = Vec::new();
+        let mut copy_count = 0usize;
         for (&msb_id, ent) in &self.entities {
             if ent.kind != "MANIFOLD_SOLID_BREP" && ent.kind != "BREP_WITH_VOIDS" {
                 continue;
@@ -616,6 +755,13 @@ impl ParsedStep {
             for &(shell_id, _) in &shells {
                 solid_faces.extend(self.shell_faces(shell_id));
             }
+            let (mut placements, all_read) =
+                assembly.solid_placements(solid_reps.get(&msb_id).map_or(&[][..], Vec::as_slice))?;
+            let first = placements.remove(0);
+            copy_count += placements.len();
+            if scene.max_total_instances > 0 && copy_count > scene.max_total_instances {
+                return Err(too_many_copies(scene.max_total_instances));
+            }
             let units = solid_contexts
                 .get(&msb_id)
                 .and_then(|ctx| contexts.get(ctx))
@@ -636,10 +782,37 @@ impl ParsedStep {
                 open_parts.push(name);
                 continue;
             }
+            if !all_read {
+                unplaced_parts.push(name.clone());
+            }
+            if !placements.is_empty() {
+                copies.push((name.clone(), mesh.clone(), placements));
+            }
+            if !first.is_identity() {
+                mesh.rotate_mat3(&first.rotation_mat3());
+                mesh.translate(Vec3::new(
+                    first.translation[0],
+                    first.translation[1],
+                    first.translation[2],
+                ));
+            }
             if !scene.set_part(&name, mesh)?.is_valid_solid() {
                 open_parts.push(name);
             }
             added += 1;
+        }
+        for (name, mesh, placements) in copies {
+            let mut set = format!("{name}_copy");
+            for n in 2.. {
+                // The names `add_instances` gives the copies.
+                let taken = scene.get_part(&set).is_ok()
+                    || (0..placements.len()).any(|i| scene.get_part(&format!("{set}_{i}")).is_ok());
+                if !taken {
+                    break;
+                }
+                set = format!("{name}_copy{n}");
+            }
+            scene.add_instances(set, mesh, placements, None)?;
         }
 
         if added == 0 {
@@ -680,6 +853,139 @@ impl ParsedStep {
             ));
         }
         Ok(scene)
+    }
+
+    /// Read how the representations are placed in each other.
+    fn assembly(
+        &self,
+        reps: &BTreeMap<usize, (Vec<usize>, usize)>,
+        contexts: &BTreeMap<usize, ContextUnits>,
+    ) -> Assembly {
+        let members: BTreeSet<(usize, usize)> = reps
+            .iter()
+            .flat_map(|(&rep, (items, _))| items.iter().map(move |&item| (rep, item)))
+            .collect();
+        // An axis placement of a representation, in scene units.
+        let frame = |item: usize, rep: usize| {
+            let (origin, z, x) = self.axis2(item)?;
+            let units = reps.get(&rep).and_then(|(_, ctx)| contexts.get(ctx)).unwrap_or(&self.units);
+            Some((origin * length_scale(units.metres, self.unit).unwrap_or(1.0), z, x))
+        };
+        let child_reps = self.relationship_children();
+        let mut assembly = Assembly::default();
+        let mut links: Vec<(usize, usize, Option<Trs>)> = Vec::new();
+        let mut related = Vec::new();
+
+        for (&id, ent) in &self.entities {
+            let recs = match ent.kind.as_str() {
+                "COMPLEX" if ent.args.contains("REPRESENTATION_RELATIONSHIP") => {
+                    parse_complex_records(&ent.args)
+                }
+                "SHAPE_REPRESENTATION_RELATIONSHIP" | "REPRESENTATION_RELATIONSHIP" => {
+                    HashMap::from([("REPRESENTATION_RELATIONSHIP".to_string(), ent.args.clone())])
+                }
+                _ => continue,
+            };
+            let Some(relationship) = recs.get("REPRESENTATION_RELATIONSHIP") else {
+                continue;
+            };
+            let parts = split_top_level(relationship);
+            let [Some(a), Some(b)] = [2, 3].map(|i: usize| {
+                parts.get(i).and_then(|s| parse_ref(s)).filter(|rep| reps.contains_key(rep))
+            }) else {
+                continue;
+            };
+            match recs.get("REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION") {
+                Some(transformation) => related.push((id, a, b, parse_ref(transformation))),
+                // Two representations of one thing, in the same coordinates.
+                None => assembly.join(a, b),
+            }
+        }
+
+        for (id, a, b, transformation) in related {
+            // The first representation is the component, unless the product structure names the second.
+            let reversed = child_reps.get(&id).is_some_and(|&child| {
+                let child = assembly.shared(child);
+                child == assembly.shared(b) && child != assembly.shared(a)
+            });
+            let (child, parent) = if reversed { (b, a) } else { (a, b) };
+            let items = transformation
+                .and_then(|t| self.entity(t))
+                .filter(|t| t.kind == "ITEM_DEFINED_TRANSFORMATION")
+                .and_then(|t| {
+                    let parts = split_top_level(&t.args);
+                    Some((parse_ref(parts.get(2)?)?, parse_ref(parts.get(3)?)?))
+                });
+            let step = items.and_then(|(first, second)| {
+                let (mut from, mut to) = if reversed { (second, first) } else { (first, second) };
+                let has = |rep, item| members.contains(&(rep, item));
+                // Some files list the two placements the other way round.
+                if has(parent, from) && has(child, to) && !has(child, from) && !has(parent, to) {
+                    std::mem::swap(&mut from, &mut to);
+                }
+                // Others take both from the assembly's representation.
+                let from_rep = if has(child, from) { child } else { parent };
+                placement_between(frame(from, from_rep)?, frame(to, parent)?)
+            });
+            links.push((child, parent, step));
+        }
+
+        for (&parent, (items, _)) in reps {
+            for &item in items {
+                if self.entities.get(&item).is_none_or(|e| e.kind != "MAPPED_ITEM") {
+                    continue;
+                }
+                let mapped = self.entity(item).and_then(|ent| {
+                    let parts = split_top_level(&ent.args);
+                    let map = self.entity(parse_ref(parts.get(1)?)?)?;
+                    let target = parts.get(2).and_then(|s| parse_ref(s));
+                    let parts = split_top_level(&map.args);
+                    Some((parse_ref(parts.first()?)?, parse_ref(parts.get(1)?)?, target))
+                });
+                if let Some((origin, child, target)) = mapped {
+                    let step = target.and_then(|target| {
+                        placement_between(frame(origin, child)?, frame(target, parent)?)
+                    });
+                    links.push((child, parent, step));
+                }
+            }
+        }
+
+        for (child, parent, step) in links {
+            let child = assembly.shared(child);
+            assembly.parents.entry(child).or_default().push((parent, step));
+        }
+        assembly
+    }
+
+    /// The representation of the component that each placing relationship is for, where the product
+    /// structure says so, by relationship id.
+    fn relationship_children(&self) -> HashMap<usize, usize> {
+        // The reference an entity holds as its attribute `i`.
+        let at = |ent: &RawEntity, i: usize| split_top_level(&ent.args).get(i).and_then(|s| parse_ref(s));
+        let of_kind = |kind: &'static str| self.entities.values().filter(move |ent| ent.kind == kind);
+        // Product definition → its representation.
+        let mut rep_of = HashMap::new();
+        for ent in of_kind("SHAPE_DEFINITION_REPRESENTATION") {
+            let product = at(ent, 0).and_then(|shape| self.entity(shape)).and_then(|shape| at(shape, 2));
+            if let (Some(product), Some(rep)) = (product, at(ent, 1)) {
+                rep_of.insert(product, rep);
+            }
+        }
+        let mut out = HashMap::new();
+        for ent in of_kind("CONTEXT_DEPENDENT_SHAPE_REPRESENTATION") {
+            let child = at(ent, 1)
+                .and_then(|shape| self.entity(shape))
+                .and_then(|shape| at(shape, 2))
+                .and_then(|usage| self.entity(usage))
+                .filter(|usage| usage.kind == "NEXT_ASSEMBLY_USAGE_OCCURRENCE")
+                .and_then(|usage| at(usage, 4))
+                .and_then(|product| rep_of.get(&product));
+            if let (Some(relationship), Some(&child)) = (at(ent, 0), child) {
+                out.insert(relationship, child);
+            }
+        }
+        out
     }
 
     fn tessellate_solid(
