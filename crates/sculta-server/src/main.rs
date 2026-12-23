@@ -25,6 +25,28 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAX_BODY_BYTES: usize = 16 * 1024 * 1024; // 16 MB request cap
 const MAX_HEADER_LINE_BYTES: usize = 16 * 1024; // 16 KB per HTTP request/header line
 const REQUEST_READ_DEADLINE: Duration = Duration::from_secs(15);
+/// Largest PNG side. The library allows more, but each worker needs the picture's memory at once.
+const MAX_IMAGE_SIZE: u64 = 2_048;
+/// Checked between script steps, so one long operation can still run past it.
+const MAX_EVAL_TIME: Duration = Duration::from_secs(30);
+
+/// Request stream with one deadline for all reads together. A plain socket timeout starts again
+/// with every byte that arrives.
+struct DeadlineStream {
+    stream: TcpStream,
+    deadline: Instant,
+}
+
+impl Read for DeadlineStream {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        self.stream.set_read_timeout(Some(left))?;
+        self.stream.read(buf)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReadLineError {
@@ -219,6 +241,19 @@ fn content_type_for(fmt: &str) -> &'static str {
     }
 }
 
+/// The `size` of a PNG request, refused before any work is done for it.
+fn image_size(req: &Value, format: &str) -> Result<usize, HttpResponse> {
+    let size = req.get("size").and_then(|v| v.as_u64()).unwrap_or(512);
+    if format == "png" && size > MAX_IMAGE_SIZE {
+        return Err(HttpResponse::json(
+            400,
+            "Bad Request",
+            json!({ "ok": false, "error": format!("'size' {size} exceeds limit ({MAX_IMAGE_SIZE} pixels)") }),
+        ));
+    }
+    Ok(size as usize)
+}
+
 fn handle_eval(body: &[u8]) -> HttpResponse {
     let t0 = Instant::now();
     let req: Value = match serde_json::from_slice(body) {
@@ -240,7 +275,10 @@ fn handle_eval(body: &[u8]) -> HttpResponse {
         .unwrap_or("json")
         .trim_start_matches('.')
         .to_lowercase();
-    let size = req.get("size").and_then(|v| v.as_u64()).unwrap_or(512) as usize;
+    let size = match image_size(&req, &format) {
+        Ok(size) => size,
+        Err(resp) => return resp,
+    };
     let part = req.get("part").and_then(|v| v.as_str());
 
     let mut scene = Scene::new();
@@ -253,6 +291,7 @@ fn handle_eval(body: &[u8]) -> HttpResponse {
     }
     scene.allow_fs_import = false; // Zero host filesystem access in multi-tenant server!
     scene.max_statements = 1_024;
+    scene.set_max_eval_time(Some(MAX_EVAL_TIME));
     // Half the desktop limits: several workers share the server's memory.
     scene.max_total_instances = 2_048;
     scene.max_total_faces = 500_000;
@@ -360,7 +399,10 @@ fn handle_process(body: &[u8]) -> HttpResponse {
         .unwrap_or("glb")
         .trim_start_matches('.')
         .to_lowercase();
-    let size = req.get("size").and_then(|v| v.as_u64()).unwrap_or(512) as usize;
+    let size = match image_size(&req, &out_fmt) {
+        Ok(size) => size,
+        Err(resp) => return resp,
+    };
 
     let raw = match base64_decode(b64) {
         Ok(b) => b,
@@ -468,23 +510,12 @@ fn send_read_line_error(err: ReadLineError, is_header: bool, stream: &mut TcpStr
     }
 }
 
-fn apply_remaining_deadline(reader: &mut BufReader<TcpStream>, deadline: Instant) -> bool {
-    match deadline.checked_duration_since(Instant::now()) {
-        Some(rem) if !rem.is_zero() => {
-            let _ = reader.get_ref().set_read_timeout(Some(rem));
-            true
-        }
-        _ => false,
-    }
-}
-
 fn handle_connection(mut stream: TcpStream, workers: usize) {
     let deadline = Instant::now() + REQUEST_READ_DEADLINE;
-    let _ = stream.set_read_timeout(Some(REQUEST_READ_DEADLINE));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
 
     let mut reader = BufReader::new(match stream.try_clone() {
-        Ok(s) => s,
+        Ok(stream) => DeadlineStream { stream, deadline },
         Err(_) => return,
     });
 
@@ -509,10 +540,6 @@ fn handle_connection(mut stream: TcpStream, workers: usize) {
     let mut headers: HashMap<String, String> = HashMap::new();
     let mut header_lines = 0usize;
     loop {
-        if !apply_remaining_deadline(&mut reader, deadline) {
-            send_read_line_error(ReadLineError::TimedOut, true, &mut stream);
-            return;
-        }
         let mut line = String::new();
         match read_line_limited(&mut reader, &mut line, MAX_HEADER_LINE_BYTES) {
             Ok(0) => break,
@@ -575,11 +602,6 @@ fn handle_connection(mut stream: TcpStream, workers: usize) {
     if content_len > 0 {
         let mut read_total = 0usize;
         while read_total < content_len {
-            if !apply_remaining_deadline(&mut reader, deadline) {
-                HttpResponse::json(408, "Request Timeout", json!({ "error": "request body read timeout" }))
-                    .write_to(&mut stream);
-                return;
-            }
             match reader.read(&mut body[read_total..]) {
                 Ok(0) => {
                     HttpResponse::json(400, "Bad Request", json!({ "error": "incomplete request body" }))
@@ -755,6 +777,44 @@ mod tests {
 
         let mut r2 = BufReader::new(Cursor::new(b"\xff\xfe\n"));
         assert_eq!(read_line_limited(&mut r2, &mut line, 32), Err(ReadLineError::InvalidUtf8));
+    }
+
+    #[test]
+    fn slow_request_bytes_share_one_deadline() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        let writer = thread::spawn(move || {
+            // Stops early once the reader hangs up.
+            for _ in 0..100 {
+                if client.write_all(b"G").is_err() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let deadline = Instant::now() + Duration::from_millis(200);
+        let mut reader = BufReader::new(DeadlineStream { stream, deadline });
+        let mut line = String::new();
+        let res = read_line_limited(&mut reader, &mut line, MAX_HEADER_LINE_BYTES);
+        assert_eq!(res, Err(ReadLineError::TimedOut));
+        drop(reader);
+        writer.join().unwrap();
+    }
+
+    #[test]
+    fn image_size_has_a_limit() {
+        let eval = |size: u64, format: &str| {
+            let body = json!({ "code": "p = box(1,1,1)", "format": format, "size": size });
+            handle_eval(body.to_string().as_bytes())
+        };
+        let resp = eval(2_049, "png");
+        assert_eq!(resp.status, 400);
+        assert!(String::from_utf8_lossy(&resp.body).contains("exceeds limit (2048 pixels)"));
+        assert_eq!(eval(64, "png").status, 200);
+        assert_eq!(eval(2_049, "stl").status, 200, "size only matters for a picture");
+        let body = json!({ "asset_base64": "", "output_format": "png", "size": 2_049 });
+        assert_eq!(handle_process(body.to_string().as_bytes()).status, 400);
     }
 
     #[test]

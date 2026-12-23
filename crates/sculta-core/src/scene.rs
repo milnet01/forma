@@ -234,6 +234,7 @@ struct SceneMeta {
     section_reports: Vec<SectionObservation>,
     chord_tol: Option<f64>,
     chord_cap_exceeded: bool,
+    max_eval_time: Option<std::time::Duration>,
 }
 
 #[derive(Debug, Clone)]
@@ -321,6 +322,16 @@ impl Scene {
     /// Active geometric chord error budget (in model units) for circular features, if any (#880).
     pub fn chord_tol(&self) -> Option<f64> {
         self.meta.chord_tol
+    }
+
+    /// Longest one script may run, if limited. The evaluator checks it between steps, so a single
+    /// long operation still finishes. Off by default: only a host that serves others sets it.
+    pub fn max_eval_time(&self) -> Option<std::time::Duration> {
+        self.meta.max_eval_time
+    }
+
+    pub fn set_max_eval_time(&mut self, limit: Option<std::time::Duration>) {
+        self.meta.max_eval_time = limit;
     }
 
     /// Set or clear the geometric chord error budget (in model units) for circular features (#880).
@@ -1513,6 +1524,7 @@ impl Scene {
         out.meta.fs_import_roots = self.meta.fs_import_roots.clone();
         out.meta.script_dir = self.meta.script_dir.clone();
         out.max_statements = self.max_statements;
+        out.meta.max_eval_time = self.meta.max_eval_time;
         out.assets = self.assets.clone();
         out.query_notes = self.query_notes.clone();
         out.eval_warnings = self.eval_warnings.clone();

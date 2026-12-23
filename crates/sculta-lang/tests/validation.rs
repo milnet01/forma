@@ -1760,3 +1760,18 @@ fn long_names_get_no_suggestion() {
     let e = pipe_err(&format!("{name} = 1\nb = {name}x"));
     assert!(e.contains("unknown identifier") && !e.contains("did you mean"), "{e}");
 }
+
+#[test]
+fn a_time_limit_stops_both_dialects() {
+    for (dialect, src) in [
+        (Dialect::Pipe, "a = box(1,1,1)"),
+        (Dialect::Compact, "new a box 1 1 1"),
+    ] {
+        let mut s = Scene::new();
+        s.set_max_eval_time(Some(std::time::Duration::ZERO));
+        let e = eval_script(&mut s, dialect, src).expect_err("no time left");
+        assert!(e.contains("line 1: script exceeds the time limit (0 s)"), "{e}");
+        s.set_max_eval_time(Some(std::time::Duration::from_secs(600)));
+        eval_script(&mut s, dialect, src).expect("within the limit");
+    }
+}

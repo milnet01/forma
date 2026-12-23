@@ -1454,6 +1454,7 @@ struct Parser<'a> {
     macro_calls: usize,
     current_dir: Option<std::path::PathBuf>,
     include_stack: Vec<String>,
+    timer: crate::EvalTimer,
     scene: &'a mut Scene,
     vars: HashMap<String, Val>,
     macros: HashMap<String, MacroDef>,
@@ -1600,6 +1601,8 @@ fn is_inplace_refinement_op(name: &str) -> bool {
 
 impl<'a> Parser<'a> {
     fn enter(&mut self) -> Result<(), String> {
+        // Every statement, loop step and argument comes through here.
+        self.timer.check().map_err(|e| format!("line {}: {e}", self.line()))?;
         self.depth += 1;
         if self.depth > MAX_PARSE_DEPTH {
             // A bracket or call enters two parser levels (pipe, then unary), and the
@@ -6682,6 +6685,7 @@ pub(crate) fn eval_pipe_inner(scene: &mut Scene, src: &str) -> Result<(), crate:
         macro_calls: 0,
         current_dir: initial_dir,
         include_stack: Vec::new(),
+        timer: crate::EvalTimer::start(scene),
         scene,
         vars,
         macros: HashMap::new(),

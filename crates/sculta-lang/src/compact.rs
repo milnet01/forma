@@ -386,6 +386,7 @@ pub fn eval_compact(scene: &mut Scene, src: &str) -> Result<(), String> {
 }
 
 pub(crate) fn eval_compact_inner(scene: &mut Scene, src: &str) -> Result<(), String> {
+    let timer = crate::EvalTimer::start(scene);
     let mut stmts = 0usize;
     for (li, raw_line) in src.lines().enumerate() {
         let line = li + 1;
@@ -393,6 +394,7 @@ pub(crate) fn eval_compact_inner(scene: &mut Scene, src: &str) -> Result<(), Str
         if stripped.is_empty() {
             continue;
         }
+        timer.check().map_err(|e| format!("line {line}: {e}"))?;
         stmts += 1;
         if scene.max_statements > 0 && stmts > scene.max_statements {
             return Err(format!(
@@ -477,6 +479,7 @@ pub(crate) fn eval_compact_inner(scene: &mut Scene, src: &str) -> Result<(), Str
                     let count = placements.len();
                     let max_faces = scene.max_faces_per_part;
                     for (i, p) in placements.into_iter().enumerate() {
+                        timer.check().map_err(|e| format!("line {line}: {e}"))?;
                         let mut inst = prim_mesh.clone();
                         if p.len_sq() > 1e-12 {
                             inst.translate(p);

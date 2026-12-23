@@ -84,6 +84,27 @@ impl Dialect {
     }
 }
 
+/// Clock of one evaluation, for hosts that set [`Scene::set_max_eval_time`].
+#[derive(Clone, Copy)]
+pub(crate) struct EvalTimer(Option<(std::time::Instant, std::time::Duration)>);
+
+impl EvalTimer {
+    pub(crate) fn start(scene: &Scene) -> Self {
+        // The clock is only read when a limit is set: wasm32 has none.
+        Self(scene.max_eval_time().map(|limit| (std::time::Instant::now(), limit)))
+    }
+
+    pub(crate) fn check(&self) -> Result<(), String> {
+        match self.0 {
+            Some((start, limit)) if start.elapsed() >= limit => Err(format!(
+                "script exceeds the time limit ({} s). Use fewer or coarser shapes, or split it into several scripts",
+                limit.as_secs_f64()
+            )),
+            _ => Ok(()),
+        }
+    }
+}
+
 /// Evaluate a script in the chosen dialect against a Scene, returning a compact Observation.
 /// On any error, the Scene is automatically rolled back to its pre-eval state (transactional!).
 pub fn eval_script(scene: &mut Scene, dialect: Dialect, src: &str) -> Result<Observation, String> {
@@ -300,7 +321,7 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
         ),
         "limits" => Ok(
             "Sculta-Pipe // Script, Geometry & Import Limits:\n\
-             - Statements per eval: 4,096 default (1,024 in sculta-server); split across eval calls or use comprehensions/at=[]/inst()\n\
+             - Statements per eval: 4,096 default (1,024 in sculta-server, which also stops a script after 30 s); split across eval calls or use comprehensions/at=[]/inst()\n\
              - Faces per part / prototype: 200,000 max (`subsurf` levels capped at 4; `icosphere` subdiv 0..5 = 20..20,480 faces)\n\
              - Scene: 4,096 `inst()` copies and 1,000,000 faces, each prototype counted once (2,048 and 500,000 in sculta-server); every copy counts when it is unpacked (all scene outputs but .glb/.gltf/.blend). `_local` meshes together have the same face limit\n\
              - Lists, `range()`, `at=[...]`, and boolean batches: 512 items max per call (multi-tool boolean: `tools * placements <= 512`, and the placed tools together stay within the scene's face limit); compact `@` 512 placements; 8,192 total comprehension steps/eval, where an empty inner range counts as one\n\

@@ -115,9 +115,12 @@ Binary built with `cargo build --profile static-release -p sculta-server` (exclu
 | Max statements per request | `scene.max_statements = 1_024` | `422 Unprocessable Entity` |
 | Max instances per scene | `scene.max_total_instances = 2_048` | `422 Unprocessable Entity` |
 | Max faces per scene | `scene.max_total_faces = 500_000` | `422 Unprocessable Entity` |
+| Script run time | `MAX_EVAL_TIME = 30` seconds, checked between script steps (one long operation still finishes) | `422 Unprocessable Entity` |
+| PNG `size` | `MAX_IMAGE_SIZE = 2_048` pixels | `400 Bad Request` |
 | Max request body size | `MAX_BODY_BYTES = 16 MiB` (`16 * 1024 * 1024`) | `413 Payload Too Large` |
 | Max header line / header count | `16 KiB` per line, `128` lines, `64` unique headers | `431 Request Header Fields Too Large` |
 | Chunked request bodies | Rejected (`Content-Length` required) | `501 Not Implemented` |
 | Worker queue capacity | `workers * 8` bounded `sync_channel` | `503 Service Unavailable` |
-| Socket read/write timeouts | `15` seconds each | Connection closed |
+| Reading one request | `REQUEST_READ_DEADLINE = 15` seconds for the whole request | `408 Request Timeout` |
+| Socket write timeout | `15` seconds | Connection closed |
 | Worker panic recovery | `std::panic::catch_unwind` | `500 Internal Server Error` |
