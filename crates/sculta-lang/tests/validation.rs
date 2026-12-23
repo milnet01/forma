@@ -1610,3 +1610,67 @@ d = plate | bevel(between(top, sides), 0.02)
     let vd = obs.parts["d"].volume;
     assert!(vd < vc, "between(top, sides) bevels both outer and hole rims");
 }
+
+#[test]
+fn issue_850_851_852_pipe_facets_multi_section_and_grid_on() {
+    // #851: multi-height section() with explicit list and standalone range(start, stop, step)
+    let mut s = Scene::new();
+    s.strict_manifold = true;
+    let obs = eval_script(
+        &mut s,
+        Dialect::Pipe,
+        r#"
+tower = loft([(0, [(-4,-4),(4,-4),(4,4),(-4,4)]), (10, [(-2,-2),(2,-2),(2,2),(-2,2)])])
+areas = section(tower, z=[1, 5, 9])
+zs = range(0, 10, 4)
+section(tower, z=zs)
+assert len(areas) == 3
+assert areas[0] > areas[1]
+assert areas[1] > areas[2]
+"#,
+    )
+    .expect("multi-height section");
+    // 3 heights from z=[1,5,9] + 3 heights from range(0,10,4) = [0,4,8]
+    assert_eq!(obs.sections.len(), 6, "sections={:?}", obs.sections);
+    assert_eq!(obs.text.matches("query: section(tower,").count(), 6, "{}", obs.text);
+    assert!(obs.sections[0].report.area > obs.sections[1].report.area);
+    let json = serde_json::to_value(&obs).expect("serialize obs");
+    assert_eq!(json["sections"].as_array().unwrap().len(), 6);
+
+    // #850: facets(points, faces, t=, tags=) mitred shell + per-face tags
+    let mut s2 = Scene::new();
+    s2.strict_manifold = true;
+    let obs2 = eval_script(
+        &mut s2,
+        Dialect::Pipe,
+        r#"
+c = [(0,0,0), (4,0,1), (8,0,0), (0,3,0), (4,3,1), (8,3,0)]
+roof = facets(c, [(0,1,4,3), (1,2,5,4)], t=0.2, tags=["south", "north"])
+  | mat("glass", color=(0.4, 0.7, 0.9), faces="south")
+  | mat("metal", color=(0.5, 0.5, 0.55), faces="north")
+"#,
+    )
+    .expect("facets roof");
+    assert!(obs2.ok);
+    assert!(obs2.parts["roof"].watertight);
+    let roof_mesh = s2.get_part("roof").unwrap();
+    assert!(roof_mesh.materials.iter().any(|m| m.name == "glass"));
+    assert!(roof_mesh.materials.iter().any(|m| m.name == "metal"));
+
+    // #852: grid_on(face, du=, dv=, w=, d=, origin=) on a vertical facade and on a roof facet
+    let mut s3 = Scene::new();
+    s3.strict_manifold = true;
+    let obs3 = eval_script(
+        &mut s3,
+        Dialect::Pipe,
+        r#"
+facade = box(6, 0.4, 8, z0=0)
+mullions = facade | grid_on(front, du=1.5, dv=2.5, w=0.07, d=0.2, origin=(0, 0, 0))
+louvres = facade | grid_on(back, dv=1.0, w=0.05, d=0.15)
+"#,
+    )
+    .expect("grid_on facade");
+    assert!(obs3.ok);
+    assert!(obs3.parts["mullions"].watertight);
+    assert!(obs3.parts["louvres"].watertight);
+}

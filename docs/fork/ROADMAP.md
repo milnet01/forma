@@ -1,6 +1,6 @@
 <!-- ants-roadmap-format: 1 -->
 <!-- Generated from the Ants Terminal roadmap store. Edit it with roadmap_log; hand edits are discarded by the next write. -->
-<!-- ants-roadmap-id-high-water: FORMA=53 -->
+<!-- ants-roadmap-id-high-water: FORMA=62 -->
 # Forma (fork) — Roadmap
 
 Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.md`.
@@ -676,3 +676,106 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   **Layman:** Lets a game light leaf cards like a soft round bush instead of as flat boards.
   Kind: feature.
   Source: vestige-2026-12-23.
+
+- ✅ [FORMA-0054] **Merge upstream main up to d7529fc8 into ants-integration.**
+  d7529fc8 is the newest upstream commit whose CI passed (checked
+  2026-12-23). Later commits fail their own CI: a sculta-cad MCP test and
+  the binary size limit. Merge those once upstream is green again.
+  They overlap FORMA-0010 (TTF text3d), FORMA-0012 and FORMA-0013
+  (textures, box_uv), so check them before starting those.
+  Shipped 2026-12-23. STEP hole bridging stays on core's bounded search.
+  The review also fixed upstream's cylinder tag on flat-sided outlines
+  (reported as upstream #917). Its other findings are FORMA-0055 to 0062.
+  **Layman:** Brings in the original project's newest tested fixes, including the two STEP import bugs we reported.
+  Kind: chore.
+  Source: upstream-check-2026-12-23.
+
+- 📋 [FORMA-0055] **Make the print gate judge holes correctly.**
+  Upstream code (crates/sculta-print/src/gate.rs), read, not yet run:
+  - blind depth is measured to the end of the whole part, not the hole's mouth;
+  - a through hole counts as blind when other geometry lies beyond it;
+  - holes are matched by position alone, ignoring size and "required";
+  - a half-round notch passes as a bore; an oval hole passes as round;
+  - a hole tilted up to about 8 degrees matches, unchecked;
+  - unknown spec keys are ignored, so a typo skips a check;
+  - only the 32 largest cylinders are seen (core features.rs).
+  **Layman:** Stops the print check from approving a part whose holes are the wrong depth, shape or place.
+  Kind: fix.
+  Source: review-code-2026-12-23.
+  Priority: 2 — It can pass a wrong part or fail a right one.
+
+- 📋 [FORMA-0056] **Keep colours and UVs when a shallow cut refines a cylinder.**
+  refine_analytic_cylinders_for_tool (core boolean.rs) rebuilds the faces
+  and copies only tags, material and surface. Smoothing spans are copied
+  unchanged while faces multiply. Upstream code; read, not yet run:
+  cyl(1,2) | vcolor(color=(1,0,0)) | cut(box(2,2,3, at=(1.997,0,0))).
+  Reproduced 2026-12-23 on upstream 88c2e18c: the .glb has no COLOR_0.
+  **Layman:** Stops a small cut in a round part from wiping its colours and texture layout.
+  Kind: fix.
+  Source: review-code-2026-12-23.
+  Priority: 2 — It silently loses texture data on ordinary models.
+
+- 📋 [FORMA-0057] **Let grid_on() cut more than 32 cells.**
+  grid_on extrudes its lattice through extrude_region_2d, which refuses
+  more than 32 holes. Read, not yet run: box(10,10,1) | grid_on(top,
+  du=1, dv=1). Upstream code.
+  Reproduced 2026-12-23 on upstream 88c2e18c: "extrude2d exceeds maximum
+  of 32 holes".
+  **Layman:** Makes the new grid-pattern tool work on ordinary panel sizes.
+  Kind: fix.
+  Source: review-code-2026-12-23.
+  Priority: 3 — It refuses with an error; nothing wrong is produced.
+
+- 📋 [FORMA-0058] **Make chord_tol() apply everywhere and undo cleanly.**
+  Upstream code, read, not yet run:
+  - undo, rollback and a failed eval keep chord_tol and its cap flag;
+  - gear bores and the compact dialect ignore it, yet strict judges them;
+  - clamping segs under chord_tol gives no warning, or a false one for
+    sphere rings and torus.
+  **Layman:** Makes the new smoothness setting behave the same for every round shape, and forget itself after an undo.
+  Kind: fix.
+  Source: review-code-2026-12-23.
+  Priority: 3 — Strict sessions can stay marked as failed after an undo.
+
+- 📋 [FORMA-0059] **Place parts correctly in the print tools.**
+  Upstream code in crates/sculta-print, read, not yet run:
+  - fixed placement passes a part floating above the bed (dfm.rs);
+  - auto placement moves only 3MF files; other formats are saved unmoved
+    while the report says otherwise (main.rs, mcp.rs);
+  - plate_1.json gives per-object boxes without the shift;
+  - a badly placed part is told its size is too big;
+  - MCP takes any nozzle size, and a mistyped orientation means vertical.
+  **Layman:** Stops the print tools from passing a part that floats above the bed, or saving one that was never moved.
+  Kind: fix.
+  Source: review-code-2026-12-23.
+  Priority: 3 — The report can disagree with the saved file.
+
+- 📋 [FORMA-0060] **Cut a window out of an extruded STEP wall.**
+  tessellate_linear_extrusion_face (sculta-cad) takes any two loops for
+  the two rims of a closed wall, so a window is joined to the outline.
+  Also: a void shell the file names but lacks is dropped without a note.
+  Upstream code, read, not yet run.
+  **Layman:** Keeps the opening when a STEP file has a window in a curved wall.
+  Kind: fix.
+  Source: review-code-2026-12-23.
+  Priority: 3 — Imports the wrong shape without saying so.
+
+- 📋 [FORMA-0061] **Measure analytic clearance exactly on loose fits, and faster.**
+  clearance(analytic=true) (core spatial.rs) falls back to a facet
+  gap when the shaft is under about half the bore radius, still labelled
+  analytic, and compares every triangle pair instead of using SpatialBvh.
+  Upstream code, read, not yet run.
+  **Layman:** Gives the true gap between a loose shaft and its hole.
+  Kind: fix.
+  Source: review-code-2026-12-23.
+  Priority: 4 — About half a percent off by calculation, on loose fits only.
+
+- 📋 [FORMA-0062] **Say when bevel() or deform("curve") changes what was asked.**
+  bevel(shape=) falls back to the circular bevel on an open mesh with no
+  warning (core ops.rs); deform("curve", subdivs=) stops at 16 silently.
+  Docs: sculta spec limits gives bevel segs 1..8, and docs/reference/cli.md
+  omits --chord-tol. Upstream code, read, not yet run.
+  **Layman:** Warns when a rounding or bending setting was quietly ignored.
+  Kind: fix.
+  Source: review-code-2026-12-23.
+  Priority: 4 — Only a missing warning; the shape is still valid.

@@ -178,7 +178,27 @@ pub struct SceneTransaction {
     pre_revision: u64,
     pre_warnings: Vec<String>,
     pre_notes: Vec<String>,
+    pre_sections: Vec<SectionObservation>,
     history: Box<SceneHistory>,
+}
+
+/// Structured cross-section record emitted into [`Observation::sections`] by `section(...)`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SectionObservation {
+    pub part: String,
+    #[serde(flatten)]
+    pub report: crate::spatial::SectionReport,
+}
+
+/// Achieved radial chord deviation for one circular feature when `chord_tol` is set (#880).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChordFeatureReport {
+    pub part: String,
+    pub kind: String,
+    pub radius: f64,
+    pub target_tol: f64,
+    pub achieved_dev: f64,
+    pub met: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -191,6 +211,12 @@ pub struct Observation {
     pub parts: BTreeMap<String, MeshInvariants>,
     pub diff: String,
     pub warnings: Vec<String>,
+    /// Structured cross-section reports recorded during this evaluation (omitted from JSON when empty).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sections: Vec<SectionObservation>,
+    /// Achieved per-feature radial chord deviation bounds when a chord error budget is active (#880).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chord_features: Vec<ChordFeatureReport>,
     pub text: String,
 }
 
@@ -203,6 +229,9 @@ struct SceneMeta {
     consumed_operands: BTreeSet<String>,
     fs_import_roots: Option<Box<[std::path::PathBuf]>>,
     script_dir: Option<std::path::PathBuf>,
+    section_reports: Vec<SectionObservation>,
+    chord_tol: Option<f64>,
+    chord_cap_exceeded: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -285,6 +314,107 @@ impl Scene {
             eval_warnings: Vec::new(),
             subsurf_seam_warnings: Vec::new(),
         }
+    }
+
+    /// Active geometric chord error budget (in model units) for circular features, if any (#880).
+    pub fn chord_tol(&self) -> Option<f64> {
+        self.meta.chord_tol
+    }
+
+    /// Set or clear the geometric chord error budget (in model units) for circular features (#880).
+    pub fn set_chord_tol(&mut self, tol: Option<f64>) {
+        self.meta.chord_tol = tol;
+        self.meta.chord_cap_exceeded = false;
+    }
+
+    /// Record that a circular primitive hit the hard segment cap while attempting to satisfy `chord_tol`.
+    pub fn record_chord_cap_exceeded(&mut self, msg: String) {
+        self.meta.chord_cap_exceeded = true;
+        self.push_warning(msg);
+    }
+
+    /// Measure achieved radial chord deviation `R - min_edge_midpoint_radius` on every cylindrical
+    /// feature across all live parts when `chord_tol` is active.
+    fn compute_chord_feature_reports(&self) -> Vec<ChordFeatureReport> {
+        let Some(tol) = self.meta.chord_tol else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (name, cached) in &self.parts {
+            let mesh = cached.mesh.as_ref();
+            if mesh.surfaces.is_empty() || mesh.faces.is_empty() {
+                continue;
+            }
+            let diag = mesh.aabb().size().len().max(1e-9);
+            let merge_tol = (1e-4 * diag).max(1e-7);
+            let mut groups: Vec<(crate::analytic::AnalyticSurface, bool, Vec<usize>)> = Vec::new();
+            for (fi, f) in mesh.faces.iter().enumerate() {
+                let Some(sr) = f.surface else { continue };
+                let Some(&surf) = mesh.surfaces.get(sr.id as usize) else {
+                    continue;
+                };
+                if !matches!(surf, crate::analytic::AnalyticSurface::Cylinder { .. })
+                    || !surf.is_valid()
+                {
+                    continue;
+                }
+                if let Some(g) = groups.iter_mut().find(|g| {
+                    g.0.same_oriented_quadric(g.1, &surf, sr.same_sense, merge_tol)
+                }) {
+                    g.2.push(fi);
+                } else {
+                    groups.push((surf, sr.same_sense, vec![fi]));
+                }
+            }
+            for (surf, same_sense, faces) in groups {
+                let crate::analytic::AnalyticSurface::Cylinder {
+                    origin,
+                    axis,
+                    radius,
+                    ..
+                } = surf
+                else {
+                    continue;
+                };
+                let u = axis.normalized();
+                let mut inner_r = radius;
+                let mut found_edge = false;
+                for &fi in &faces {
+                    let fv = &mesh.faces[fi].verts;
+                    for i in 0..fv.len() {
+                        let p0 = mesh.verts[fv[i]];
+                        let p1 = mesh.verts[fv[(i + 1) % fv.len()]];
+                        if (p1.dot(u) - p0.dot(u)).abs() <= 1e-4 * diag {
+                            let mid = (p0 + p1) * 0.5;
+                            let d = mid - origin;
+                            let mr = (d - u * d.dot(u)).len();
+                            if mr > 1e-9 && mr < inner_r {
+                                inner_r = mr;
+                                found_edge = true;
+                            }
+                        }
+                    }
+                }
+                if !found_edge {
+                    continue;
+                }
+                let achieved_dev = (radius - inner_r).max(0.0);
+                let met = achieved_dev <= tol + 1e-9;
+                out.push(ChordFeatureReport {
+                    part: name.clone(),
+                    kind: if same_sense {
+                        "shaft".into()
+                    } else {
+                        "bore".into()
+                    },
+                    radius,
+                    target_tol: tol,
+                    achieved_dev,
+                    met,
+                });
+            }
+        }
+        out
     }
 
     /// Monotonic revision counter bumped whenever scene geometry, units, or rollback/undo state mutates.
@@ -761,7 +891,17 @@ impl Scene {
         self.query_notes.push(note.into());
     }
 
+    /// Record a `section(...)` query result both as a text note and as a structured JSON entry.
+    pub fn push_section(&mut self, part: impl Into<String>, report: crate::spatial::SectionReport) {
+        let part = part.into();
+        self.query_notes.push(report.summary(&part));
+        self.meta
+            .section_reports
+            .push(SectionObservation { part, report });
+    }
+
     pub fn take_notes(&mut self) -> Vec<String> {
+        self.meta.section_reports.clear();
         std::mem::take(&mut self.query_notes)
     }
 
@@ -1511,7 +1651,26 @@ impl Scene {
             }
             "obj" => {
                 let meshes = self.collect_scene_meshes()?;
-                let refs: Vec<(&str, &PolyMesh)> = meshes
+                let smoothed: Vec<(String, std::borrow::Cow<'_, PolyMesh>)> = meshes
+                    .into_iter()
+                    .map(|(n, m)| {
+                        let (angle, weighted) =
+                            crate::export_opts::effective_smoothing(&m, &self.export_settings);
+                        let own = (
+                            m.smooth_angle_deg.filter(|a| *a > 0.0),
+                            m.weighted_normals,
+                        );
+                        if own == (angle, weighted) {
+                            (n, m)
+                        } else {
+                            let mut cloned = m.into_owned();
+                            cloned.smooth_angle_deg = angle;
+                            cloned.weighted_normals = weighted;
+                            (n, std::borrow::Cow::Owned(cloned))
+                        }
+                    })
+                    .collect();
+                let refs: Vec<(&str, &PolyMesh)> = smoothed
                     .iter()
                     .map(|(n, m)| (n.as_str(), m.as_ref()))
                     .collect();
@@ -1838,6 +1997,7 @@ impl Scene {
             pre_revision: self.revision,
             pre_warnings: self.eval_warnings.clone(),
             pre_notes: self.query_notes.clone(),
+            pre_sections: self.meta.section_reports.clone(),
             history: self.history.clone(),
         }
     }
@@ -1879,6 +2039,7 @@ impl Scene {
         self.revision = tx.pre_revision;
         self.history = tx.history;
         self.query_notes = tx.pre_notes;
+        self.meta.section_reports = tx.pre_sections;
         self.eval_warnings = tx.pre_warnings;
     }
 
@@ -1948,6 +2109,7 @@ impl Scene {
         self.restore_snapshot(snap);
         self.revision += 1;
         self.query_notes.clear();
+        self.meta.section_reports.clear();
         self.eval_warnings.clear();
         self.subsurf_seam_warnings.clear();
         Ok(())
@@ -1962,6 +2124,7 @@ impl Scene {
         self.restore_snapshot(snap);
         self.revision += 1;
         self.query_notes.clear();
+        self.meta.section_reports.clear();
         self.eval_warnings.clear();
         self.subsurf_seam_warnings.clear();
         Ok(())
@@ -3298,6 +3461,17 @@ impl Scene {
         if !diff.is_empty() && prev.is_some_and(|p| !p.is_empty()) {
             lines.push(format!("diff: {diff}"));
         }
+        let chord_features = self.compute_chord_feature_reports();
+        let mut chord_ok = !self.meta.chord_cap_exceeded;
+        for cf in &chord_features {
+            if !cf.met {
+                chord_ok = false;
+                warnings.push(format!(
+                    "chord_tol: {} {} (r={:.4}) achieved radial deviation {:.6} > target {:.6}",
+                    cf.part, cf.kind, cf.radius, cf.achieved_dev, cf.target_tol
+                ));
+            }
+        }
         if !warnings.is_empty() {
             lines.push(format!("WARN: {}", warnings.join(" | ")));
         }
@@ -3309,12 +3483,14 @@ impl Scene {
         }
 
         Observation {
-            ok: all_manifold,
+            ok: all_manifold && (!self.strict_manifold || chord_ok),
             boolean_approximate: self.boolean_approximate,
             elapsed_ms,
             parts: invs,
             diff,
             warnings,
+            sections: self.meta.section_reports.clone(),
+            chord_features,
             text: lines.join("\n"),
         }
     }

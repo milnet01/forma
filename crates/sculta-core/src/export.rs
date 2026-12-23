@@ -2179,27 +2179,134 @@ fn write_named_glb(
     w.flush().map_err(|e| e.to_string())
 }
 
+/// Write one OBJ object's `v`, optional `vt`, `vn`, and `f` records using the same smoothing
+/// angle and corner-normal policy as GLB export (#897).
+fn write_obj_mesh_records(
+    out: &mut Vec<u8>,
+    mesh: &PolyMesh,
+    yup: bool,
+    v_offset: &mut usize,
+    vt_offset: &mut usize,
+    vn_offset: &mut usize,
+) -> Result<(), String> {
+    let base_v = *v_offset;
+    for v in &mesh.verts {
+        let (x, y, z) = if yup { (v.x, v.z, -v.y) } else { (v.x, v.y, v.z) };
+        writeln!(out, "v {x:.6} {y:.6} {z:.6}").map_err(|e| e.to_string())?;
+    }
+    *v_offset += mesh.verts.len();
+
+    let has_uvs = mesh
+        .faces
+        .iter()
+        .any(|f| !f.uvs.is_empty() && f.uvs.len() == f.verts.len());
+
+    let mut vt_map: std::collections::HashMap<[i64; 2], usize> = std::collections::HashMap::new();
+    let mut vt_list: Vec<[f32; 2]> = Vec::new();
+    let mut face_vt_idx: Vec<Vec<usize>> = Vec::new();
+    if has_uvs {
+        face_vt_idx.reserve(mesh.faces.len());
+        for f in &mesh.faces {
+            let mut row = Vec::with_capacity(f.verts.len());
+            let use_f_uv = f.uvs.len() == f.verts.len();
+            for ci in 0..f.verts.len() {
+                let uv = if use_f_uv {
+                    let u = f.uvs.get(ci).copied().unwrap_or([0.0, 0.0]);
+                    [
+                        if u[0].is_finite() { u[0] } else { 0.0 },
+                        if u[1].is_finite() { u[1] } else { 0.0 },
+                    ]
+                } else {
+                    [0.0, 0.0]
+                };
+                let key = [
+                    (f64::from(uv[0]) * 1e6).round() as i64,
+                    (f64::from(uv[1]) * 1e6).round() as i64,
+                ];
+                let idx = *vt_map.entry(key).or_insert_with(|| {
+                    let id = vt_list.len();
+                    vt_list.push(uv);
+                    id
+                });
+                row.push(idx);
+            }
+            face_vt_idx.push(row);
+        }
+        for uv in &vt_list {
+            writeln!(out, "vt {:.6} {:.6}", uv[0], uv[1]).map_err(|e| e.to_string())?;
+        }
+    }
+    let base_vt = *vt_offset;
+    *vt_offset += vt_list.len();
+
+    let (corner_nrms, corner_offs) = mesh.compute_corner_normals_flat();
+    let mut vn_map: std::collections::HashMap<[i64; 3], usize> = std::collections::HashMap::new();
+    let mut vn_list: Vec<[f64; 3]> = Vec::new();
+    let mut face_vn_idx: Vec<Vec<usize>> = Vec::with_capacity(mesh.faces.len());
+    for (fi, f) in mesh.faces.iter().enumerate() {
+        let mut row = Vec::with_capacity(f.verts.len());
+        let off = corner_offs[fi];
+        let fnrm_fallback = mesh.face_normal(fi);
+        for ci in 0..f.verts.len() {
+            let raw = corner_nrms[off + ci];
+            let n = if raw.len_sq() > 1e-18 {
+                raw.normalized()
+            } else if fnrm_fallback.len_sq() > 1e-18 {
+                fnrm_fallback.normalized()
+            } else {
+                Vec3::Z
+            };
+            let (nx, ny, nz) = if yup { (n.x, n.z, -n.y) } else { (n.x, n.y, n.z) };
+            let key = [
+                (nx * 1e5).round() as i64,
+                (ny * 1e5).round() as i64,
+                (nz * 1e5).round() as i64,
+            ];
+            let idx = *vn_map.entry(key).or_insert_with(|| {
+                let id = vn_list.len();
+                vn_list.push([nx, ny, nz]);
+                id
+            });
+            row.push(idx);
+        }
+        face_vn_idx.push(row);
+    }
+    for &[nx, ny, nz] in &vn_list {
+        writeln!(out, "vn {nx:.6} {ny:.6} {nz:.6}").map_err(|e| e.to_string())?;
+    }
+    let base_vn = *vn_offset;
+    *vn_offset += vn_list.len();
+
+    for (fi, face) in mesh.faces.iter().enumerate() {
+        write!(out, "f").map_err(|e| e.to_string())?;
+        for (ci, &vi) in face.verts.iter().enumerate() {
+            let v1 = base_v + vi + 1;
+            let vn1 = base_vn + face_vn_idx[fi][ci] + 1;
+            if has_uvs {
+                let vt1 = base_vt + face_vt_idx[fi][ci] + 1;
+                write!(out, " {v1}/{vt1}/{vn1}").map_err(|e| e.to_string())?;
+            } else {
+                write!(out, " {v1}//{vn1}").map_err(|e| e.to_string())?;
+            }
+        }
+        writeln!(out).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 pub fn write_obj_bytes(mesh: &PolyMesh) -> Result<Vec<u8>, String> {
     write_obj_bytes_with_yup(mesh, false)
 }
 
 /// Export a single mesh to Wavefront `.obj` bytes with an explicit up-axis convention
-/// (`yup = false` writes Z-up with `# up: Z`; `yup = true` converts `(x,y,z) -> (x,z,-y)` with `# up: Y`).
+/// (`yup = false` writes Z-up with `# up: Z`; `yup = true` converts `(x,y,z) -> (x,z,-y)` with `# up: Y`),
+/// including corner normals (`vn`) and optional UVs (`vt`).
 pub fn write_obj_bytes_with_yup(mesh: &PolyMesh, yup: bool) -> Result<Vec<u8>, String> {
-    let mut out = Vec::with_capacity(mesh.verts.len() * 32 + mesh.faces.len() * 20 + 64);
+    let mut out = Vec::with_capacity(mesh.verts.len() * 64 + mesh.faces.len() * 32 + 64);
     writeln!(out, "# Exported by sculta-core 0.4").map_err(|e| e.to_string())?;
     writeln!(out, "# up: {}", if yup { "Y" } else { "Z" }).map_err(|e| e.to_string())?;
-    for v in &mesh.verts {
-        let (x, y, z) = if yup { (v.x, v.z, -v.y) } else { (v.x, v.y, v.z) };
-        writeln!(out, "v {x:.6} {y:.6} {z:.6}").map_err(|e| e.to_string())?;
-    }
-    for face in &mesh.faces {
-        write!(out, "f").map_err(|e| e.to_string())?;
-        for &vi in &face.verts {
-            write!(out, " {}", vi + 1).map_err(|e| e.to_string())?;
-        }
-        writeln!(out).map_err(|e| e.to_string())?;
-    }
+    let (mut v_off, mut vt_off, mut vn_off) = (0usize, 0usize, 0usize);
+    write_obj_mesh_records(&mut out, mesh, yup, &mut v_off, &mut vt_off, &mut vn_off)?;
     Ok(out)
 }
 
@@ -2221,11 +2328,11 @@ pub fn write_scene_obj_bytes_with_yup(
     if total_v == 0 || total_f == 0 {
         return Err("scene had no non-empty meshes to export".into());
     }
-    let mut out = Vec::with_capacity(total_v * 32 + total_f * 20 + parts.len() * 24 + 64);
+    let mut out = Vec::with_capacity(total_v * 64 + total_f * 32 + parts.len() * 24 + 64);
     writeln!(out, "# Exported by sculta-core 0.4 (multi-object scene)")
         .map_err(|e| e.to_string())?;
     writeln!(out, "# up: {}", if yup { "Y" } else { "Z" }).map_err(|e| e.to_string())?;
-    let mut v_offset = 0usize;
+    let (mut v_offset, mut vt_offset, mut vn_offset) = (0usize, 0usize, 0usize);
     for &(name, mesh) in parts {
         if mesh.verts.is_empty() || mesh.faces.is_empty() {
             continue;
@@ -2244,18 +2351,14 @@ pub fn write_scene_obj_bytes_with_yup(
             }
         )
         .map_err(|e| e.to_string())?;
-        for v in &mesh.verts {
-            let (x, y, z) = if yup { (v.x, v.z, -v.y) } else { (v.x, v.y, v.z) };
-            writeln!(out, "v {x:.6} {y:.6} {z:.6}").map_err(|e| e.to_string())?;
-        }
-        for face in &mesh.faces {
-            write!(out, "f").map_err(|e| e.to_string())?;
-            for &vi in &face.verts {
-                write!(out, " {}", v_offset + vi + 1).map_err(|e| e.to_string())?;
-            }
-            writeln!(out).map_err(|e| e.to_string())?;
-        }
-        v_offset += mesh.verts.len();
+        write_obj_mesh_records(
+            &mut out,
+            mesh,
+            yup,
+            &mut v_offset,
+            &mut vt_offset,
+            &mut vn_offset,
+        )?;
     }
     Ok(out)
 }

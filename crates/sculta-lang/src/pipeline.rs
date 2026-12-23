@@ -689,6 +689,31 @@ fn check_allowed_kwargs(
     }
 }
 
+fn resolve_circular_segs(
+    scene: &mut Scene,
+    op: &str,
+    radius: f64,
+    requested: usize,
+    lo: usize,
+    default_hi: usize,
+) -> usize {
+    if let Some(tol) = scene.chord_tol() {
+        let max_segs = sculta_core::primitives::MAX_CHORD_SEGS;
+        let (segs, capped) =
+            sculta_core::primitives::segs_for_chord_tol(radius, tol, requested, max_segs);
+        if capped {
+            let achieved = radius * (1.0 - (std::f64::consts::PI / (max_segs as f64)).cos());
+            scene.record_chord_cap_exceeded(format!(
+                "{op}: chord_tol={tol} on r={radius:.4} requires > {max_segs} segs (capped at {max_segs}, achieved deviation {achieved:.6})"
+            ));
+        }
+        segs.max(lo)
+    } else {
+        warn_if_clamped(scene, op, "segs", requested, lo, default_hi);
+        requested.clamp(lo, default_hi)
+    }
+}
+
 fn warn_if_clamped(
     scene: &mut Scene,
     op: &str,
@@ -766,6 +791,7 @@ fn max_call_positional(name: &str) -> Option<usize> {
         "pow" | "rand" => 2,
         "clamp" => 3,
         "len" | "sum" => 1,
+        "range" => 3,
         "bezier" => 2,
         "nurbs" | "bspline" => 3,
         "clearance" | "section" | "section_loops" | "section_area" => 2,
@@ -784,7 +810,7 @@ fn max_call_positional(name: &str) -> Option<usize> {
         "smooth_add" | "sadd" | "smooth_cut" | "scut" | "smooth_intersect" | "sintersect" => 4,
         "repair" => 4,
         "features" | "facts" => 1,
-        "checkpoint" | "rollback" | "del" | "remove" | "units" | "unit" => 1,
+        "checkpoint" | "rollback" | "del" | "remove" | "units" | "unit" | "chord_tol" => 1,
         "undo" => 0,
         "box" => 3,
         "cyl" | "cylinder" | "prism" => 4,
@@ -801,6 +827,7 @@ fn max_call_positional(name: &str) -> Option<usize> {
         "pipe" | "hollow_cyl" => 5,
         "loft" => 3,
         "sheet" => 3,
+        "facets" => 3,
         "thread" | "helix" => 5,
         "sweep" => 2,
         "text3d" | "text" => 4,
@@ -831,7 +858,7 @@ fn max_pipe_positional(op_name: &str) -> Option<usize> {
         "union2d" | "cut2d" | "intersect2d" => 1,
         "extrude2d" => 2,
         "poly2d" => 0,
-        "bevel" => 3,
+        "bevel" => 4,
         "shell" | "extrude" | "subsurf" | "subdiv" => 2,
         "inset" => 3,
         "move" | "translate" | "rot" | "rotate" | "scale" => 3,
@@ -852,6 +879,7 @@ fn max_pipe_positional(op_name: &str) -> Option<usize> {
         "vcolor" | "bake_color" => 1,
         "solidify" | "deform" | "bisect" => 3,
         "imprint" => 2,
+        "grid_on" => 5,
         _ => return None,
     })
 }
@@ -920,6 +948,7 @@ const CALL_NAMES: &[&str] = &[
     "hollow_cyl",
     "loft",
     "sheet",
+    "facets",
     "thread",
     "helix",
     "sweep",
@@ -966,6 +995,7 @@ const CALL_NAMES: &[&str] = &[
     "undo",
     "units",
     "unit",
+    "chord_tol",
     "del",
     "remove",
     "group",
@@ -1060,6 +1090,7 @@ const PIPE_OP_NAMES: &[&str] = &[
     "remesh",
     "bisect",
     "imprint",
+    "grid_on",
     "pivot",
     "group",
 ];
@@ -1220,7 +1251,8 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
             "name",
         ],
         "units" | "unit" => &["name", "unit"],
-        "undo" => &[],
+        "chord_tol" => &["tol", "tolerance", "error"],
+        "undo" | "range" => &[],
         "box" => &["sx", "x", "w", "width", "sy", "y", "d", "depth", "sz", "z", "h", "height", "rot", "rotate", "at", "center", "z0"],
         "cyl" | "cylinder" | "prism" => &["r", "radius", "h", "height", "len", "length", "segs", "segments", "sides", "axis", "rot", "rotate", "at", "center", "z0"],
         "cone" | "frustum" => &["r0", "r_bot", "r_bottom", "r1", "r_top", "h", "height", "segs", "segments", "axis", "rot", "rotate", "at", "center", "z0"],
@@ -1236,6 +1268,7 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
         "pipe" | "hollow_cyl" => &["r_out", "ro", "outer", "r", "r_in", "ri", "inner", "h", "height", "len", "length", "segs", "segments", "axis", "rot", "rotate", "at", "center", "z0"],
         "loft" => &["sections", "profiles", "segs", "segments", "thickness", "t", "wall", "align", "exact", "interp", "interpolation", "steps", "subdivs", "rot", "rotate", "at", "center", "z0"],
         "sheet" => &["rows", "grid", "points", "pts", "thickness", "t", "wall", "wrap_u", "closed", "rot", "rotate", "at", "center", "z0"],
+        "facets" => &["points", "pts", "verts", "faces", "thickness", "t", "wall", "offset", "tags", "rot", "rotate", "at", "center", "z0"],
         "thread" | "helix" => &["r_minor", "r_min", "r_in", "r0", "r", "r_major", "r_maj", "r_out", "r1", "pitch", "p", "turns", "n", "segs", "segments", "rot", "rotate", "at", "center", "z0"],
         "sweep" => &["profile", "path", "closed", "scale_end", "taper", "scales", "cap", "twist", "twist_deg", "up", "rot", "rotate", "at", "center", "z0"],
         "text3d" | "text" => &["text", "size", "h", "height", "depth", "d", "t", "font", "rot", "rotate", "at", "center", "z0"],
@@ -1270,7 +1303,7 @@ fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
         "union2d" | "cut2d" | "intersect2d" => &["other", "b"],
         "extrude2d" => &["z0", "z1", "holes", "rot", "rotate", "at", "center"],
         "poly2d" => &["holes", "uv", "rot", "rotate", "at", "center", "z0"],
-        "bevel" => &["edges", "w", "width", "r", "radius", "segs", "segments"],
+        "bevel" => &["edges", "w", "width", "r", "radius", "segs", "segments", "shape"],
         "shell" => &["t", "thickness", "wall", "open_top"],
         "extrude" => &["faces", "dist", "d"],
         "inset" => &["faces", "amt", "amount", "depth"],
@@ -1318,6 +1351,7 @@ fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
         "remesh" => &["voxel_size", "size"],
         "bisect" => &["normal", "offset", "clear_inner"],
         "imprint" => &["curves", "curve", "profile", "text", "faces", "tag", "closed"],
+        "grid_on" => &["faces", "face", "sel", "tag", "du", "u", "dv", "v", "w", "width", "d", "depth", "t", "thickness", "origin", "at", "offset"],
         "group" => &["path", "name", "pivot"],
         _ => return None,
     })
@@ -3111,10 +3145,39 @@ impl<'a> Parser<'a> {
                 } else {
                     return Err(format!("{ctx}: missing part"));
                 };
-                let z = get_num(1, "z", Some(0.0))?;
-                let rep = sculta_core::spatial::section_z(&m, z);
-                self.scene.push_note(rep.summary(part_name));
-                return Ok(Val::Num(rep.area));
+                match kw.get("z").or_else(|| pos.get(1)) {
+                    Some(Val::List(items)) => {
+                        if items.len() > MAX_COMP_ITERS {
+                            return Err(format!(
+                                "{ctx}: height list length ({}) exceeds limit ({MAX_COMP_ITERS})",
+                                items.len()
+                            ));
+                        }
+                        let mut areas = Vec::with_capacity(items.len());
+                        for item in items {
+                            let z = item.as_num(&ctx)?;
+                            let rep = sculta_core::spatial::section_z(&m, z);
+                            areas.push(Val::Num(rep.area));
+                            self.scene.push_section(part_name, rep);
+                        }
+                        return Ok(Val::List(areas));
+                    }
+                    _ => {
+                        let z = get_num(1, "z", Some(0.0))?;
+                        let rep = sculta_core::spatial::section_z(&m, z);
+                        let area = rep.area;
+                        self.scene.push_section(part_name, rep);
+                        return Ok(Val::Num(area));
+                    }
+                }
+            }
+            "range" => {
+                return Ok(Val::List(pipe_expr::expand_range(
+                    pos,
+                    kw,
+                    MAX_COMP_ITERS,
+                    &ctx,
+                )?));
             }
             "features" | "facts" => {
                 let (val, part_name) = if let Some(v) = pos.first() {
@@ -3176,6 +3239,22 @@ impl<'a> Parser<'a> {
                     .as_str(&ctx)?;
                 self.scene.unit =
                     sculta_core::Unit::parse(name).map_err(|e| format!("{ctx}: {e}"))?;
+                return Ok(Val::Bool(true));
+            }
+            "chord_tol" => {
+                let tol = pos
+                    .first()
+                    .or_else(|| kw.get("tol"))
+                    .or_else(|| kw.get("tolerance"))
+                    .or_else(|| kw.get("error"))
+                    .ok_or(format!("{ctx}: missing chord error budget"))?
+                    .as_num(&ctx)?;
+                if !tol.is_finite() || tol <= 0.0 {
+                    return Err(format!(
+                        "{ctx}: chord_tol requires a positive finite tolerance (got {tol})"
+                    ));
+                }
+                self.scene.set_chord_tol(Some(tol));
                 return Ok(Val::Bool(true));
             }
             "undo" => {
@@ -3506,7 +3585,7 @@ impl<'a> Parser<'a> {
             | "pattern_linear" | "pattern_radial" | "array" | "radial" | "mat" | "material"
             | "color" | "decimate" | "lod" | "smooth" | "flat" | "solidify" | "deform"
             | "unwrap" | "uv" | "tangents" | "normals" | "decal_anchor" | "anchor" | "vcolor"
-            | "bake_color" | "remesh" | "bisect" | "imprint" | "pivot" => {
+            | "bake_color" | "remesh" | "bisect" | "imprint" | "grid_on" | "pivot" => {
                 if pos.is_empty() {
                     return Err(format!("{ctx}: requires target mesh as first argument (or use `mesh | {name}(...)`)"));
                 }
@@ -3551,12 +3630,19 @@ impl<'a> Parser<'a> {
                         "{ctx}: cyl requires positive radius and height (r={r}, h={h})"
                     ));
                 }
-                let segs = whole_count(
+                let segs_req = whole_count(
                     get_num_any(2, &["segs", "segments", "sides"], Some(32.0))?,
                     &ctx,
                 )?;
-                warn_if_clamped(self.scene, "cyl", "segs", segs, 3, 128);
-                let mut m = sculta_core::primitives::make_cylinder(r, h, segs, op_id);
+                let segs = resolve_circular_segs(self.scene, "cyl", r, segs_req, 3, 128);
+                let max_segs = if self.scene.chord_tol().is_some() {
+                    sculta_core::primitives::MAX_CHORD_SEGS
+                } else {
+                    128
+                };
+                let mut m = sculta_core::primitives::make_cylinder_with_max_segs(
+                    r, h, segs, max_segs, op_id,
+                );
                 orient_along_axis(&mut m, kw.get("axis").or_else(|| pos.get(3)), &ctx)?;
                 m
             }
@@ -3574,9 +3660,17 @@ impl<'a> Parser<'a> {
                 {
                     return Err(format!("{ctx}: cone requires positive height and at least one positive radius (r0={r0}, r1={r1}, h={h})"));
                 }
-                let segs = whole_count(get_num_any(3, &["segs", "segments"], Some(32.0))?, &ctx)?;
-                warn_if_clamped(self.scene, "cone", "segs", segs, 3, 128);
-                let mut m = sculta_core::primitives::make_cone(r0, r1, h, segs, op_id);
+                let segs_req =
+                    whole_count(get_num_any(3, &["segs", "segments"], Some(32.0))?, &ctx)?;
+                let segs = resolve_circular_segs(self.scene, "cone", r0.max(r1), segs_req, 3, 128);
+                let max_segs = if self.scene.chord_tol().is_some() {
+                    sculta_core::primitives::MAX_CHORD_SEGS
+                } else {
+                    128
+                };
+                let mut m = sculta_core::primitives::make_cone_with_max_segs(
+                    r0, r1, h, segs, max_segs, op_id,
+                );
                 orient_along_axis(&mut m, kw.get("axis"), &ctx)?;
                 m
             }
@@ -3585,8 +3679,9 @@ impl<'a> Parser<'a> {
                 if !r.is_finite() || r <= 1e-9 {
                     return Err(format!("{ctx}: sphere requires positive radius (r={r})"));
                 }
-                let segs = whole_count(get_num_any(1, &["segs", "segments"], Some(32.0))?, &ctx)?;
-                warn_if_clamped(self.scene, "sphere", "segs", segs, 4, 96);
+                let segs_req =
+                    whole_count(get_num_any(1, &["segs", "segments"], Some(32.0))?, &ctx)?;
+                let segs = resolve_circular_segs(self.scene, "sphere", r, segs_req, 4, 96);
                 // rings= sets the latitude bands explicitly, so a low-poly ball
                 // (e.g. segs=6, rings=4) is possible; the default keeps at least 12.
                 let rings = match kw.get("rings") {
@@ -3597,7 +3692,17 @@ impl<'a> Parser<'a> {
                     }
                     None => (segs / 2).max(12),
                 };
-                sculta_core::primitives::make_sphere(r, segs, rings, op_id)
+                let (max_u, max_v) = if self.scene.chord_tol().is_some() {
+                    (
+                        sculta_core::primitives::MAX_CHORD_SEGS,
+                        sculta_core::primitives::MAX_CHORD_SEGS / 2,
+                    )
+                } else {
+                    (96, 48)
+                };
+                sculta_core::primitives::make_sphere_with_max_segs(
+                    r, segs, rings, max_u, max_v, op_id,
+                )
             }
             "icosphere" => {
                 let r = get_num_any(0, &["r", "radius"], None)?;
@@ -3608,8 +3713,9 @@ impl<'a> Parser<'a> {
                 let maj = get_num_any(0, &["R", "major"], None)?;
                 let min = get_num_any(1, &["r", "minor"], None)?;
                 sculta_core::primitives::validate_torus_radii(maj, min).map_err(|e| format!("{ctx}: {e}"))?;
-                let segs = whole_count(get_num_any(2, &["segs", "segments"], Some(32.0))?, &ctx)?;
-                warn_if_clamped(self.scene, "torus", "segs", segs, 3, 96);
+                let segs_req =
+                    whole_count(get_num_any(2, &["segs", "segments"], Some(32.0))?, &ctx)?;
+                let segs = resolve_circular_segs(self.scene, "torus", maj + min, segs_req, 3, 96);
                 // rings= sets the tube's cross-section segments explicitly, so a
                 // low-poly ring (e.g. segs=8, rings=4) is possible; the default keeps at least 12.
                 let rings = match kw.get("rings") {
@@ -3620,7 +3726,17 @@ impl<'a> Parser<'a> {
                     }
                     None => (segs / 2).max(12),
                 };
-                sculta_core::primitives::make_torus(maj, min, segs, rings, op_id)
+                let (max_maj, max_min) = if self.scene.chord_tol().is_some() {
+                    (
+                        sculta_core::primitives::MAX_CHORD_SEGS,
+                        sculta_core::primitives::MAX_CHORD_SEGS / 2,
+                    )
+                } else {
+                    (96, 48)
+                };
+                sculta_core::primitives::make_torus_with_max_segs(
+                    maj, min, segs, rings, max_maj, max_min, op_id,
+                )
             }
             "revolve" => {
                 let prof_val = kw
@@ -3630,10 +3746,17 @@ impl<'a> Parser<'a> {
                     .or_else(|| pos.first())
                     .ok_or(format!("{ctx}: missing profile list"))?;
                 let prof = prof_val.as_vec2_list(&ctx)?;
-                let segs = whole_count(get_num_any(1, &["segs", "segments"], Some(32.0))?, &ctx)?;
-                warn_if_clamped(self.scene, "revolve", "segs", segs, 3, 128);
-                let (mesh, warning) = sculta_core::primitives::make_revolve_with_warning(&prof, segs, op_id)
-                    .map_err(|e| format!("{ctx}: {e}"))?;
+                let segs_req = whole_count(get_num_any(1, &["segs", "segments"], Some(32.0))?, &ctx)?;
+                let max_r = prof.iter().map(|&(r, _)| r.abs()).fold(0.0_f64, f64::max);
+                let segs = resolve_circular_segs(self.scene, "revolve", max_r, segs_req, 3, 128);
+                let max_segs = if self.scene.chord_tol().is_some() {
+                    sculta_core::primitives::MAX_CHORD_SEGS
+                } else {
+                    128
+                };
+                let (mesh, warning) =
+                    sculta_core::primitives::make_revolve_with_max_segs(&prof, segs, max_segs, op_id)
+                        .map_err(|e| format!("{ctx}: {e}"))?;
                 if let Some(msg) = warning {
                     self.scene.push_warning(format!("line {line}: {msg}"));
                 }
@@ -3745,10 +3868,17 @@ impl<'a> Parser<'a> {
                 let r_out = get_num_any(0, &["r_out", "ro", "outer", "r"], None)?;
                 let r_in = get_num_any(1, &["r_in", "ri", "inner"], None)?;
                 let h = get_num_any(2, &["h", "height", "len", "length"], None)?;
-                let segs = whole_count(get_num_any(3, &["segs", "segments"], Some(32.0))?, &ctx)?;
-                warn_if_clamped(self.scene, "pipe", "segs", segs, 3, 128);
-                let mut m = sculta_core::primitives::make_pipe(r_out, r_in, h, segs, op_id)
-                    .map_err(|e| format!("{ctx}: {e}"))?;
+                let segs_req = whole_count(get_num_any(3, &["segs", "segments"], Some(32.0))?, &ctx)?;
+                let segs = resolve_circular_segs(self.scene, "pipe", r_out, segs_req, 3, 128);
+                let max_segs = if self.scene.chord_tol().is_some() {
+                    sculta_core::primitives::MAX_CHORD_SEGS
+                } else {
+                    128
+                };
+                let mut m = sculta_core::primitives::make_pipe_with_max_segs(
+                    r_out, r_in, h, segs, max_segs, op_id,
+                )
+                .map_err(|e| format!("{ctx}: {e}"))?;
                 orient_along_axis(&mut m, kw.get("axis").or_else(|| pos.get(4)), &ctx)?;
                 m
             }
@@ -3845,6 +3975,76 @@ impl<'a> Parser<'a> {
                     .unwrap_or(false);
                 sculta_core::primitives::make_sheet(&grid, thickness, wrap_u, op_id)
                     .map_err(|e| format!("{ctx}: {e}"))?
+            }
+            "facets" => {
+                let pts_val = kw
+                    .get("points")
+                    .or_else(|| kw.get("pts"))
+                    .or_else(|| kw.get("verts"))
+                    .or_else(|| pos.first())
+                    .ok_or(format!("{ctx}: missing 3D corner points [(x,y,z), ...]"))?;
+                let points = pts_val.as_vec3_list(&ctx)?;
+                let faces_val = kw
+                    .get("faces")
+                    .or_else(|| pos.get(1))
+                    .ok_or(format!("{ctx}: missing face index list [(i0,i1,i2,...), ...]"))?;
+                let Val::List(face_rows) = faces_val else {
+                    return Err(format!(
+                        "{ctx}: faces must be a list of vertex-index tuples/lists"
+                    ));
+                };
+                let mut face_indices: Vec<Vec<usize>> = Vec::with_capacity(face_rows.len());
+                for (fi, row) in face_rows.iter().enumerate() {
+                    let Val::List(idxs) = row else {
+                        return Err(format!(
+                            "{ctx}: face {fi} must be a tuple/list of vertex indices"
+                        ));
+                    };
+                    let mut fv = Vec::with_capacity(idxs.len());
+                    for item in idxs {
+                        let raw = item.as_num(&ctx)?;
+                        if !raw.is_finite() || raw < 0.0 || raw.fract() != 0.0 {
+                            return Err(format!(
+                                "{ctx}: face {fi} vertex index must be a non-negative integer (got {raw})"
+                            ));
+                        }
+                        fv.push(raw as usize);
+                    }
+                    face_indices.push(fv);
+                }
+                let thickness = kw
+                    .get("thickness")
+                    .or_else(|| kw.get("t"))
+                    .or_else(|| kw.get("wall"))
+                    .or_else(|| pos.get(2))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?;
+                let offset = kw
+                    .get("offset")
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(0.0);
+                let face_tags = if let Some(tv) = kw.get("tags") {
+                    let Val::List(items) = tv else {
+                        return Err(format!("{ctx}: tags must be a list of tag strings"));
+                    };
+                    let mut tags = Vec::with_capacity(items.len());
+                    for item in items {
+                        tags.push(item.as_str(&ctx)?.to_string());
+                    }
+                    Some(tags)
+                } else {
+                    None
+                };
+                sculta_core::primitives::make_facets(
+                    &points,
+                    &face_indices,
+                    thickness,
+                    offset,
+                    face_tags.as_deref(),
+                    op_id,
+                )
+                .map_err(|e| format!("{ctx}: {e}"))?
             }
             "thread" | "helix" => {
                 let r_min = get_num_any(0, &["r_minor", "r_min", "r_in", "r0", "r"], None)?;
@@ -4310,13 +4510,35 @@ impl<'a> Parser<'a> {
                     .or_else(|| kw.get("p"))
                     .ok_or_else(|| format!("{ctx}: missing part"))?
                     .as_mesh(ctx)?;
-                let z = get_num(1, "z", Some(0.0))?;
-                let rep = sculta_core::spatial::section_z(&m, z);
-                Ok(Val::Num(if name == "section_loops" {
-                    rep.loops as f64
-                } else {
-                    rep.area
-                }))
+                let extract = |rep: &sculta_core::spatial::SectionReport| {
+                    if name == "section_loops" {
+                        rep.loops as f64
+                    } else {
+                        rep.area
+                    }
+                };
+                match kw.get("z").or_else(|| pos.get(1)) {
+                    Some(Val::List(items)) => {
+                        if items.len() > MAX_COMP_ITERS {
+                            return Err(format!(
+                                "{ctx}: height list length ({}) exceeds limit ({MAX_COMP_ITERS})",
+                                items.len()
+                            ));
+                        }
+                        let mut vals = Vec::with_capacity(items.len());
+                        for item in items {
+                            let z = item.as_num(ctx)?;
+                            let rep = sculta_core::spatial::section_z(&m, z);
+                            vals.push(Val::Num(extract(&rep)));
+                        }
+                        Ok(Val::List(vals))
+                    }
+                    _ => {
+                        let z = get_num(1, "z", Some(0.0))?;
+                        let rep = sculta_core::spatial::section_z(&m, z);
+                        Ok(Val::Num(extract(&rep)))
+                    }
+                }
             }
             "tris" if pos.is_empty() && kw.is_empty() => {
                 let total: usize = self.scene.triangle_counts().iter().map(|&(_, n)| n).sum();
@@ -4343,7 +4565,7 @@ impl<'a> Parser<'a> {
 
     #[inline(never)]
     fn eval_sketch2d_prim_call(
-        &self,
+        &mut self,
         name: &str,
         pos: &[Val],
         kw: &HashMap<String, Val>,
@@ -4385,12 +4607,21 @@ impl<'a> Parser<'a> {
                 let w = get_num_any(0, &["w", "width"], None)?;
                 let h = get_num_any(1, &["h", "height"], Some(w))?;
                 let r = get_num_any(2, &["r", "radius"], Some(0.0))?;
-                let segs = whole_count(get_num_any(3, &["segs", "segments"], Some(8.0))?, ctx)?;
+                let segs_req =
+                    whole_count(get_num_any(3, &["segs", "segments"], Some(8.0))?, ctx)?;
+                let segs = if r > 1e-9 && self.scene.chord_tol().is_some() {
+                    let full = resolve_circular_segs(self.scene, "rect2d", r, segs_req * 4, 8, 256);
+                    full.div_ceil(4).clamp(2, 256)
+                } else {
+                    segs_req
+                };
                 sculta_core::sketch2d::rect_2d(w, h, at, r, segs)
             }
             "circle2d" => {
                 let r = get_num_any(0, &["r", "radius"], None)?;
-                let segs = whole_count(get_num_any(1, &["segs", "segments"], Some(32.0))?, ctx)?;
+                let segs_req =
+                    whole_count(get_num_any(1, &["segs", "segments"], Some(32.0))?, ctx)?;
+                let segs = resolve_circular_segs(self.scene, "circle2d", r, segs_req, 3, 256);
                 sculta_core::sketch2d::circle_2d(r, at, segs)
             }
             "ellipse2d" => {
@@ -4913,9 +5144,16 @@ impl<'a> Parser<'a> {
                         .unwrap_or(1.0),
                     &ctx,
                 )?;
-                let (out, warn) =
-                    sculta_core::ops::bevel_edges_with_warning(&mesh, &sel, w, segs, op_id)
-                        .map_err(|e| format!("{ctx}: {e}"))?;
+                let shape = kw
+                    .get("shape")
+                    .or_else(|| pos.get(3))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(0.5);
+                let (out, warn) = sculta_core::ops::bevel_edges_with_shape(
+                    &mesh, &sel, w, segs, shape, op_id,
+                )
+                .map_err(|e| format!("{ctx}: {e}"))?;
                 if let Some(msg) = warn {
                     let loc = match self.current_target.as_deref() {
                         Some(part) => format!("line {line} ('{part}'): {msg}"),
@@ -5543,8 +5781,21 @@ impl<'a> Parser<'a> {
                             .ok_or(format!("{ctx}: deform('curve') missing path=[(x,y,z),...]"))?
                             .as_vec3_list(&ctx)?;
                         let axis = axis_letter(kw.get("axis").or_else(|| pos.get(2)), &ctx)?;
-                        sculta_core::deform::deform_curve(&mesh, &path, axis, op_id)
-                            .map_err(|e| format!("{ctx}: {e}"))
+                        let subdivs = if let Some(v) = kw.get("subdivs") {
+                            let n = v.as_num(&ctx)?;
+                            if !n.is_finite() || n < 1.0 {
+                                return Err(format!(
+                                    "{ctx}: deform('curve') requires subdivs >= 1 (got {n})"
+                                ));
+                            }
+                            n.round() as usize
+                        } else {
+                            1
+                        };
+                        sculta_core::deform::deform_curve_subdivs(
+                            &mesh, &path, axis, subdivs, op_id,
+                        )
+                        .map_err(|e| format!("{ctx}: {e}"))
                     }
                     "lattice" => {
                         let pts = kw
@@ -5892,6 +6143,70 @@ impl<'a> Parser<'a> {
                     op_id,
                 )
                 .map_err(|e| format!("{ctx}: {e}"))
+            }
+            "grid_on" => {
+                let sel_s = kw
+                    .get("faces")
+                    .or_else(|| kw.get("face"))
+                    .or_else(|| kw.get("sel"))
+                    .or_else(|| kw.get("tag"))
+                    .or_else(|| pos.first())
+                    .ok_or_else(|| {
+                        format!(
+                            "{ctx}: missing face selector (e.g. | grid_on(front, du=1.5, dv=4.2, w=0.07, d=0.2))"
+                        )
+                    })?
+                    .as_str(&ctx)?;
+                let sel = FaceSelector::parse_simple(sel_s).map_err(|e| format!("{ctx}: {e}"))?;
+                let du = kw
+                    .get("du")
+                    .or_else(|| kw.get("u"))
+                    .or_else(|| pos.get(1))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?;
+                let dv = kw
+                    .get("dv")
+                    .or_else(|| kw.get("v"))
+                    .or_else(|| pos.get(2))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?;
+                let width = kw
+                    .get("w")
+                    .or_else(|| kw.get("width"))
+                    .or_else(|| pos.get(3))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(0.05);
+                let depth = kw
+                    .get("d")
+                    .or_else(|| kw.get("depth"))
+                    .or_else(|| kw.get("t"))
+                    .or_else(|| kw.get("thickness"))
+                    .or_else(|| pos.get(4))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(0.1);
+                let origin = kw
+                    .get("origin")
+                    .or_else(|| kw.get("at"))
+                    .map(|v| v.as_vec3(&ctx))
+                    .transpose()?
+                    .unwrap_or(Vec3::ZERO);
+                let offset = kw
+                    .get("offset")
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(1.0);
+                let opts = sculta_core::FaceGridOptions {
+                    du,
+                    dv,
+                    width,
+                    depth,
+                    origin,
+                    offset,
+                };
+                sculta_core::ops::grid_on_faces(&mesh, &sel, opts, op_id)
+                    .map_err(|e| format!("{ctx}: {e}"))
             }
             "group" => {
                 let path = kw

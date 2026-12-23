@@ -1,7 +1,12 @@
-//! Opt-in JSON-RPC 2.0 stdio MCP server for `sculta-print` (`448` `o200k` tokens).
+//! Opt-in JSON-RPC 2.0 stdio MCP server for `sculta-print` (`520` `o200k` tokens).
 
-use crate::dfm::{CompactDfmIssue, DfmCheckStatus, DfmOptions, DfmReport, PrintStats};
+use crate::calibration::{resolve_bore_fit, BoreOrientation, FitCalibrationProfile};
+use crate::dfm::{
+    compute_checked_pose, CheckedPose, CompactDfmIssue, DfmCheckStatus, DfmOptions, DfmReport,
+    PlacementMode, PrintStats,
+};
 use crate::export_3mf::Export3mfOptions;
+use crate::gate::{verify_spec_on_mesh, SpecContract, SpecEvalContext, SpecReport};
 use crate::orient::OrientCandidate;
 use crate::profiles::{
     default_material_for_printer, get_material, get_printer, list_heat_inserts, list_materials,
@@ -32,6 +37,10 @@ pub fn tools_list_json() -> Value {
                     "material": { "type": "string" },
                     "unit": { "type": "string", "enum": ["auto", "m", "mm"] },
                     "scale": { "type": "number" },
+                    "nozzle": { "type": "number" },
+                    "placement": { "type": "string", "enum": ["auto", "fixed"] },
+                    "spec": {},
+                    "calibration": {},
                     "heatmap_out": { "type": "string" }
                 },
                 "required": ["input"]
@@ -66,6 +75,8 @@ pub fn tools_list_json() -> Value {
                     "material": { "type": "string" },
                     "unit": { "type": "string", "enum": ["auto", "m", "mm"] },
                     "scale": { "type": "number" },
+                    "nozzle": { "type": "number" },
+                    "placement": { "type": "string", "enum": ["fixed", "auto"] },
                     "orient": { "type": "boolean" }
                 },
                 "required": ["input", "out"]
@@ -80,6 +91,9 @@ pub fn tools_list_json() -> Value {
                     "tech": { "type": "string", "enum": ["fdm", "sla", "msla", "sls"] },
                     "printer": { "type": "string" },
                     "material": { "type": "string" },
+                    "nozzle": { "type": "number" },
+                    "calibration": {},
+                    "fit": { "type": "object" },
                     "detail": { "type": "string", "enum": ["summary", "full"] }
                 }
             }
@@ -93,12 +107,15 @@ struct McpCheckOutput {
     printer_id: String,
     material_id: String,
     part_count: usize,
+    checked_pose: CheckedPose,
     unit_scale: UnitScale,
     checks: BTreeMap<String, DfmCheckStatus>,
     issues: Vec<CompactDfmIssue>,
     stats: PrintStats,
     ams_swaps: usize,
     purge_grams: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    spec_report: Option<SpecReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     heatmap_out: Option<String>,
 }
@@ -109,21 +126,25 @@ impl McpCheckOutput {
         part_count: usize,
         unit_scale: UnitScale,
         heatmap_out: Option<String>,
+        spec_report: Option<SpecReport>,
     ) -> Self {
         let ams_swaps = report.stats.ams_swap_count;
         let purge_grams = report.stats.purge_mass_g;
         let issues = report.issues.iter().map(CompactDfmIssue::from).collect();
+        let printable = report.printable && spec_report.as_ref().is_none_or(|s| s.passed);
         Self {
-            printable: report.printable,
+            printable,
             printer_id: report.printer_id,
             material_id: report.material_id,
             part_count,
+            checked_pose: report.checked_pose,
             unit_scale,
             checks: report.checks,
             issues,
             stats: report.stats,
             ams_swaps,
             purge_grams,
+            spec_report,
             heatmap_out,
         }
     }
@@ -152,6 +173,7 @@ struct McpExportOutput {
     printer_id: String,
     material_id: String,
     oriented: bool,
+    checked_pose: CheckedPose,
     unit_scale: UnitScale,
     parts: usize,
     bbox_min_mm: [f64; 3],
@@ -260,14 +282,79 @@ fn check_out_paths(roots: &[PathBuf], paths: &[Option<&String>]) -> std::result:
 /// A tool's text reply, plus the heatmap PNG to show inline when the call wrote one.
 type ToolReply = (String, Option<Vec<u8>>);
 
-fn handle_print_check(args: &Value, roots: &[PathBuf]) -> std::result::Result<ToolReply, String> {
+fn load_spec_arg(
+    args: &Value,
+    roots: &[PathBuf],
+) -> std::result::Result<Option<SpecContract>, String> {
+    match args.get("spec") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.starts_with('{') {
+                SpecContract::from_json_str(trimmed).map(Some)
+            } else {
+                sculta_core::fs_roots::check_inside_roots(roots, trimmed, "spec path")?;
+                SpecContract::from_path(Path::new(trimmed)).map(Some)
+            }
+        }
+        Some(obj @ Value::Object(_)) => SpecContract::from_value(obj).map(Some),
+        Some(_) => Err("'spec' must be a JSON object or file path string".into()),
+    }
+}
+
+fn load_calibration_arg(
+    args: &Value,
+    roots: &[PathBuf],
+) -> std::result::Result<Option<FitCalibrationProfile>, String> {
+    match args.get("calibration") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.starts_with('{') {
+                FitCalibrationProfile::from_json_str(trimmed).map(Some)
+            } else {
+                sculta_core::fs_roots::check_inside_roots(roots, trimmed, "calibration path")?;
+                FitCalibrationProfile::from_path(Path::new(trimmed)).map(Some)
+            }
+        }
+        Some(obj @ Value::Object(_)) => FitCalibrationProfile::from_value(obj).map(Some),
+        Some(_) => Err("'calibration' must be a JSON object or file path string".into()),
+    }
+}
+
+fn handle_print_check(
+    args: &Value,
+    roots: &[PathBuf],
+) -> std::result::Result<ToolReply, String> {
     let heatmap_out = opt_nonempty_str_arg(args, &["heatmap_out"], "heatmap_out")?.map(str::to_string);
     check_out_paths(roots, &[heatmap_out.as_ref()])?;
+    let placement = match opt_str_arg(args, &["placement"])? {
+        Some(p) => PlacementMode::parse(p)?,
+        None => PlacementMode::Auto,
+    };
+    let nozzle = opt_f64_arg(args, "nozzle")?;
+    let spec_contract = load_spec_arg(args, roots)?;
+    let calibration = load_calibration_arg(args, roots)?;
     let resolved = resolve_common(args, roots)?;
 
+    let dfm_opts = DfmOptions {
+        nozzle_mm: nozzle,
+        placement,
+        ..Default::default()
+    };
     let report = resolved
         .loaded_mm
-        .audit(resolved.printer, resolved.material, &DfmOptions::default());
+        .audit(resolved.printer, resolved.material, &dfm_opts);
+
+    let spec_report = spec_contract.as_ref().map(|contract| {
+        let ctx = SpecEvalContext {
+            printer_id: resolved.printer.id,
+            nozzle_mm: nozzle.unwrap_or(resolved.printer.default_nozzle_mm),
+            material_id: resolved.material.id,
+            calibration: calibration.as_ref(),
+        };
+        verify_spec_on_mesh(&resolved.loaded_mm.to_merged_mesh(), contract, Some(ctx))
+    });
 
     let heatmap_png = if let Some(ref hm_path) = heatmap_out {
         let png = resolved
@@ -286,6 +373,7 @@ fn handle_print_check(args: &Value, roots: &[PathBuf]) -> std::result::Result<To
         resolved.loaded_mm.part_count(),
         resolved.unit_scale,
         heatmap_out,
+        spec_report,
     );
     let text = serde_json::to_string(&out).map_err(|e| format!("json serialization failed: {e}"))?;
     Ok((text, heatmap_png))
@@ -337,6 +425,7 @@ fn handle_print_prep(args: &Value, roots: &[PathBuf]) -> std::result::Result<Too
         oriented.part_count(),
         resolved.unit_scale,
         heatmap_out.clone(),
+        None,
     );
     let out = McpPrepOutput {
         rotated_from_input: orient_res.rotated_from_input,
@@ -357,16 +446,46 @@ fn handle_print_export(args: &Value, roots: &[PathBuf]) -> std::result::Result<S
         .to_string();
     check_out_paths(roots, &[Some(&out_path)])?;
     let orient = opt_bool_arg(args, "orient", false)?;
+    let placement = match opt_str_arg(args, &["placement"])? {
+        Some(p) => PlacementMode::parse(p)?,
+        None => PlacementMode::Fixed,
+    };
+    let nozzle = opt_f64_arg(args, "nozzle")?;
     let resolved = resolve_common(args, roots)?;
 
+    let dfm_opts = DfmOptions {
+        nozzle_mm: nozzle,
+        placement,
+        ..Default::default()
+    };
     let target = if orient {
         resolved
             .loaded_mm
-            .auto_orient_mm(resolved.printer, resolved.material, &DfmOptions::default())
+            .auto_orient_mm(resolved.printer, resolved.material, &dfm_opts)
             .map_err(|e| e.to_string())?
             .0
     } else {
         resolved.loaded_mm
+    };
+
+    let bb = target.aabb();
+    let checked_pose = if orient {
+        compute_checked_pose(
+            bb.min.to_array(),
+            bb.max.to_array(),
+            resolved.printer,
+            &DfmOptions {
+                placement: PlacementMode::Fixed,
+                ..dfm_opts
+            },
+        )
+    } else {
+        compute_checked_pose(bb.min.to_array(), bb.max.to_array(), resolved.printer, &dfm_opts)
+    };
+    let build_transform_mm = if checked_pose.transform_3mf.is_some() {
+        Some(checked_pose.translation_mm)
+    } else {
+        None
     };
 
     let p = Path::new(&out_path);
@@ -378,6 +497,8 @@ fn handle_print_export(args: &Value, roots: &[PathBuf]) -> std::result::Result<S
     let opts_3mf = Export3mfOptions {
         part_name: target.source_label.clone(),
         scale_to_mm: 1.0,
+        nozzle_mm: nozzle,
+        build_transform_mm,
         ..Default::default()
     };
 
@@ -386,7 +507,6 @@ fn handle_print_export(args: &Value, roots: &[PathBuf]) -> std::result::Result<S
         .map_err(|e| e.to_string())?;
     std::fs::write(p, &bytes).map_err(|e| format!("failed writing '{out_path}': {e}"))?;
 
-    let bb = target.aabb();
     let sz = bb.size();
     let output_unit = crate::export_format_output_unit(&ext).to_string();
     let out = McpExportOutput {
@@ -398,6 +518,7 @@ fn handle_print_export(args: &Value, roots: &[PathBuf]) -> std::result::Result<S
         printer_id: resolved.printer.id.to_string(),
         material_id: resolved.material.id.to_string(),
         oriented: orient,
+        checked_pose,
         unit_scale: resolved.unit_scale,
         parts: target.part_count(),
         bbox_min_mm: bb.min.to_array(),
@@ -407,7 +528,49 @@ fn handle_print_export(args: &Value, roots: &[PathBuf]) -> std::result::Result<S
     serde_json::to_string(&out).map_err(|e| format!("json serialization failed: {e}"))
 }
 
-fn handle_print_profiles(args: &Value) -> std::result::Result<String, String> {
+fn handle_print_profiles(args: &Value, roots: &[PathBuf]) -> std::result::Result<String, String> {
+    if let Some(fit_obj) = args.get("fit").filter(|v| !v.is_null()) {
+        let fit_map = fit_obj
+            .as_object()
+            .ok_or_else(|| "'fit' must be an object".to_string())?;
+        let printer_id =
+            opt_str_arg(args, &["printer", "printer_id"])?.unwrap_or(DEFAULT_PRINTER_ID);
+        let printer = get_printer(printer_id)
+            .ok_or_else(|| PrintError::UnknownPrinter(printer_id.to_string()).to_string())?;
+        let material = match opt_str_arg(args, &["material", "material_id"])? {
+            Some(mid) => get_material(mid)
+                .ok_or_else(|| PrintError::UnknownMaterial(mid.to_string()).to_string())?,
+            None => default_material_for_printer(printer),
+        };
+        let nozzle_mm = opt_f64_arg(args, "nozzle")?.unwrap_or(printer.default_nozzle_mm);
+        let shaft = fit_map
+            .get("nominal_shaft_diameter_mm")
+            .or_else(|| fit_map.get("shaft_mm"))
+            .and_then(Value::as_f64)
+            .ok_or_else(|| "'fit.nominal_shaft_diameter_mm' (or 'shaft_mm') is required".to_string())?;
+        let clearance = fit_map
+            .get("radial_clearance_mm")
+            .or_else(|| fit_map.get("clearance_mm"))
+            .and_then(Value::as_f64)
+            .ok_or_else(|| "'fit.radial_clearance_mm' (or 'clearance_mm') is required".to_string())?;
+        let orient_str = fit_map
+            .get("orientation")
+            .and_then(Value::as_str)
+            .unwrap_or("vertical");
+        let orientation = BoreOrientation::parse(orient_str)?;
+        let cal = load_calibration_arg(args, roots)?;
+        let res = resolve_bore_fit(
+            cal.as_ref(),
+            printer.id,
+            nozzle_mm,
+            material.id,
+            orientation,
+            shaft,
+            clearance,
+        )?;
+        return serde_json::to_string(&res)
+            .map_err(|e| format!("json serialization failed: {e}"));
+    }
     let tech = match opt_str_arg(args, &["tech", "technology"])? {
         Some(t) => Some(parse_tech(t).map_err(|e| e.to_string())?),
         None => None,
@@ -507,7 +670,7 @@ fn handle_tool_call(
         "print_check" => handle_print_check(args, roots),
         "print_prep" => handle_print_prep(args, roots),
         "print_export" => handle_print_export(args, roots).map(|t| (t, None)),
-        "print_profiles" => handle_print_profiles(args).map(|t| (t, None)),
+        "print_profiles" => handle_print_profiles(args, roots).map(|t| (t, None)),
         other => Err(format!("unknown tool '{other}'")),
     }
 }

@@ -248,6 +248,18 @@ fn a_hollow_part_keeps_its_cavity() {
     let name = imported.scene.part_names().into_iter().next().expect("part name");
     let volume = imported.scene.get_part(&name).expect("part mesh").signed_volume();
     assert!((volume - 936.0).abs() < 0.01, "expected 1000 - 64 mm^3, got {volume}");
+
+    // A file that names the same void twice still holds one cavity.
+    let text = String::from_utf8(step).expect("STEP is text");
+    let start = text.find("=BREP_WITH_VOIDS(").expect("void solid");
+    let end = start + text[start..].find("))").expect("end of the void list");
+    let open = start + text[start..end].rfind('(').expect("void list");
+    let repeated = format!("{},{}{}", &text[..end], &text[open + 1..end], &text[end..]);
+    let imported = import_step_bytes(repeated.as_bytes()).expect("import repeated void");
+    assert_eq!(imported.summary.solids[0].face_count, 12, "a repeated void is counted once");
+    let name = imported.scene.part_names().into_iter().next().expect("part name");
+    let volume = imported.scene.get_part(&name).expect("part mesh").signed_volume();
+    assert!((volume - 936.0).abs() < 0.01, "a repeated void was cut twice: {volume}");
 }
 
 #[test]

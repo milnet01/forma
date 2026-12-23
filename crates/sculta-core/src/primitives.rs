@@ -51,12 +51,64 @@ pub fn make_box(sx: f64, sy: f64, sz: f64, op_id: u32) -> PolyMesh {
 /// Regular N-sided prism (or cylinder when segs is large) aligned with Z, centered at origin.
 /// Vertices start at angle 0 (+X), so a 6-sided prism has X in [-r, r] and Y in [-0.866r, 0.866r].
 pub fn make_cylinder(radius: f64, height: f64, segs: usize, op_id: u32) -> PolyMesh {
-    make_cone(radius, radius, height, segs, op_id)
+    make_cone_with_max_segs(radius, radius, height, segs, 128, op_id)
+}
+
+/// Cylinder with an explicit upper segment cap (used by `#880` chord-tolerance refinement).
+pub fn make_cylinder_with_max_segs(
+    radius: f64,
+    height: f64,
+    segs: usize,
+    max_segs: usize,
+    op_id: u32,
+) -> PolyMesh {
+    make_cone_with_max_segs(radius, radius, height, segs, max_segs, op_id)
+}
+
+/// Hard upper segment cap when refining circular primitives for a geometric chord error budget (#880).
+pub const MAX_CHORD_SEGS: usize = 1024;
+
+/// Compute the minimum circular segment count needed so the radial sagitta
+/// `R * (1 - cos(pi / N))` is at most `chord_tol`, respecting `requested` as a floor and
+/// `max_segs` as a hard upper bound. Returns `(segs_to_use, capped)`.
+pub fn segs_for_chord_tol(
+    radius: f64,
+    chord_tol: f64,
+    requested: usize,
+    max_segs: usize,
+) -> (usize, bool) {
+    if !radius.is_finite() || !chord_tol.is_finite() || radius <= 1e-12 || chord_tol <= 0.0 {
+        return (requested.clamp(3, max_segs), false);
+    }
+    if chord_tol >= radius {
+        return (requested.clamp(3, max_segs), false);
+    }
+    let cos_half = (1.0 - chord_tol / radius).clamp(-1.0, 1.0 - 1e-15);
+    let half_ang = cos_half.acos();
+    if half_ang <= 1e-12 {
+        return (max_segs, true);
+    }
+    let n_req = (PI / half_ang).ceil() as usize;
+    let capped = n_req > max_segs;
+    let segs = n_req.max(requested).clamp(3, max_segs);
+    (segs, capped)
 }
 
 /// Cone or frustum aligned with Z, centered at origin (z in [-h/2, +h/2]).
 pub fn make_cone(r_bot: f64, r_top: f64, height: f64, segs: usize, op_id: u32) -> PolyMesh {
-    let segs = segs.clamp(3, 128);
+    make_cone_with_max_segs(r_bot, r_top, height, segs, 128, op_id)
+}
+
+/// Cone or frustum with an explicit upper segment cap (used by `#880` chord-tolerance refinement).
+pub fn make_cone_with_max_segs(
+    r_bot: f64,
+    r_top: f64,
+    height: f64,
+    segs: usize,
+    max_segs: usize,
+    op_id: u32,
+) -> PolyMesh {
+    let segs = segs.clamp(3, max_segs.clamp(3, MAX_CHORD_SEGS));
     let hz = height * 0.5;
     let mut m = PolyMesh::new();
 
@@ -209,11 +261,23 @@ pub fn make_cone(r_bot: f64, r_top: f64, height: f64, segs: usize, op_id: u32) -
 
 /// UV sphere centered at origin.
 pub fn make_sphere(radius: f64, u_segs: usize, v_segs: usize, op_id: u32) -> PolyMesh {
+    make_sphere_with_max_segs(radius, u_segs, v_segs, 96, 48, op_id)
+}
+
+/// UV sphere with explicit upper segment caps (used by `#880` chord-tolerance refinement).
+pub fn make_sphere_with_max_segs(
+    radius: f64,
+    u_segs: usize,
+    v_segs: usize,
+    max_u_segs: usize,
+    max_v_segs: usize,
+    op_id: u32,
+) -> PolyMesh {
     if !radius.is_finite() || radius <= 1e-9 {
         return PolyMesh::new();
     }
-    let u_segs = u_segs.clamp(4, 96);
-    let v_segs = v_segs.clamp(3, 48);
+    let u_segs = u_segs.clamp(4, max_u_segs.clamp(4, MAX_CHORD_SEGS));
+    let v_segs = v_segs.clamp(3, max_v_segs.clamp(3, MAX_CHORD_SEGS / 2));
     let mut m = PolyMesh::new();
     let south = m.add_vert(Vec3::new(0.0, 0.0, -radius));
     let north = m.add_vert(Vec3::new(0.0, 0.0, radius));
@@ -382,11 +446,24 @@ pub fn validate_torus_radii(major: f64, minor: f64) -> Result<(), String> {
 
 /// Torus centered at the origin in the XY plane. Invalid radii yield an empty mesh.
 pub fn make_torus(major_r: f64, minor_r: f64, major_segs: usize, minor_segs: usize, op_id: u32) -> PolyMesh {
+    make_torus_with_max_segs(major_r, minor_r, major_segs, minor_segs, 96, 48, op_id)
+}
+
+/// Torus with explicit upper segment caps (used by `#880` chord-tolerance refinement).
+pub fn make_torus_with_max_segs(
+    major_r: f64,
+    minor_r: f64,
+    major_segs: usize,
+    minor_segs: usize,
+    max_major_segs: usize,
+    max_minor_segs: usize,
+    op_id: u32,
+) -> PolyMesh {
     if validate_torus_radii(major_r, minor_r).is_err() {
         return PolyMesh::new();
     }
-    let major_segs = major_segs.clamp(3, 96);
-    let minor_segs = minor_segs.clamp(3, 48);
+    let major_segs = major_segs.clamp(3, max_major_segs.clamp(3, MAX_CHORD_SEGS));
+    let minor_segs = minor_segs.clamp(3, max_minor_segs.clamp(3, MAX_CHORD_SEGS / 2));
     let mut m = PolyMesh::new();
     let mut rings = Vec::with_capacity(major_segs);
     for i in 0..major_segs {
@@ -475,6 +552,16 @@ pub fn make_revolve_with_warning(
     segs: usize,
     op_id: u32,
 ) -> Result<(PolyMesh, Option<String>), String> {
+    make_revolve_with_max_segs(profile, segs, 128, op_id)
+}
+
+/// Like [`make_revolve_with_warning`], with an explicit upper segment cap (#880).
+pub fn make_revolve_with_max_segs(
+    profile: &[(f64, f64)],
+    segs: usize,
+    max_segs: usize,
+    op_id: u32,
+) -> Result<(PolyMesh, Option<String>), String> {
     if profile.len() < 2 {
         return Err("revolve profile requires at least 2 (r, z) points".into());
     }
@@ -486,7 +573,7 @@ pub fn make_revolve_with_warning(
             "revolve: profile point {i} ({r}, {z}) has a negative radius; radii must be >= 0 (the profile is (r, z) on one side of the axis)"
         ));
     }
-    let segs = segs.clamp(3, 128);
+    let segs = segs.clamp(3, max_segs.clamp(3, MAX_CHORD_SEGS));
     // Clean consecutive duplicates and build explicit list starting/ending at r=0 if needed
     let mut pts: Vec<(f64, f64)> = Vec::new();
     for &(r, z) in profile {
@@ -1339,7 +1426,9 @@ pub fn make_extrude_2d(pts_2d: &[(f64, f64)], z0: f64, z1: f64, op_id: u32) -> R
     let top_f: smallvec::SmallVec<[usize; 4]> = top.iter().copied().collect();
     m.add_face(top_f, op_id, Some("top"));
     m.ensure_outward_winding();
-    for fi in 0..m.faces.len() {
+    let (z_lo, z_hi) = if z0 <= z1 { (z0, z1) } else { (z1, z0) };
+    crate::curves::tag_extrude_2d_loop_surfaces(&mut m, &pts, 0, z_lo, z_hi);
+    for fi in n..m.faces.len() {
         let fnrm = m.face_normal(fi);
         if fnrm.len_sq() > 0.5 {
             let p0 = m.verts[m.faces[fi].verts[0]];
@@ -1353,13 +1442,25 @@ pub fn make_extrude_2d(pts_2d: &[(f64, f64)], z0: f64, z1: f64, op_id: u32) -> R
 /// Hollow cylinder / pipe aligned with Z, centered at origin (`z in [-h/2, +h/2]`).
 /// Exact genus=1 manifold topology with zero booleans required.
 pub fn make_pipe(r_out: f64, r_in: f64, height: f64, segs: usize, op_id: u32) -> Result<PolyMesh, String> {
+    make_pipe_with_max_segs(r_out, r_in, height, segs, 128, op_id)
+}
+
+/// Hollow cylinder / pipe with an explicit upper segment cap (#880).
+pub fn make_pipe_with_max_segs(
+    r_out: f64,
+    r_in: f64,
+    height: f64,
+    segs: usize,
+    max_segs: usize,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
     if r_out <= 1e-6 || r_in <= 1e-6 || r_in >= r_out - 1e-6 {
         return Err(format!("pipe requires 0 < r_in ({r_in}) < r_out ({r_out})"));
     }
     if height <= 1e-6 {
         return Err("pipe height must be positive".into());
     }
-    let segs = segs.clamp(3, 128);
+    let segs = segs.clamp(3, max_segs.clamp(3, MAX_CHORD_SEGS));
     let hz = height * 0.5;
     let mut m = PolyMesh::new();
     let mut ob = Vec::with_capacity(segs);
@@ -2794,4 +2895,310 @@ pub(crate) fn add_sweep_rings(
 fn rodrigues(v: Vec3, axis: Vec3, angle: f64) -> Vec3 {
     let (s, c) = angle.sin_cos();
     v * c + axis.cross(v) * s + axis * (axis.dot(v) * (1.0 - c))
+}
+
+/// Solve a 3x3 linear system `A x = b` when well-conditioned (`|det| > 1e-8`).
+fn solve_3x3(a: [[f64; 3]; 3], b: Vec3) -> Option<Vec3> {
+    let det = a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
+        - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
+        + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
+    if !det.is_finite() || det.abs() < 1e-8 {
+        return None;
+    }
+    let det_x = b.x * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
+        - a[0][1] * (b.y * a[2][2] - a[1][2] * b.z)
+        + a[0][2] * (b.y * a[2][1] - a[1][1] * b.z);
+    let det_y = a[0][0] * (b.y * a[2][2] - a[1][2] * b.z)
+        - b.x * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
+        + a[0][2] * (a[1][0] * b.z - b.y * a[2][0]);
+    let det_z = a[0][0] * (a[1][1] * b.z - b.y * a[2][1])
+        - a[0][1] * (a[1][0] * b.z - b.y * a[2][0])
+        + b.x * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
+    let sol = Vec3::new(det_x / det, det_y / det, det_z / det);
+    sol.is_finite().then_some(sol)
+}
+
+/// Exact mitred unit-thickness offset direction at a corner shared by one or more facets.
+fn facet_miter_dir(unique_normals: &[Vec3], weighted_normal: Vec3) -> Vec3 {
+    const MAX_MITER: f64 = 2.5;
+    let fallback = || {
+        let n = weighted_normal.normalized();
+        if n.len_sq() < 1e-12 {
+            return Vec3::Z;
+        }
+        let mut min_dot = 1.0f64;
+        for &fnrm in unique_normals {
+            let d = n.dot(fnrm);
+            if d > 0.1 {
+                min_dot = min_dot.min(d);
+            }
+        }
+        let miter = (1.0 / min_dot.max(0.4)).clamp(1.0, MAX_MITER);
+        n * miter
+    };
+    match unique_normals {
+        [] => Vec3::Z,
+        [n0] => *n0,
+        [n0, n1] => {
+            let denom = 1.0 + n0.dot(*n1);
+            if denom > 0.2 {
+                let d = (*n0 + *n1) / denom;
+                let len = d.len();
+                if len <= MAX_MITER {
+                    d
+                } else {
+                    d * (MAX_MITER / len)
+                }
+            } else {
+                fallback()
+            }
+        }
+        normals => {
+            // Least-squares plane intersection: minimize sum_i (d . n_i - 1)^2.
+            let mut ata = [[0.0f64; 3]; 3];
+            let mut atb = Vec3::ZERO;
+            for &n in normals {
+                let c = [n.x, n.y, n.z];
+                for r in 0..3 {
+                    for col in 0..3 {
+                        ata[r][col] += c[r] * c[col];
+                    }
+                }
+                atb += n;
+            }
+            if let Some(d) = solve_3x3(ata, atb) {
+                let len = d.len();
+                if len <= MAX_MITER && normals.iter().all(|&n| d.dot(n) > 0.25) {
+                    return d;
+                }
+            }
+            fallback()
+        }
+    }
+}
+
+/// Watertight faceted polyhedral shell built from explicit corner coordinates and polygon faces.
+///
+/// Validates manifold adjacency and consistent winding across every shared edge (naming the
+/// disagreeing face on error). When `thickness` is `Some(t)`, offsets shared corners along exact
+/// mitred fold bisectors and seals open rim edges into a watertight solid; when `thickness` is
+/// `None`, requires the input faces to already form a closed manifold shell. Optional `face_tags`
+/// attach one tag per input face (propagated to both outer and inner sides of thickened shells).
+pub fn make_facets(
+    points: &[Vec3],
+    faces: &[Vec<usize>],
+    thickness: Option<f64>,
+    offset: f64,
+    face_tags: Option<&[String]>,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    if points.len() < 3 {
+        return Err(format!(
+            "facets requires at least 3 corner points (got {})",
+            points.len()
+        ));
+    }
+    if faces.is_empty() {
+        return Err("facets requires at least 1 face".into());
+    }
+    if faces.len() > 65_536 {
+        return Err(format!(
+            "facets has too many faces ({} > 65536)",
+            faces.len()
+        ));
+    }
+    if let Some(tags) = face_tags {
+        if tags.len() != faces.len() {
+            return Err(format!(
+                "facets: tags length ({}) must match faces length ({})",
+                tags.len(),
+                faces.len()
+            ));
+        }
+    }
+    for (pi, p) in points.iter().enumerate() {
+        if !p.is_finite() {
+            return Err(format!(
+                "facets: point {pi} contains non-finite coordinates"
+            ));
+        }
+    }
+    if let Some(t) = thickness {
+        if !t.is_finite() || t <= 1e-6 {
+            return Err(format!(
+                "facets: thickness 't' must be finite and > 0 (got {t})"
+            ));
+        }
+    }
+    if !offset.is_finite() {
+        return Err(format!("facets: offset must be finite (got {offset})"));
+    }
+
+    let nv = points.len();
+    let mut face_normals: Vec<Vec3> = Vec::with_capacity(faces.len());
+    let mut dir_edges: std::collections::BTreeMap<(usize, usize), usize> =
+        std::collections::BTreeMap::new();
+    let mut undir_counts: std::collections::BTreeMap<(usize, usize), Vec<usize>> =
+        std::collections::BTreeMap::new();
+
+    for (fi, fv) in faces.iter().enumerate() {
+        if fv.len() < 3 {
+            return Err(format!(
+                "facets: face {fi} has {} vertices (need at least 3)",
+                fv.len()
+            ));
+        }
+        for (ci, &vi) in fv.iter().enumerate() {
+            if vi >= nv {
+                return Err(format!(
+                    "facets: face {fi} references point index {vi}, but only {nv} points were provided"
+                ));
+            }
+            if fv[..ci].contains(&vi) {
+                return Err(format!(
+                    "facets: face {fi} repeats vertex index {vi}"
+                ));
+            }
+        }
+        // Newell normal handles arbitrary convex/concave polygons robustly.
+        let mut n = Vec3::ZERO;
+        let k = fv.len();
+        for i in 0..k {
+            let a = points[fv[i]];
+            let b = points[fv[(i + 1) % k]];
+            n.x += (a.y - b.y) * (a.z + b.z);
+            n.y += (a.z - b.z) * (a.x + b.x);
+            n.z += (a.x - b.x) * (a.y + b.y);
+        }
+        if n.len_sq() < 1e-20 {
+            return Err(format!(
+                "facets: face {fi} is degenerate (zero area or collinear vertices)"
+            ));
+        }
+        face_normals.push(n.normalized());
+
+        for i in 0..k {
+            let u = fv[i];
+            let v = fv[(i + 1) % k];
+            let undir = if u < v { (u, v) } else { (v, u) };
+            let entry = undir_counts.entry(undir).or_default();
+            entry.push(fi);
+            if entry.len() > 2 {
+                return Err(format!(
+                    "facets: non-manifold edge ({}, {}) shared by faces {:?}",
+                    undir.0, undir.1, entry
+                ));
+            }
+            if let Some(&prev_fi) = dir_edges.get(&(u, v)) {
+                return Err(format!(
+                    "facets: face {fi} has inconsistent winding relative to face {prev_fi} across shared edge ({u}, {v}); reverse face {fi}'s vertex order"
+                ));
+            }
+            dir_edges.insert((u, v), fi);
+        }
+    }
+
+    let boundary_edges: Vec<(usize, usize)> = dir_edges
+        .keys()
+        .copied()
+        .filter(|&(u, v)| !dir_edges.contains_key(&(v, u)))
+        .collect();
+
+    let Some(t) = thickness else {
+        if !boundary_edges.is_empty() {
+            return Err(format!(
+                "facets: open surface with {} boundary edge(s) requires thickness 't' (e.g. t=0.2)",
+                boundary_edges.len()
+            ));
+        }
+        let mut m = PolyMesh::new();
+        let mut vmap: Vec<Option<usize>> = vec![None; nv];
+        for (fi, fv) in faces.iter().enumerate() {
+            let mut mapped = smallvec::SmallVec::<[usize; 4]>::with_capacity(fv.len());
+            for &vi in fv {
+                let idx = *vmap[vi].get_or_insert_with(|| m.add_vert(points[vi]));
+                mapped.push(idx);
+            }
+            let tag = face_tags.map(|tags| tags[fi].as_str());
+            m.add_face(mapped, op_id, tag);
+        }
+        if m.signed_volume() < 0.0 {
+            for f in &mut m.faces {
+                f.verts.reverse();
+            }
+        }
+        return Ok(m);
+    };
+
+    // Collect angle-weighted normal + unique incident face normals per corner for exact mitring.
+    let mut v_weighted = vec![Vec3::ZERO; nv];
+    let mut v_unique: Vec<Vec<Vec3>> = vec![Vec::new(); nv];
+    for (fi, fv) in faces.iter().enumerate() {
+        let fnrm = face_normals[fi];
+        let k = fv.len();
+        for ci in 0..k {
+            let vi = fv[ci];
+            let p = points[vi];
+            let prev = points[fv[(ci + k - 1) % k]];
+            let next = points[fv[(ci + 1) % k]];
+            let e1 = (prev - p).normalized();
+            let e2 = (next - p).normalized();
+            let ang = e1.dot(e2).clamp(-1.0, 1.0).acos().max(1e-4);
+            v_weighted[vi] += fnrm * ang;
+            if !v_unique[vi].iter().any(|u| u.dot(fnrm) > 1.0 - 1e-6) {
+                v_unique[vi].push(fnrm);
+            }
+        }
+    }
+
+    let off = offset.clamp(-1.0, 1.0);
+    let outer_fac = (off + 1.0) * 0.5;
+    let inner_fac = (off - 1.0) * 0.5;
+
+    let mut out = PolyMesh::new();
+    let mut outer_map: Vec<Option<usize>> = vec![None; nv];
+    let mut inner_map: Vec<Option<usize>> = vec![None; nv];
+    for fv in faces {
+        for &vi in fv {
+            if outer_map[vi].is_none() {
+                let disp = facet_miter_dir(&v_unique[vi], v_weighted[vi]) * t;
+                outer_map[vi] = Some(out.add_vert(points[vi] + disp * outer_fac));
+                inner_map[vi] = Some(out.add_vert(points[vi] + disp * inner_fac));
+            }
+        }
+    }
+
+    for (fi, fv) in faces.iter().enumerate() {
+        let mut ov = smallvec::SmallVec::<[usize; 4]>::with_capacity(fv.len());
+        let mut iv = smallvec::SmallVec::<[usize; 4]>::with_capacity(fv.len());
+        for &vi in fv {
+            ov.push(outer_map[vi].expect("facet vertex mapped to outer shell"));
+            iv.push(inner_map[vi].expect("facet vertex mapped to inner shell"));
+        }
+        iv.reverse();
+        let ofi = out.add_face(ov, op_id, Some("outer"));
+        let ifi = out.add_face(iv, op_id, Some("inner"));
+        if let Some(tags) = face_tags {
+            let tag = tags[fi].as_str();
+            if !tag.is_empty() {
+                out.faces[ofi].add_tag(tag);
+                out.faces[ifi].add_tag(tag);
+            }
+        }
+    }
+
+    for (u, v) in boundary_edges {
+        let ou = outer_map[u].expect("boundary vertex mapped to outer shell");
+        let ov = outer_map[v].expect("boundary vertex mapped to outer shell");
+        let iu = inner_map[u].expect("boundary vertex mapped to inner shell");
+        let iv = inner_map[v].expect("boundary vertex mapped to inner shell");
+        out.add_face(smallvec::smallvec![ov, ou, iu, iv], op_id, Some("rim"));
+    }
+
+    if out.signed_volume() < 0.0 {
+        for f in &mut out.faces {
+            f.verts.reverse();
+        }
+    }
+    Ok(out)
 }

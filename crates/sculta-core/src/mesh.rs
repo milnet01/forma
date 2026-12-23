@@ -580,6 +580,18 @@ pub struct EdgeAdjacency {
     pub directed_counts: HashMap<(usize, usize), usize>,
 }
 
+/// Non-mutating plan for joining two adjacent triangles into one convex quad.
+///
+/// The shared diagonal's endpoints sit at indices `0` and `2` of [`Self::verts`]
+/// and [`Self::corners`]. Each corner address `(face_index, corner_index)` indexes
+/// into [`PolyMesh::faces`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlanarTriangleJoin {
+    pub faces: [usize; 2],
+    pub verts: [usize; 4],
+    pub corners: [(usize, usize); 4],
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PolyMesh {
     pub verts: Vec<Vec3>,
@@ -810,6 +822,128 @@ impl PolyMesh {
         } else {
             anchors.push(anchor);
         }
+    }
+
+    /// Plan deterministic, disjoint, angle-limited joins of adjacent selected triangles into
+    /// convex quads without mutating this mesh.
+    ///
+    /// Two selected triangles sharing a manifold edge are eligible when they have the same
+    /// `mat_id`, compatible corner UVs across the shared edge (both empty or matching within
+    /// `1e-6`), opposite directed edge winding, a convex quad boundary, and a dihedral angle
+    /// strictly less than `max_angle_rad`.
+    ///
+    /// # Errors
+    /// Returns an error if `max_angle_rad` is negative or non-finite, or if any face index in
+    /// `faces` is out of range.
+    pub fn planar_triangle_joins(
+        &self,
+        faces: &[usize],
+        max_angle_rad: f64,
+    ) -> Result<Vec<PlanarTriangleJoin>, String> {
+        if !max_angle_rad.is_finite() || max_angle_rad < 0.0 {
+            return Err(format!(
+                "planar_triangle_joins: max_angle_rad must be finite and >= 0 (got {max_angle_rad})"
+            ));
+        }
+        let nf = self.faces.len();
+        let mut selected = vec![false; nf];
+        for &fi in faces {
+            if fi >= nf {
+                return Err(format!(
+                    "planar_triangle_joins: face index {fi} out of range (mesh has {nf} faces)"
+                ));
+            }
+            selected[fi] = true;
+        }
+        if max_angle_rad == 0.0 || faces.len() < 2 {
+            return Ok(Vec::new());
+        }
+
+        let adj = self.build_adjacency();
+        let mut candidates: Vec<(f64, PlanarTriangleJoin)> = Vec::new();
+        for inc in adj.edge_faces.values() {
+            if inc.len() != 2 {
+                continue;
+            }
+            let (f0, f1) = if inc[0] < inc[1] {
+                (inc[0], inc[1])
+            } else {
+                (inc[1], inc[0])
+            };
+            if !selected[f0] || !selected[f1] {
+                continue;
+            }
+            let face0 = &self.faces[f0];
+            let face1 = &self.faces[f1];
+            if face0.verts.len() != 3 || face1.verts.len() != 3 || face0.mat_id != face1.mat_id {
+                continue;
+            }
+            let t0 = [face0.verts[0], face0.verts[1], face0.verts[2]];
+            let t1 = [face1.verts[0], face1.verts[1], face1.verts[2]];
+            if t0.iter().chain(&t1).any(|&vi| vi >= self.verts.len()) {
+                continue;
+            }
+            let uv_buf: Option<[[f32; 2]; 6]> = match (face0.uvs.len(), face1.uvs.len()) {
+                (0, 0) => None,
+                (3, 3) => Some([
+                    face0.uvs[0],
+                    face0.uvs[1],
+                    face0.uvs[2],
+                    face1.uvs[0],
+                    face1.uvs[1],
+                    face1.uvs[2],
+                ]),
+                _ => continue,
+            };
+            let Some((qv, qc)) = crate::import::merge_glb_quad_tris(
+                &self.verts,
+                uv_buf.as_ref().map(|b| b.as_slice()),
+                t0,
+                [0, 1, 2],
+                t1,
+                [3, 4, 5],
+            ) else {
+                continue;
+            };
+            let n0 = (self.verts[t0[1]] - self.verts[t0[0]])
+                .cross(self.verts[t0[2]] - self.verts[t0[0]])
+                .normalized();
+            let n1 = (self.verts[t1[1]] - self.verts[t1[0]])
+                .cross(self.verts[t1[2]] - self.verts[t1[0]])
+                .normalized();
+            let angle = n0.dot(n1).clamp(-1.0, 1.0).acos();
+            if !angle.is_finite() || angle >= max_angle_rad {
+                continue;
+            }
+            let corners = qc.map(|idx| if idx < 3 { (f0, idx) } else { (f1, idx - 3) });
+            candidates.push((
+                angle,
+                PlanarTriangleJoin {
+                    faces: [f0, f1],
+                    verts: qv,
+                    corners,
+                },
+            ));
+        }
+
+        candidates.sort_by(|(a0, p0), (a1, p1)| {
+            a0.total_cmp(a1)
+                .then_with(|| p0.faces.cmp(&p1.faces))
+                .then_with(|| p0.verts.cmp(&p1.verts))
+        });
+
+        let mut used = vec![false; nf];
+        let mut plans = Vec::new();
+        for (_, plan) in candidates {
+            let [f0, f1] = plan.faces;
+            if used[f0] || used[f1] {
+                continue;
+            }
+            used[f0] = true;
+            used[f1] = true;
+            plans.push(plan);
+        }
+        Ok(plans)
     }
 
     /// 128-bit fingerprint of everything the self-intersection check reads: vertex positions
@@ -2110,6 +2244,336 @@ impl PolyMesh {
         for anchor in other.decal_anchors() {
             self.add_decal_anchor(anchor.clone());
         }
+    }
+
+    /// Keep a nonempty proper subset of whole vertex-connected components selected by `mask`
+    /// (`mask.len() == self.verts.len()`), returning `(submesh, source_verts, source_faces)` in
+    /// ascending original index order while leaving `self` unchanged (#899).
+    ///
+    /// Rejects empty or full masks, mixed faces (crossing selected and unselected vertices), and
+    /// isolated selected vertices not referenced by any face. Preserves corner UVs, colors,
+    /// lineage, materials, analytic surfaces, and per-face smoothing policies.
+    pub fn masked_shells(
+        &self,
+        mask: &[bool],
+    ) -> Result<(PolyMesh, Vec<usize>, Vec<usize>), String> {
+        if mask.len() != self.verts.len() {
+            return Err(format!(
+                "masked_shells: mask length ({}) does not match vertex count ({})",
+                mask.len(),
+                self.verts.len()
+            ));
+        }
+        if self.verts.is_empty() || self.faces.is_empty() {
+            return Err("masked_shells: empty mesh".into());
+        }
+        let selected_count = mask.iter().filter(|&&b| b).count();
+        if selected_count == 0 || selected_count == self.verts.len() {
+            return Err(
+                "masked_shells: mask must select a nonempty proper subset of vertices".into(),
+            );
+        }
+
+        let mut used_by_face = vec![false; self.verts.len()];
+        let mut kept_faces = Vec::new();
+        for (fi, f) in self.faces.iter().enumerate() {
+            let mut any_sel = false;
+            let mut any_unsel = false;
+            for &vi in &f.verts {
+                if vi >= self.verts.len() {
+                    return Err(format!("masked_shells: face {fi} references out-of-range vertex {vi}"));
+                }
+                used_by_face[vi] = true;
+                if mask[vi] {
+                    any_sel = true;
+                } else {
+                    any_unsel = true;
+                }
+            }
+            if any_sel && any_unsel {
+                return Err(format!(
+                    "masked_shells: face {fi} mixes selected and unselected vertices"
+                ));
+            }
+            if any_sel {
+                kept_faces.push(fi);
+            }
+        }
+        if kept_faces.is_empty() || kept_faces.len() == self.faces.len() {
+            return Err(
+                "masked_shells: mask must select a nonempty proper subset of faces".into(),
+            );
+        }
+
+        let mut kept_verts = Vec::with_capacity(selected_count);
+        let mut v_remap = vec![usize::MAX; self.verts.len()];
+        for (vi, &sel) in mask.iter().enumerate() {
+            if sel {
+                if !used_by_face[vi] {
+                    return Err(format!(
+                        "masked_shells: selected vertex {vi} is isolated (not referenced by any face)"
+                    ));
+                }
+                v_remap[vi] = kept_verts.len();
+                kept_verts.push(vi);
+            }
+        }
+
+        let mut out = PolyMesh::new();
+        out.verts = kept_verts.iter().map(|&vi| self.verts[vi]).collect();
+        out.materials = self.materials.clone();
+        out.surfaces = self.surfaces.clone();
+        out.pivot = self.pivot;
+        out.next_lineage = self.next_lineage;
+        out.open_surface = self.open_surface;
+
+        let mut new_spans: Vec<SmoothSpan> = Vec::new();
+        for &old_fi in &kept_faces {
+            let mut nf = self.faces[old_fi].clone();
+            for vi in &mut nf.verts {
+                *vi = v_remap[*vi];
+            }
+            out.faces.push(nf);
+
+            let (ang, wt) = self.face_smooth_policy(old_fi);
+            let end = out.faces.len();
+            if let Some(last) = new_spans.last_mut() {
+                if SmoothSpan::same_policy(
+                    (last.smooth_angle_deg, last.weighted_normals),
+                    (ang, wt),
+                ) {
+                    last.face_end = end;
+                } else {
+                    new_spans.push(SmoothSpan {
+                        face_end: end,
+                        smooth_angle_deg: ang,
+                        weighted_normals: wt,
+                    });
+                }
+            } else {
+                new_spans.push(SmoothSpan {
+                    face_end: end,
+                    smooth_angle_deg: ang,
+                    weighted_normals: wt,
+                });
+            }
+        }
+
+        if let Some(first) = new_spans.first() {
+            out.smooth_angle_deg = first.smooth_angle_deg;
+            out.weighted_normals = first.weighted_normals;
+        }
+        if new_spans.len() > 1 {
+            out.set_smooth_spans(new_spans);
+        }
+
+        Ok((out, kept_verts, kept_faces))
+    }
+
+    /// Sample vertex positions resized about a bounds-relative `anchor` (in `[-0.5, 0.5]` for
+    /// AABB min..max) by positive `scale` and shifted by `shift` multiples of the original AABB
+    /// extents, preserving original vertex order and leaving `self` unchanged (#895).
+    pub fn bounds_positions(
+        &self,
+        anchor: Vec3,
+        scale: Vec3,
+        shift: Vec3,
+    ) -> Result<Vec<Vec3>, String> {
+        if self.verts.is_empty() {
+            return Err("bounds_positions: empty mesh".into());
+        }
+        if !anchor.is_finite() || !scale.is_finite() || !shift.is_finite() {
+            return Err("bounds_positions: anchor, scale, and shift must be finite".into());
+        }
+        if scale.x <= 0.0 || scale.y <= 0.0 || scale.z <= 0.0 {
+            return Err("bounds_positions: scale components must be positive".into());
+        }
+        let bb = self.aabb();
+        let ext = bb.size();
+        let center = bb.center();
+        let pivot = Vec3::new(
+            center.x + anchor.x * ext.x,
+            center.y + anchor.y * ext.y,
+            center.z + anchor.z * ext.z,
+        );
+        let delta = Vec3::new(shift.x * ext.x, shift.y * ext.y, shift.z * ext.z);
+        Ok(self
+            .verts
+            .iter()
+            .map(|&p| {
+                Vec3::new(
+                    pivot.x + (p.x - pivot.x) * scale.x + delta.x,
+                    pivot.y + (p.y - pivot.y) * scale.y + delta.y,
+                    pivot.z + (p.z - pivot.z) * scale.z + delta.z,
+                )
+            })
+            .collect())
+    }
+
+    /// Compute one unit area-weighted vertex normal per vertex using original polygon areas
+    /// (neutral face-area weighting from Blender `MOD_weighted_normal.cc`, GPL-2.0-or-later) (#892).
+    ///
+    /// Rejects isolated vertices or vertices whose accumulated weighted normal has magnitude `<= 1e-6`.
+    pub fn area_weighted_vertex_normals(&self) -> Result<Vec<Vec3>, String> {
+        if self.verts.is_empty() || self.faces.is_empty() {
+            return Err("area_weighted_vertex_normals: empty mesh".into());
+        }
+        let mut acc = vec![Vec3::ZERO; self.verts.len()];
+        for (fi, f) in self.faces.iter().enumerate() {
+            let n = self.face_normal(fi);
+            let area = self.face_area(fi);
+            if n.len_sq() <= 1e-24 || !area.is_finite() || area <= 0.0 {
+                continue;
+            }
+            let w = n.normalized() * area;
+            for (ci, &vi) in f.verts.iter().enumerate() {
+                if vi < acc.len() && !f.verts[..ci].contains(&vi) {
+                    acc[vi] += w;
+                }
+            }
+        }
+        let mut out = Vec::with_capacity(self.verts.len());
+        for (vi, sum) in acc.into_iter().enumerate() {
+            let len = sum.len();
+            if !len.is_finite() || len <= 1e-6 {
+                return Err(format!(
+                    "area_weighted_vertex_normals: degenerate or isolated vertex {vi} (weight={len})"
+                ));
+            }
+            out.push(sum / len);
+        }
+        Ok(out)
+    }
+
+    /// Compute one unit radial ellipsoid vertex normal per vertex about `center` using the mesh
+    /// AABB extents as ellipsoid axes (Blender `MOD_normal_edit.cc`, GPL-2.0-or-later) (#892).
+    ///
+    /// Rejects non-finite `center`, degenerate AABB extents (`< 1e-6`), or vertices whose
+    /// ellipsoid gradient has magnitude `< 1e-9` (e.g. coincident with `center`).
+    pub fn radial_vertex_normals(&self, center: Vec3) -> Result<Vec<Vec3>, String> {
+        if self.verts.is_empty() {
+            return Err("radial_vertex_normals: empty mesh".into());
+        }
+        if !center.is_finite() {
+            return Err("radial_vertex_normals: center must be finite".into());
+        }
+        let ext = self.aabb().size();
+        if !ext.is_finite() || ext.x < 1e-6 || ext.y < 1e-6 || ext.z < 1e-6 {
+            return Err(format!(
+                "radial_vertex_normals: degenerate AABB extents ({}, {}, {})",
+                ext.x, ext.y, ext.z
+            ));
+        }
+        let inv_sq = Vec3::new(
+            1.0 / (ext.x * ext.x),
+            1.0 / (ext.y * ext.y),
+            1.0 / (ext.z * ext.z),
+        );
+        let mut out = Vec::with_capacity(self.verts.len());
+        for (vi, &p) in self.verts.iter().enumerate() {
+            let d = p - center;
+            let grad = Vec3::new(d.x * inv_sq.x, d.y * inv_sq.y, d.z * inv_sq.z);
+            let len = grad.len();
+            if !len.is_finite() || len < 1e-9 {
+                return Err(format!(
+                    "radial_vertex_normals: vertex {vi} coincides with radial center"
+                ));
+            }
+            out.push(grad / len);
+        }
+        Ok(out)
+    }
+
+    /// Sample an existing face-incident directed edge `[a, b]` at uniform stations for a
+    /// constant-radius skin sweep (#891).
+    ///
+    /// Follows Blender `MOD_skin.cc` (`calc_edge_subdivisions`, GPL-2.0-or-later): counts full
+    /// diameters `floor(len_f32 / (2 * radius_f32))` capped at `128` interior stations and
+    /// interpolates in double precision from `verts[a]` to `verts[b]`. Rejects non-adjacent
+    /// diagonals, loose/out-of-range vertices, zero-length edges, and non-positive/non-finite radii.
+    pub fn skin_link_path(&self, edge: [usize; 2], radius: f64) -> Result<Vec<Vec3>, String> {
+        if !radius.is_finite() || radius <= 0.0 {
+            return Err("skin_link_path: radius must be finite and positive".into());
+        }
+        let [a, b] = edge;
+        if a >= self.verts.len() || b >= self.verts.len() || a == b {
+            return Err(format!(
+                "skin_link_path: invalid edge [{a}, {b}] for mesh with {} vertices",
+                self.verts.len()
+            ));
+        }
+        let is_face_edge = self.faces.iter().any(|f| {
+            let n = f.verts.len();
+            (0..n).any(|i| {
+                let u = f.verts[i];
+                let v = f.verts[(i + 1) % n];
+                (u == a && v == b) || (u == b && v == a)
+            })
+        });
+        if !is_face_edge {
+            return Err(format!(
+                "skin_link_path: [{a}, {b}] is not an edge of any face"
+            ));
+        }
+        let p0 = self.verts[a];
+        let p1 = self.verts[b];
+        let delta = p1 - p0;
+        let len = delta.len();
+        if !len.is_finite() || len <= 1e-12 {
+            return Err("skin_link_path: degenerate zero-length edge".into());
+        }
+        let interior = ((len as f32 / (2.0_f32 * radius as f32)).floor().max(0.0) as usize).min(128);
+        let steps = interior + 1;
+        let mut path = Vec::with_capacity(steps + 1);
+        for i in 0..=steps {
+            if i == 0 {
+                path.push(p0);
+            } else if i == steps {
+                path.push(p1);
+            } else {
+                path.push(p0 + delta * (i as f64 / steps as f64));
+            }
+        }
+        Ok(path)
+    }
+
+    /// Compute an affine `(scale_x, yaw_deg, translation)` transform fitting this mesh's X extent
+    /// to a horizontal 3D segment `(a, b)` at constant Z while preserving vertex/face indices (#890).
+    ///
+    /// Applying `m.scale(Vec3::new(k, 1.0, 1.0))`, `m.rotate_deg(0.0, 0.0, yaw)`, and
+    /// `m.translate(t)` maps the mesh's `min_x` plane to `a` and `max_x` plane to `b`, preserving
+    /// any cross-section offset from the local X axis (following Blender `curve_deform.cc`,
+    /// GPL-2.0-or-later). Rejects empty/zero-X meshes, zero-length, and non-horizontal segments.
+    pub fn x_segment_transform(&self, a: Vec3, b: Vec3) -> Result<(f64, f64, Vec3), String> {
+        if self.verts.is_empty() {
+            return Err("x_segment_transform: empty mesh".into());
+        }
+        if !a.is_finite() || !b.is_finite() {
+            return Err("x_segment_transform: segment endpoints must be finite".into());
+        }
+        let d = b - a;
+        if d.z.abs() > 1e-9 {
+            return Err(format!(
+                "x_segment_transform: segment must be horizontal (dz={})",
+                d.z
+            ));
+        }
+        let seg_len = d.x.hypot(d.y);
+        if !seg_len.is_finite() || seg_len <= 1e-12 {
+            return Err("x_segment_transform: zero-length segment".into());
+        }
+        let bb = self.aabb();
+        let dx = bb.max.x - bb.min.x;
+        if !dx.is_finite() || dx <= 1e-12 {
+            return Err("x_segment_transform: mesh has zero X extent".into());
+        }
+        let k = seg_len / dx;
+        let yaw_rad = d.y.atan2(d.x);
+        let yaw_deg = yaw_rad.to_degrees();
+        let (sin_y, cos_y) = yaw_rad.sin_cos();
+        let x0 = k * bb.min.x;
+        let t = Vec3::new(a.x - x0 * cos_y, a.y - x0 * sin_y, a.z);
+        Ok((k, yaw_deg, t))
     }
 
     pub fn tag_histogram(&self) -> BTreeMap<String, usize> {

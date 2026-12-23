@@ -126,11 +126,8 @@ fn subdivide_across_axis(mesh: &PolyMesh, axis: char, steps: usize, op_id: u32) 
     let coord = |v: Vec3| [v.x, v.y, v.z][ax];
     let bb = mesh.aabb();
     let (lo, len) = (coord(bb.min), coord(bb.size()));
-    let eps = 1e-9 * len.abs().max(1e-9);
-
     let cur = triangulate_for_deform(mesh, op_id);
-
-    // The planes strictly between two axis coordinates, as a range of `planes`.
+    let eps = 1e-9 * len.abs().max(1e-9);
     let between = |planes: &[f64], ta: f64, tb: f64| {
         let start = planes.partition_point(|&q| q <= ta.min(tb) + eps);
         let end = planes.partition_point(|&q| q < ta.max(tb) - eps);
@@ -140,7 +137,6 @@ fn subdivide_across_axis(mesh: &PolyMesh, axis: char, steps: usize, op_id: u32) 
         let t = [coord(m.verts[f[0]]), coord(m.verts[f[1]]), coord(m.verts[f[2]])];
         (t[0].min(t[1]).min(t[2]), t[0].max(t[1]).max(t[2]))
     };
-    // Each crossed plane adds at most two triangles. A cut through an existing vertex adds one.
     let mut planes: Vec<f64> = Vec::new();
     for slabs in (1..=steps.clamp(1, 24)).rev() {
         planes = (1..slabs).map(|k| lo + len * k as f64 / slabs as f64).collect();
@@ -156,9 +152,35 @@ fn subdivide_across_axis(mesh: &PolyMesh, axis: char, steps: usize, op_id: u32) 
             break;
         }
     }
+    subdivide_triangulated_at_planes(cur, axis, &planes, eps, op_id)
+}
+
+/// Cut an already-triangulated mesh at explicit strictly-increasing axis coordinates `planes`.
+fn subdivide_triangulated_at_planes(
+    cur: PolyMesh,
+    axis: char,
+    planes: &[f64],
+    eps: f64,
+    op_id: u32,
+) -> PolyMesh {
     if planes.is_empty() {
         return cur;
     }
+    let ax = match axis {
+        'x' | 'X' => 0,
+        'y' | 'Y' => 1,
+        _ => 2,
+    };
+    let coord = |v: Vec3| [v.x, v.y, v.z][ax];
+    let between = |planes: &[f64], ta: f64, tb: f64| {
+        let start = planes.partition_point(|&q| q <= ta.min(tb) + eps);
+        let end = planes.partition_point(|&q| q < ta.max(tb) - eps);
+        start..end.max(start)
+    };
+    let span = |m: &PolyMesh, f: &[usize]| {
+        let t = [coord(m.verts[f[0]]), coord(m.verts[f[1]]), coord(m.verts[f[2]])];
+        (t[0].min(t[1]).min(t[2]), t[0].max(t[1]).max(t[2]))
+    };
 
     let mut out = PolyMesh::new();
     out.verts = cur.verts.clone();
@@ -176,7 +198,7 @@ fn subdivide_across_axis(mesh: &PolyMesh, axis: char, steps: usize, op_id: u32) 
     for f in &cur.faces {
         let v = [f.verts[0], f.verts[1], f.verts[2]];
         let (t0, t1) = span(&cur, &f.verts);
-        let crossed = between(&planes, t0, t1);
+        let crossed = between(planes, t0, t1);
         tris.clear();
         if crossed.is_empty() {
             tris.push(v);
@@ -187,7 +209,7 @@ fn subdivide_across_axis(mesh: &PolyMesh, axis: char, steps: usize, op_id: u32) 
                 let (a, b) = (v[k], v[(k + 1) % 3]);
                 let (ta, tb) = (coord(cur.verts[a]), coord(cur.verts[b]));
                 ring.push((a, ta));
-                let cut = between(&planes, ta, tb);
+                let cut = between(planes, ta, tb);
                 if cut.is_empty() {
                     continue;
                 }
@@ -1155,18 +1177,13 @@ pub fn deform_simple(
         "taper" => {
             let k = factor.clamp(-0.95, 4.0);
             for v in &mut out.verts {
-                let rel = *v - c;
                 let u = match axis {
                     'x' | 'X' => (v.x - min_t) / span_t,
                     'y' | 'Y' => (v.y - min_t) / span_t,
                     _ => (v.z - min_t) / span_t,
                 };
                 let sc = (1.0 + k * u).max(0.05);
-                *v = match axis {
-                    'x' | 'X' => Vec3::new(v.x, c.y + rel.y * sc, c.z + rel.z * sc),
-                    'y' | 'Y' => Vec3::new(c.x + rel.x * sc, v.y, c.z + rel.z * sc),
-                    _ => Vec3::new(c.x + rel.x * sc, c.y + rel.y * sc, v.z),
-                };
+                *v = taper_point_about(*v, c, axis, sc);
             }
         }
         "bend" => {
@@ -1216,6 +1233,19 @@ pub fn deform_curve(
     axis: char,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
+    deform_curve_subdivs(mesh, path, axis, 1, op_id)
+}
+
+/// Like [`deform_curve`], slicing across `axis` at every interior path vertex's arc-length
+/// position plus `subdivs - 1` extra subdivisions per path segment so flat faces fold cleanly
+/// along straight rows without diagonal creasing (#896).
+pub fn deform_curve_subdivs(
+    mesh: &PolyMesh,
+    path: &[Vec3],
+    axis: char,
+    subdivs: usize,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
     check_axis(axis)?;
     if path.len() < 2 {
         return Err("deform_curve requires at least 2 path points".into());
@@ -1223,13 +1253,11 @@ pub fn deform_curve(
     if path.len() > 256 {
         return Err("deform_curve exceeds 256 path points".into());
     }
-    let mut out = subdivide_across_axis(mesh, axis, path.len().clamp(8, 24), op_id);
-    let pre_shells = capture_shell_signs(&out);
-    let bb = out.aabb();
-    let c = bb.center();
-    let sz = bb.size();
+    if subdivs == 0 {
+        return Err("deform_curve requires subdivs >= 1".into());
+    }
 
-    // Arc-length parameterization of path
+    // Arc-length parameterization of path computed first so cut planes align with path stations.
     let mut cum = vec![0.0f64; path.len()];
     for i in 1..path.len() {
         cum[i] = cum[i - 1] + (path[i] - path[i - 1]).len();
@@ -1238,6 +1266,92 @@ pub fn deform_curve(
     if total_len < 1e-6 {
         return Err("deform_curve path has zero length".into());
     }
+
+    let bb0 = mesh.aabb();
+    let sz0 = bb0.size();
+    let (lo0, span0) = match axis {
+        'x' | 'X' => (bb0.min.x, sz0.x.max(1e-6)),
+        'y' | 'Y' => (bb0.min.y, sz0.y.max(1e-6)),
+        _ => (bb0.min.z, sz0.z.max(1e-6)),
+    };
+    let eps = 1e-9 * span0.abs().max(1e-9);
+    let sub = subdivs.clamp(1, 16);
+
+    // Build candidate cut planes at each interior path vertex arc-length plus `sub` subdivisions
+    // per segment (when `sub > 1`). Respect the 40k-triangle budget by reducing `sub` or thinning.
+    let cur = triangulate_for_deform(mesh, op_id);
+    let ax_i = match axis {
+        'x' | 'X' => 0,
+        'y' | 'Y' => 1,
+        _ => 2,
+    };
+    let coord_v = |v: Vec3| [v.x, v.y, v.z][ax_i];
+    let build_planes = |k_sub: usize| -> Vec<f64> {
+        let mut ps = Vec::with_capacity(path.len() * k_sub);
+        for i in 0..(path.len() - 1) {
+            let s0 = cum[i];
+            let s1 = cum[i + 1];
+            if s1 - s0 <= 1e-12 {
+                continue;
+            }
+            if i > 0 {
+                let q = lo0 + (s0 / total_len) * span0;
+                if q > lo0 + eps && q < lo0 + span0 - eps {
+                    ps.push(q);
+                }
+            }
+            for step in 1..k_sub {
+                let s = s0 + (s1 - s0) * (step as f64) / (k_sub as f64);
+                let q = lo0 + (s / total_len) * span0;
+                if q > lo0 + eps && q < lo0 + span0 - eps {
+                    ps.push(q);
+                }
+            }
+        }
+        ps.sort_by(f64::total_cmp);
+        let dedup_tol = 1e-7 * span0;
+        let mut deduped: Vec<f64> = Vec::with_capacity(ps.len());
+        for q in ps {
+            if deduped.last().is_none_or(|&prev| q - prev > dedup_tol) {
+                deduped.push(q);
+            }
+        }
+        deduped
+    };
+    let est_tris = |planes: &[f64]| -> usize {
+        cur.faces
+            .iter()
+            .map(|f| {
+                let t0 = coord_v(cur.verts[f.verts[0]])
+                    .min(coord_v(cur.verts[f.verts[1]]))
+                    .min(coord_v(cur.verts[f.verts[2]]));
+                let t1 = coord_v(cur.verts[f.verts[0]])
+                    .max(coord_v(cur.verts[f.verts[1]]))
+                    .max(coord_v(cur.verts[f.verts[2]]));
+                let start = planes.partition_point(|&q| q <= t0 + eps);
+                let end = planes.partition_point(|&q| q < t1 - eps);
+                2 * end.saturating_sub(start) + 1
+            })
+            .sum()
+    };
+
+    let mut planes = build_planes(sub);
+    if est_tris(&planes) > 40_000 {
+        let mut k_try = sub;
+        while k_try > 1 && est_tris(&planes) > 40_000 {
+            k_try -= 1;
+            planes = build_planes(k_try);
+        }
+        while planes.len() > 2 && est_tris(&planes) > 40_000 {
+            planes = planes.into_iter().step_by(2).collect();
+        }
+    }
+
+    let mut out = subdivide_triangulated_at_planes(cur, axis, &planes, eps, op_id);
+    let pre_shells = capture_shell_signs(&out);
+    let bb = out.aabb();
+    let c = bb.center();
+    let sz = bb.size();
 
     // Build parallel-transport frames (T, N, B) along path
     let n = path.len();
@@ -1329,5 +1443,129 @@ pub fn deform_lattice(mesh: &PolyMesh, corners: &[Vec3; 8], op_id: u32) -> Resul
         *v = c0 * (1.0 - t) + c1 * t;
     }
     restore_deformed_shell_winding(&mut out, &pre_shells);
+    Ok(out)
+}
+
+#[inline]
+fn taper_point_about(p: Vec3, origin: Vec3, axis: char, scale: f64) -> Vec3 {
+    let rel = p - origin;
+    match axis {
+        'x' | 'X' => Vec3::new(p.x, origin.y + rel.y * scale, origin.z + rel.z * scale),
+        'y' | 'Y' => Vec3::new(origin.x + rel.x * scale, p.y, origin.z + rel.z * scale),
+        _ => Vec3::new(origin.x + rel.x * scale, origin.y + rel.y * scale, p.z),
+    }
+}
+
+/// Sample full-range tapered vertex positions about the local origin (`0, 0, 0`) in original
+/// vertex order without mutating topology (#894).
+///
+/// Follows Blender `MOD_simpledeform.cc` (`simpleDeform_taper`, GPL-2.0-or-later): transverse
+/// coordinates scale linearly with `scale = 1.0 + factor * (coord / span)` so unit scale occurs
+/// at axial coordinate zero. Rejects invalid axes, non-finite factors, zero axial span, and any
+/// vertex whose transverse scale becomes non-positive (`<= 0`).
+pub fn taper_positions(mesh: &PolyMesh, axis: char, factor: f64) -> Result<Vec<Vec3>, String> {
+    check_axis(axis)?;
+    if !factor.is_finite() {
+        return Err("taper_positions: factor must be finite".into());
+    }
+    if mesh.verts.is_empty() {
+        return Err("taper_positions: empty mesh".into());
+    }
+    let bb = mesh.aabb();
+    let sz = bb.size();
+    let span = match axis {
+        'x' | 'X' => sz.x,
+        'y' | 'Y' => sz.y,
+        _ => sz.z,
+    };
+    if !span.is_finite() || span <= 1e-12 {
+        return Err(format!(
+            "taper_positions: mesh has zero extent along axis '{axis}'"
+        ));
+    }
+    let mut out = Vec::with_capacity(mesh.verts.len());
+    for &p in &mesh.verts {
+        let coord = match axis {
+            'x' | 'X' => p.x,
+            'y' | 'Y' => p.y,
+            _ => p.z,
+        };
+        let scale = 1.0 + factor * (coord / span);
+        if !scale.is_finite() || scale <= 0.0 {
+            return Err(format!(
+                "taper_positions: factor {factor} reverses or collapses section (scale={scale})"
+            ));
+        }
+        out.push(taper_point_about(p, Vec3::ZERO, axis, scale));
+    }
+    Ok(out)
+}
+
+/// Propagation axes for [`wave_heights`] (#893).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaveMotion {
+    /// Planar wave travelling along X (`|p.x - origin.x|`).
+    X,
+    /// Planar wave travelling along Y (`|p.y - origin.y|`).
+    Y,
+    /// Circular/radial wave expanding from `origin` in the XY plane.
+    XY,
+}
+
+/// Sample signed single-precision truncated-Gaussian wave heights at `points` without modifying
+/// mesh topology (#893).
+///
+/// Uses the truncated Gaussian pulse from Blender `MOD_wave.cc` (`waveModifier_do`,
+/// GPL-2.0-or-later) with narrowness `1.5`, shifted by `offset` and zeroed at `|d| >= width`.
+/// When `repeat` is `true`, distances wrap symmetrically with period `2 * width`.
+pub fn wave_heights(
+    points: &[Vec3],
+    motion: WaveMotion,
+    origin: Vec3,
+    offset: f64,
+    width: f64,
+    height: f64,
+    repeat: bool,
+) -> Result<Vec<f32>, String> {
+    if !origin.is_finite() || !offset.is_finite() || !width.is_finite() || !height.is_finite() {
+        return Err("wave_heights: parameters must be finite".into());
+    }
+    let w = width as f32;
+    if w <= 0.0 {
+        return Err("wave_heights: width must be positive".into());
+    }
+    const NARROWNESS: f32 = 1.5;
+    let nw = NARROWNESS * w;
+    let edge_val = (-(nw * nw)).exp();
+    let h = height as f32;
+    let off = offset as f32;
+    let period = 2.0 * w;
+
+    let mut out = Vec::with_capacity(points.len());
+    for &p in points {
+        if !p.is_finite() {
+            return Err("wave_heights: input point is non-finite".into());
+        }
+        let dx = (p.x - origin.x) as f32;
+        let dy = (p.y - origin.y) as f32;
+        let dist = match motion {
+            WaveMotion::X => dx.abs(),
+            WaveMotion::Y => dy.abs(),
+            WaveMotion::XY => dx.hypot(dy),
+        };
+        let mut x = dist - off;
+        if repeat {
+            // Wrap symmetrically into [-w, w] with period 2*w.
+            let m = (x + w).rem_euclid(period) - w;
+            x = m;
+        }
+        if x.abs() >= w {
+            out.push(0.0);
+        } else {
+            let nx = NARROWNESS * x;
+            let pulse = (-(nx * nx)).exp() - edge_val;
+            out.push(h * pulse);
+        }
+    }
     Ok(out)
 }

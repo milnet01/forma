@@ -13,6 +13,8 @@
 pub mod analytic;
 mod bevel_pro;
 pub mod boolean;
+pub mod boundary;
+pub mod box_grid;
 #[doc(hidden)]
 pub mod bvh4;
 mod cdt;
@@ -62,17 +64,19 @@ pub use invariants::{
     LintFinding, LintOptions, LintProfile, LintReport, LintSeverity, MeshInvariants,
 };
 pub use mesh::{
-    DecalAnchor, Face, LineageId, Material, Pivot, PolyMesh, Tag, TangentMode, Texture,
+    DecalAnchor, Face, LineageId, Material, Pivot, PlanarTriangleJoin, PolyMesh, Tag, TangentMode,
+    Texture,
 };
+pub use ops::{grid_on_faces, FaceGridOptions};
 pub use render::{BlueprintOptions, FitCalloutSpec, PreviewOptions, RenderMode};
 pub use repair::{repair_mesh, RepairOptions, RepairReport};
 pub use roots::Roots;
-pub use scene::{Observation, Scene, SceneError};
+pub use scene::{Observation, Scene, SceneError, SectionObservation};
 pub use sdf_blend::{smooth_boolean, SmoothBoolOp};
 pub use selector::{EdgeSelector, FaceSelector};
 pub use sketch2d::{
-    boolean_2d, chamfer_2d, circle_2d, ellipse_2d, extrude_region_2d, fillet_2d, offset_2d,
-    rect_2d, regpoly_2d, slot_2d, BoolOp2d, JoinStyle2d, Pt2,
+    boolean_2d, chamfer_2d, circle_2d, clip_grid_on_region_2d, ellipse_2d, extrude_region_2d,
+    fillet_2d, offset_2d, rect_2d, regpoly_2d, slot_2d, BoolOp2d, JoinStyle2d, Pt2,
 };
 pub use spatial::{
     is_assembly_connected, slide_clearance, swing_clearance, AnalyticClearanceReport,

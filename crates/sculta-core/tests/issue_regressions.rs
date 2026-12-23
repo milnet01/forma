@@ -2712,3 +2712,180 @@ fn issue_838_839_bevel_all_skips_flat_diagonals_and_rim_warns_skipped_holes() {
         );
     }
 }
+
+#[test]
+fn issue_853_planar_triangle_joins_plans_corners_angle_uv_and_mat() {
+    use sculta_core::math::Vec3;
+    use sculta_core::mesh::PolyMesh;
+
+    let make_pair = |z3: f64| {
+        let mut m = PolyMesh::new();
+        for (x, y, z) in [
+            (0.0, 0.0, 0.0),
+            (2.0, 0.0, 0.0),
+            (2.0, 1.0, 0.0),
+            (0.0, 1.0, z3),
+        ] {
+            m.add_vert(Vec3::new(x, y, z));
+        }
+        m.add_face(vec![0, 1, 2], 0, None);
+        m.add_face(vec![0, 2, 3], 0, None);
+        m
+    };
+
+    let m = make_pair(0.0);
+    let plans = m.planar_triangle_joins(&[0, 1], 0.05).unwrap();
+    assert_eq!(plans.len(), 1);
+    let q = plans[0];
+    assert_eq!(q.faces, [0, 1]);
+    assert_eq!(q.verts, [2, 3, 0, 1]);
+    assert_eq!(q.corners, [(0, 2), (1, 2), (0, 0), (0, 1)]);
+
+    // Exclusive angle limit: 0.0 admits no pair.
+    assert!(m.planar_triangle_joins(&[0, 1], 0.0).unwrap().is_empty());
+
+    // Raising vertex 3 by 0.2 along Z produces ~0.22 rad dihedral angle.
+    let bent = make_pair(0.2);
+    assert!(bent.planar_triangle_joins(&[0, 1], 0.05).unwrap().is_empty());
+    assert_eq!(bent.planar_triangle_joins(&[0, 1], 0.4).unwrap().len(), 1);
+
+    // Different materials block the join.
+    let mut diff_mat = make_pair(0.0);
+    diff_mat.faces[1].mat_id = 1;
+    assert!(diff_mat.planar_triangle_joins(&[0, 1], 0.05).unwrap().is_empty());
+
+    // Continuous UVs allow the join; a seam discontinuity across the shared diagonal blocks it.
+    let mut uv_ok = make_pair(0.0);
+    uv_ok.faces[0].uvs = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]];
+    uv_ok.faces[1].uvs = vec![[0.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    assert_eq!(uv_ok.planar_triangle_joins(&[0, 1], 0.05).unwrap().len(), 1);
+
+    let mut uv_seam = uv_ok;
+    uv_seam.faces[1].uvs[1] = [2.0, 1.0];
+    assert!(uv_seam.planar_triangle_joins(&[0, 1], 0.05).unwrap().is_empty());
+
+    // Invalid inputs return errors.
+    assert!(m.planar_triangle_joins(&[0, 1], -0.1).is_err());
+    assert!(m.planar_triangle_joins(&[0, 1], f64::NAN).is_err());
+    assert!(m.planar_triangle_joins(&[0, 99], 0.1).is_err());
+}
+
+#[test]
+fn issue_850_facets_mitred_roof_winding_check_and_tags() {
+    use sculta_core::invariants::MeshInvariants;
+    use sculta_core::math::Vec3;
+    use sculta_core::primitives::make_facets;
+
+    let pts = vec![
+        Vec3::new(0.0, 0.0, 0.0),
+        Vec3::new(4.0, 0.0, 1.0),
+        Vec3::new(8.0, 0.0, 0.0),
+        Vec3::new(0.0, 3.0, 0.0),
+        Vec3::new(4.0, 3.0, 1.0),
+        Vec3::new(8.0, 3.0, 0.0),
+    ];
+    let faces = vec![vec![0, 1, 4, 3], vec![1, 2, 5, 4]];
+    let tags = vec!["south".to_string(), "north".to_string()];
+
+    let roof = make_facets(&pts, &faces, Some(0.2), 0.0, Some(&tags), 1).expect("roof");
+    let inv = MeshInvariants::compute(&roof);
+    assert!(inv.watertight && inv.non_manifold_edges == 0 && inv.boundary_edges == 0);
+    assert_eq!(inv.genus, 0);
+
+    // Check exact mitre height at the ridge (x=4): vertical half-offset = 0.1 * sqrt(153) / 12.
+    let expected_dz = 0.1 * (153.0_f64).sqrt() / 12.0;
+    let ridge_z: Vec<f64> = roof
+        .verts
+        .iter()
+        .filter(|v| (v.x - 4.0).abs() < 1e-6 && v.y.abs() < 1e-6)
+        .map(|v| v.z)
+        .collect();
+    assert_eq!(ridge_z.len(), 2, "ridge_z={ridge_z:?}");
+    let z_lo = ridge_z[0].min(ridge_z[1]);
+    let z_hi = ridge_z[0].max(ridge_z[1]);
+    assert!((z_hi - (1.0 + expected_dz)).abs() < 1e-9, "z_hi={z_hi}");
+    assert!((z_lo - (1.0 - expected_dz)).abs() < 1e-9, "z_lo={z_lo}");
+
+    assert_eq!(
+        roof.faces.iter().filter(|f| f.has_tag("south")).count(),
+        2
+    );
+    assert_eq!(
+        roof.faces.iter().filter(|f| f.has_tag("north")).count(),
+        2
+    );
+
+    // Reversed winding on face 1 must error naming both faces.
+    let bad_faces = vec![vec![0, 1, 4, 3], vec![1, 4, 5, 2]];
+    let err = make_facets(&pts, &bad_faces, Some(0.2), 0.0, None, 2).unwrap_err();
+    assert!(
+        err.contains("face 1") && err.contains("face 0"),
+        "expected winding error naming faces, got: {err}"
+    );
+
+    // Open surface without thickness must error clearly.
+    assert!(make_facets(&pts, &faces, None, 0.0, None, 3)
+        .unwrap_err()
+        .contains("requires thickness"));
+}
+
+#[test]
+fn issue_852_grid_on_faces_clips_leaning_tapered_and_holed_faces() {
+    use sculta_core::curves::make_extrude_2d_with_holes;
+    use sculta_core::invariants::MeshInvariants;
+    use sculta_core::math::Vec3;
+    use sculta_core::ops::{grid_on_faces, FaceGridOptions};
+    use sculta_core::primitives::make_facets;
+    use sculta_core::selector::FaceSelector;
+
+    // Leaning, tapering trapezoidal facade built from explicit corners.
+    let pts = vec![
+        Vec3::new(0.0, 0.0, 0.0),
+        Vec3::new(6.0, 0.0, 0.0),
+        Vec3::new(5.0, 1.0, 6.0),
+        Vec3::new(1.0, 1.0, 6.0),
+    ];
+    let panel = make_facets(&pts, &[vec![0, 1, 2, 3]], Some(0.1), -1.0, Some(&["facade".into()]), 1)
+        .expect("leaning panel");
+    let opts = FaceGridOptions {
+        du: Some(1.5),
+        dv: Some(2.0),
+        width: 0.08,
+        depth: 0.15,
+        origin: Vec3::ZERO,
+        offset: 1.0,
+    };
+    let bars = grid_on_faces(&panel, &FaceSelector::Tag("outer".into()), opts, 2).expect("bars");
+    let inv = MeshInvariants::compute(&bars);
+    assert!(
+        inv.watertight && inv.non_manifold_edges == 0 && inv.boundary_edges == 0,
+        "bars must be watertight: {inv:?}"
+    );
+    // All bar vertices must stay within the tapered face's X span [0, 6] and Z span (with normal extrusion).
+    let bb = bars.aabb();
+    assert!(bb.min.x >= -1e-6 && bb.max.x <= 6.0 + 1e-6, "bb={bb:?}");
+
+    // Holed planar plate: bars must clip cleanly around the window hole.
+    let outer = vec![(0.0, 0.0), (6.0, 0.0), (6.0, 4.0), (0.0, 4.0)];
+    let hole = vec![(2.0, 1.0), (2.0, 3.0), (4.0, 3.0), (4.0, 1.0)];
+    let plate = make_extrude_2d_with_holes(&outer, &[hole], 0.0, 0.4, 3).expect("plate");
+    let top_bars = grid_on_faces(
+        &plate,
+        &FaceSelector::Top,
+        FaceGridOptions {
+            du: Some(1.5),
+            dv: Some(1.5),
+            width: 0.1,
+            depth: 0.1,
+            origin: Vec3::ZERO,
+            offset: 1.0,
+        },
+        4,
+    )
+    .expect("top bars");
+    let top_inv = MeshInvariants::compute(&top_bars);
+    assert!(
+        top_inv.watertight && top_inv.non_manifold_edges == 0 && top_inv.boundary_edges == 0,
+        "holed-face grid must be watertight: {top_inv:?}"
+    );
+}

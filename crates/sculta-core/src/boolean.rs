@@ -5499,13 +5499,17 @@ type OwnedBoolStepResult = Result<(PolyMesh, (bool, bool)), Box<(PolyMesh, Strin
 
 fn boolean_op_owned_step(
     mut a: PolyMesh,
-    a_certs: (bool, bool),
+    mut a_certs: (bool, bool),
     b: &PolyMesh,
     op: BoolOp,
     b_name: Option<&str>,
     op_id: u32,
     require_clean_edges: bool,
 ) -> OwnedBoolStepResult {
+    if let Some(refined) = refine_analytic_cylinders_for_tool(&a, b) {
+        a = refined;
+        a_certs = a.certificates();
+    }
     let (a_si, a_manifold) = a_certs;
     let a_si_eff = a_si
         || (a.faces.len() <= SI_CERTIFY_SMALL_FACES
@@ -5602,19 +5606,26 @@ fn boolean_op_with_certs(
     op_id: u32,
     write_certs: bool,
 ) -> Result<(PolyMesh, (bool, bool)), String> {
-    let (mut res, mut prov) = boolean_op_unchecked(a, b, op, b_name, op_id, true)?;
-    if let Some(msg) = silent_noop_reason(a, b, op, &res) {
+    let refined_a = refine_analytic_cylinders_for_tool(a, b);
+    let a_use = refined_a.as_ref().unwrap_or(a);
+    let certs_use = if refined_a.is_some() {
+        None
+    } else {
+        known_a_certs
+    };
+    let (mut res, mut prov) = boolean_op_unchecked(a_use, b, op, b_name, op_id, true)?;
+    if let Some(msg) = silent_noop_reason(a_use, b, op, &res) {
         return Err(msg);
     }
-    let (a_si, a_manifold) = known_a_certs.unwrap_or_else(|| a.certificates());
-    let mut si = certify_from_operand(a, a_si, &res, &prov);
+    let (a_si, a_manifold) = certs_use.unwrap_or_else(|| a_use.certificates());
+    let mut si = certify_from_operand(a_use, a_si, &res, &prov);
     if si == SiVerdict::Overlap {
         // The exact split left faces passing through each other (it proves its own triangles,
         // but cleanup of what it handed to the plane splitter can still fold): redo the boolean
         // with the plane splitter alone, and keep that unless it is proven bad as well.
-        if let Ok((alt, alt_prov)) = boolean_op_unchecked(a, b, op, b_name, op_id, false) {
-            if silent_noop_reason(a, b, op, &alt).is_none() {
-                let alt_si = certify_from_operand(a, a_si, &alt, &alt_prov);
+        if let Ok((alt, alt_prov)) = boolean_op_unchecked(a_use, b, op, b_name, op_id, false) {
+            if silent_noop_reason(a_use, b, op, &alt).is_none() {
+                let alt_si = certify_from_operand(a_use, a_si, &alt, &alt_prov);
                 if alt_si != SiVerdict::Overlap {
                     (res, prov, si) = (alt, alt_prov, alt_si);
                 }
@@ -5636,6 +5647,309 @@ fn boolean_op_with_certs(
         record_tool_nudge(event);
     }
     Ok((res, (si, manifold)))
+}
+
+/// Detect when a coarse rotated outer analytic cylinder on `a` has chordal sagitta large enough
+/// to miss a shallow cut from `b` (e.g. a 0.03 mm flat on a 32-seg cylinder rotated 5.625°, #877).
+/// Returns a refined copy of `a` whose affected cylinder rings are subdivided onto the exact
+/// analytic radius `R` so the cut succeeds cleanly at any rotation angle.
+fn refine_analytic_cylinders_for_tool(a: &PolyMesh, b: &PolyMesh) -> Option<PolyMesh> {
+    if a.surfaces.is_empty() || a.faces.is_empty() || b.faces.is_empty() {
+        return None;
+    }
+    let has_cyl = a
+        .surfaces
+        .iter()
+        .any(|s| matches!(s, crate::analytic::AnalyticSurface::Cylinder { .. }));
+    if !has_cyl {
+        return None;
+    }
+
+    let b_bb = b.aabb();
+    let mut refinements: Vec<(u32, Vec3, Vec3, f64, usize)> = Vec::new();
+
+    for (sid, surf) in a.surfaces.iter().enumerate() {
+        let crate::analytic::AnalyticSurface::Cylinder {
+            origin,
+            axis,
+            radius,
+            ..
+        } = *surf
+        else {
+            continue;
+        };
+        if !radius.is_finite() || radius <= 1e-6 || axis.len_sq() < 0.5 {
+            continue;
+        }
+        let u = axis.normalized();
+        let mut t_min = f64::INFINITY;
+        let mut t_max = f64::NEG_INFINITY;
+        let mut max_chord = 0.0_f64;
+        let mut cyl_face_count = 0usize;
+        for f in &a.faces {
+            if f.surface != Some(SurfaceRef::new(sid as u32, true)) {
+                continue;
+            }
+            cyl_face_count += 1;
+            let n = f.verts.len();
+            for i in 0..n {
+                let p0 = a.verts[f.verts[i]];
+                let p1 = a.verts[f.verts[(i + 1) % n]];
+                let t0 = (p0 - origin).dot(u);
+                let t1 = (p1 - origin).dot(u);
+                t_min = t_min.min(t0);
+                t_max = t_max.max(t0);
+                if (t1 - t0).abs() <= 1e-4 * radius {
+                    let chord = (p1 - p0).len();
+                    if chord > max_chord {
+                        max_chord = chord;
+                    }
+                }
+            }
+        }
+        if cyl_face_count < 6 || !(t_max - t_min).is_finite() || t_max <= t_min + 1e-9 {
+            continue;
+        }
+        // Quick AABB reject against the true cylinder envelope.
+        let c_lo = origin + u * t_min;
+        let c_hi = origin + u * t_max;
+        let cyl_min = c_lo.min(c_hi) - Vec3::splat(radius);
+        let cyl_max = c_lo.max(c_hi) + Vec3::splat(radius);
+        if b_bb.max.x < cyl_min.x - 1e-6
+            || b_bb.min.x > cyl_max.x + 1e-6
+            || b_bb.max.y < cyl_min.y - 1e-6
+            || b_bb.min.y > cyl_max.y + 1e-6
+            || b_bb.max.z < cyl_min.z - 1e-6
+            || b_bb.min.z > cyl_max.z + 1e-6
+        {
+            continue;
+        }
+
+        // Compute current chordal apothem `r_poly = sqrt(R^2 - (chord/2)^2)` and sagitta.
+        let half_c = 0.5 * max_chord;
+        if half_c <= 1e-9 || half_c >= radius {
+            continue;
+        }
+        let r_poly = (radius * radius - half_c * half_c).sqrt();
+        let sagitta = radius - r_poly;
+        if sagitta <= 1e-9 * radius {
+            continue;
+        }
+
+        // Exact minimum distance from `b`'s solid triangles to the cylinder axis segment `[c_lo, c_hi]`.
+        let d_axis = min_dist_mesh_to_segment(b, c_lo, c_hi);
+        if !d_axis.is_finite() || d_axis >= radius - 1e-7 * radius {
+            continue;
+        }
+        let penetration = radius - d_axis;
+        // Only refine when the tool's shallow penetration is comparable to or smaller than
+        // the polygon's chordal sagitta (so rotation phase could make the mesh miss the tool).
+        if sagitta < 0.75 * penetration {
+            continue;
+        }
+        let cur_theta = 2.0 * (half_c / radius).asin();
+        let target_ratio = ((d_axis + 0.5 * penetration) / radius).clamp(0.0, 1.0 - 1e-9);
+        let req_theta = 2.0 * target_ratio.acos();
+        if req_theta <= 1e-6 {
+            continue;
+        }
+        let mult = ((cur_theta / req_theta).ceil() as usize).clamp(2, 16);
+        refinements.push((sid as u32, origin, u, radius, mult));
+    }
+
+    if refinements.is_empty() {
+        return None;
+    }
+
+    let mut cur = a.clone();
+    for (sid, origin, axis, radius, mult) in refinements {
+        cur = subdivide_outer_cylinder_surface(&cur, sid, origin, axis, radius, mult)?;
+    }
+    if crate::invariants::MeshInvariants::compute(&cur).is_valid_solid() {
+        Some(cur)
+    } else {
+        None
+    }
+}
+
+/// Minimum Euclidean distance from any triangle of `mesh` to line segment `[seg_a, seg_b]`.
+fn min_dist_mesh_to_segment(mesh: &PolyMesh, seg_a: Vec3, seg_b: Vec3) -> f64 {
+    let ab = seg_b - seg_a;
+    let ab2 = ab.len_sq();
+    let sample_steps = 16usize;
+    let mut best_d2 = f64::INFINITY;
+    for fi in 0..mesh.faces.len() {
+        for [i0, i1, i2] in mesh.triangulate_face(fi) {
+            let tri = [mesh.verts[i0], mesh.verts[i1], mesh.verts[i2]];
+            // Sample segment endpoints + intermediate stations, plus project triangle vertices onto segment.
+            for k in 0..=sample_steps {
+                let t = (k as f64) / (sample_steps as f64);
+                let q = seg_a + ab * t;
+                if let Some((d2, _)) = crate::spatial::closest_barycentric_on_tri(q, &tri) {
+                    if d2 < best_d2 {
+                        best_d2 = d2;
+                    }
+                }
+            }
+            if ab2 > 1e-24 {
+                for &tv in &tri {
+                    let t = ((tv - seg_a).dot(ab) / ab2).clamp(0.0, 1.0);
+                    let q = seg_a + ab * t;
+                    if let Some((d2, _)) = crate::spatial::closest_barycentric_on_tri(q, &tri) {
+                        if d2 < best_d2 {
+                            best_d2 = d2;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    best_d2.sqrt()
+}
+
+/// Watertightly subdivide circumferential edges of outer analytic cylinder `sid` by factor `mult`,
+/// projecting new vertices onto exact radius `radius` and splicing matching cap polygon rims.
+fn subdivide_outer_cylinder_surface(
+    mesh: &PolyMesh,
+    sid: u32,
+    origin: Vec3,
+    axis: Vec3,
+    radius: f64,
+    mult: usize,
+) -> Option<PolyMesh> {
+    let target_sr = Some(SurfaceRef::new(sid, true));
+    let mut out = PolyMesh::new();
+    out.verts = mesh.verts.clone();
+    out.materials = mesh.materials.clone();
+    out.surfaces = mesh.surfaces.clone();
+    out.smooth_angle_deg = mesh.smooth_angle_deg;
+    out.weighted_normals = mesh.weighted_normals;
+    out.pivot = mesh.pivot;
+    out.render_meta = mesh.render_meta.clone();
+
+    // Split every circumferential edge on faces belonging to `target_sr`.
+    let mut split_map: std::collections::HashMap<(usize, usize), Vec<usize>> =
+        std::collections::HashMap::new();
+    let is_circ_edge = |verts: &[Vec3], u: usize, v: usize| -> bool {
+        let tu = (verts[u] - origin).dot(axis);
+        let tv = (verts[v] - origin).dot(axis);
+        (tv - tu).abs() <= 1e-4 * radius
+    };
+
+    for f in &mesh.faces {
+        if f.surface != target_sr {
+            continue;
+        }
+        let n = f.verts.len();
+        for i in 0..n {
+            let u = f.verts[i];
+            let v = f.verts[(i + 1) % n];
+            if !is_circ_edge(&mesh.verts, u, v) {
+                continue;
+            }
+            let key = if u < v { (u, v) } else { (v, u) };
+            split_map.entry(key).or_insert_with(|| {
+                let (lo, hi) = key;
+                let p0 = mesh.verts[lo];
+                let p1 = mesh.verts[hi];
+                let t_mid = 0.5 * ((p0 - origin).dot(axis) + (p1 - origin).dot(axis));
+                let center = origin + axis * t_mid;
+                let r0 = (p0 - center).normalized();
+                let r1 = (p1 - center).normalized();
+                let cos_a = r0.dot(r1).clamp(-1.0, 1.0);
+                let ang = cos_a.acos();
+                let mut chain = Vec::with_capacity(mult + 1);
+                chain.push(lo);
+                for s in 1..mult {
+                    let frac = (s as f64) / (mult as f64);
+                    let dir = if ang.abs() > 1e-8 {
+                        let sin_a = ang.sin();
+                        (r0 * ((1.0 - frac) * ang).sin() + r1 * (frac * ang).sin()) * (1.0 / sin_a)
+                    } else {
+                        r0.lerp(r1, frac).normalized()
+                    };
+                    chain.push(out.add_vert(center + dir.normalized() * radius));
+                }
+                chain.push(hi);
+                chain
+            });
+        }
+    }
+
+    if split_map.is_empty() {
+        return None;
+    }
+
+    let get_chain = |u: usize, v: usize| -> Option<Vec<usize>> {
+        let key = if u < v { (u, v) } else { (v, u) };
+        let c = split_map.get(&key)?;
+        if u == key.0 {
+            Some(c.clone())
+        } else {
+            Some(c.iter().copied().rev().collect())
+        }
+    };
+
+    for f in &mesh.faces {
+        if f.surface == target_sr && f.verts.len() == 4 {
+            // Quad cylinder wall: find the two opposite split circumferential edges.
+            let c01 = get_chain(f.verts[0], f.verts[1]);
+            let c23 = get_chain(f.verts[2], f.verts[3]);
+            if let (Some(bot), Some(top_rev)) = (c01, c23) {
+                if bot.len() == mult + 1 && top_rev.len() == mult + 1 {
+                    let top: Vec<usize> = top_rev.into_iter().rev().collect();
+                    for s in 0..mult {
+                        let fi = out.add_face_with_tags(
+                            SmallVec::from_slice(&[bot[s], bot[s + 1], top[s + 1], top[s]]),
+                            f.op_id,
+                            Some(f.lineage),
+                            &f.tags,
+                        );
+                        out.faces[fi].mat_id = f.mat_id;
+                        out.faces[fi].surface = f.surface;
+                    }
+                    continue;
+                }
+            }
+            let c12 = get_chain(f.verts[1], f.verts[2]);
+            let c30 = get_chain(f.verts[3], f.verts[0]);
+            if let (Some(bot), Some(top_rev)) = (c12, c30) {
+                if bot.len() == mult + 1 && top_rev.len() == mult + 1 {
+                    let top: Vec<usize> = top_rev.into_iter().rev().collect();
+                    for s in 0..mult {
+                        let fi = out.add_face_with_tags(
+                            SmallVec::from_slice(&[bot[s], bot[s + 1], top[s + 1], top[s]]),
+                            f.op_id,
+                            Some(f.lineage),
+                            &f.tags,
+                        );
+                        out.faces[fi].mat_id = f.mat_id;
+                        out.faces[fi].surface = f.surface;
+                    }
+                    continue;
+                }
+            }
+        }
+        // Any other face (caps, or triangulated cylinder sides): splice split edges cleanly.
+        let mut new_verts: SmallVec<[usize; 4]> = SmallVec::with_capacity(f.verts.len());
+        let n = f.verts.len();
+        for i in 0..n {
+            let u = f.verts[i];
+            let v = f.verts[(i + 1) % n];
+            if let Some(chain) = get_chain(u, v) {
+                for &vid in &chain[..chain.len() - 1] {
+                    new_verts.push(vid);
+                }
+            } else {
+                new_verts.push(u);
+            }
+        }
+        let fi = out.add_face_with_tags(new_verts, f.op_id, Some(f.lineage), &f.tags);
+        out.faces[fi].mat_id = f.mat_id;
+        out.faces[fi].surface = f.surface;
+    }
+
+    Some(out)
 }
 
 /// Safety net against a boolean that silently returns operand A untouched (or nothing) although

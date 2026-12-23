@@ -19,7 +19,7 @@ use crate::math::{Aabb, Vec3};
 use crate::mesh::PolyMesh;
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 
 /// Configuration for [`repair_mesh`].
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -377,77 +377,27 @@ pub fn repair_mesh(mesh: &PolyMesh, opts: &RepairOptions) -> (PolyMesh, RepairRe
 
     // Stage 5: Connected-component BFS winding propagation & outward shell orientation.
     if opts.fix_winding && !out.faces.is_empty() {
-        let nf = out.faces.len();
-        let mut adj_edges: HashMap<(usize, usize), Vec<(usize, bool)>> = HashMap::new();
-        for (fi, f) in out.faces.iter().enumerate() {
-            let n = f.verts.len();
-            for i in 0..n {
-                let u = f.verts[i];
-                let v = f.verts[(i + 1) % n];
-                let key = undir_edge(u, v);
-                let forward = u < v;
-                adj_edges.entry(key).or_default().push((fi, forward));
+        let loops: Vec<&[usize]> = out.faces.iter().map(|f| f.verts.as_slice()).collect();
+        let plan = crate::boundary::compute_best_effort_winding(&loops);
+        for comp in plan.components {
+            for &fi in &comp.faces {
+                if plan.flip[fi] {
+                    out.faces[fi].verts.reverse();
+                    rep.flipped_faces += 1;
+                }
             }
-        }
-        let mut face_adj: Vec<Vec<(usize, bool)>> = vec![Vec::new(); nf];
-        for list in adj_edges.values() {
-            if list.len() == 2 {
-                let (f0, d0) = list[0];
-                let (f1, d1) = list[1];
-                // Adjacent faces are consistently oriented iff they traverse the shared edge in OPPOSITE directions.
-                let same_dir = d0 == d1;
-                face_adj[f0].push((f1, same_dir));
-                face_adj[f1].push((f0, same_dir));
-            }
-        }
-
-        let mut visited = vec![false; nf];
-        let mut flipped = vec![false; nf];
-        for start in 0..nf {
-            if visited[start] {
-                continue;
-            }
-            let mut comp = Vec::new();
-            let mut q = VecDeque::new();
-            visited[start] = true;
-            q.push_back(start);
-            while let Some(u) = q.pop_front() {
-                comp.push(u);
-                for &(v, need_flip_rel) in &face_adj[u] {
-                    if !visited[v] {
-                        visited[v] = true;
-                        flipped[v] = flipped[u] ^ need_flip_rel;
-                        q.push_back(v);
+            if comp.closed {
+                let mut vol6 = 0.0f64;
+                for &fi in &comp.faces {
+                    for [a, b, c] in out.triangulate_face(fi) {
+                        vol6 += out.verts[a].dot(out.verts[b].cross(out.verts[c]));
                     }
                 }
-            }
-            // Apply relative flips inside component first.
-            for &fi in &comp {
-                if flipped[fi] {
-                    out.faces[fi].verts.reverse();
-                    rep.flipped_faces += 1;
-                }
-            }
-            // Check if component is closed; if so and signed volume < 0, flip entire component outward.
-            let mut comp_edges: HashMap<(usize, usize), usize> = HashMap::new();
-            let mut vol6 = 0.0f64;
-            for &fi in &comp {
-                let f = &out.faces[fi];
-                let n = f.verts.len();
-                for i in 0..n {
-                    *comp_edges
-                        .entry(undir_edge(f.verts[i], f.verts[(i + 1) % n]))
-                        .or_insert(0) += 1;
-                }
-                for [a, b, c] in out.triangulate_face(fi) {
-                    vol6 += out.verts[a].dot(out.verts[b].cross(out.verts[c]));
-                }
-            }
-            let comp_closed = comp_edges.values().all(|&c| c == 2);
-            if comp_closed && vol6 < 0.0 {
-                for &fi in &comp {
-                    out.faces[fi].verts.reverse();
-                    rep.flipped_faces += 1;
+                if vol6 < 0.0 {
+                    for &fi in &comp.faces {
+                        out.faces[fi].verts.reverse();
+                        rep.flipped_faces += 1;
+                    }
                 }
             }
         }

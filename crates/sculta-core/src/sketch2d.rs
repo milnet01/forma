@@ -147,7 +147,7 @@ pub fn rect_2d(w: f64, h: f64, center: Pt2, radius: f64, segs: usize) -> Result<
         (cx - hw, cy + hh),
     ];
     if radius > 1e-9 {
-        fillet_2d(&base, radius, segs.clamp(2, 64))
+        fillet_2d(&base, radius, segs.clamp(2, 256))
     } else {
         Ok(base)
     }
@@ -164,7 +164,7 @@ pub fn circle_2d(r: f64, center: Pt2, segs: usize) -> Result<Vec<Pt2>, String> {
     if !center.0.is_finite() || !center.1.is_finite() {
         return Err("circle2d: center must be finite".into());
     }
-    let n = segs.clamp(3, 256);
+    let n = segs.clamp(3, crate::primitives::MAX_CHORD_SEGS);
     Ok((0..n)
         .map(|i| {
             let a = 2.0 * PI * (i as f64) / (n as f64);
@@ -186,7 +186,7 @@ pub fn ellipse_2d(rx: f64, ry: f64, center: Pt2, segs: usize) -> Result<Vec<Pt2>
     if !center.0.is_finite() || !center.1.is_finite() {
         return Err("ellipse2d: center must be finite".into());
     }
-    let n = segs.clamp(6, 256);
+    let n = segs.clamp(6, crate::primitives::MAX_CHORD_SEGS);
     Ok((0..n)
         .map(|i| {
             let a = 2.0 * PI * (i as f64) / (n as f64);
@@ -284,7 +284,7 @@ pub fn fillet_2d(pts: &[Pt2], radius: f64, segs: usize) -> Result<Vec<Pt2>, Stri
         return Ok(loop_pts);
     }
 
-    let arc_segs = segs.clamp(2, 48);
+    let arc_segs = segs.clamp(2, 256);
     let mut out = Vec::with_capacity(n * (arc_segs + 1));
 
     for i in 0..n {
@@ -1104,4 +1104,118 @@ pub fn extrude_region_with_holes_2d(
         }
     }
     merged.ok_or_else(|| "extrude2d: no valid outer 2D contours found".into())
+}
+
+/// Clip an axis-aligned 2D grid of bars (width `width`, spaced by `du` along U and/or `dv`
+/// along V, anchored at `(0, 0)`) to an arbitrary multi-loop 2D region (with even-odd holes).
+///
+/// Unions all U-bars and V-bars and intersects the result with `region` in one arrangement pass,
+/// returning clean CCW outer contours and CW hole contours ready for [`extrude_region_2d`].
+///
+/// # Errors
+/// Returns an error if inputs are invalid, the bar count exceeds 256 per axis, or no bars
+/// intersect `region`.
+pub fn clip_grid_on_region_2d(
+    region: &[Vec<Pt2>],
+    du: Option<f64>,
+    dv: Option<f64>,
+    width: f64,
+) -> Result<Vec<Vec<Pt2>>, String> {
+    if !width.is_finite() || width <= 1e-6 {
+        return Err(format!("grid_on: bar width 'w' must be finite and > 0 (got {width})"));
+    }
+    if du.is_none() && dv.is_none() {
+        return Err("grid_on: specify at least one spacing ('du' and/or 'dv')".into());
+    }
+    for (label, step) in [("du", du), ("dv", dv)] {
+        if let Some(s) = step {
+            if !s.is_finite() || s <= 1e-6 {
+                return Err(format!(
+                    "grid_on: spacing '{label}' must be finite and > 0 (got {s})"
+                ));
+            }
+        }
+    }
+
+    let clean_region: Vec<Vec<Pt2>> = region
+        .iter()
+        .map(|l| clean_loop_2d(l))
+        .filter(|l| l.len() >= 3 && signed_area_2d(l).abs() > 1e-12)
+        .collect();
+    if clean_region.is_empty() {
+        return Err("grid_on: face region is empty or degenerate".into());
+    }
+
+    let mut u_min = f64::INFINITY;
+    let mut u_max = f64::NEG_INFINITY;
+    let mut v_min = f64::INFINITY;
+    let mut v_max = f64::NEG_INFINITY;
+    for lp in &clean_region {
+        for &(u, v) in lp {
+            u_min = u_min.min(u);
+            u_max = u_max.max(u);
+            v_min = v_min.min(v);
+            v_max = v_max.max(v);
+        }
+    }
+
+    let hw = 0.5 * width;
+    let span = (u_max - u_min).max(v_max - v_min).max(width);
+    let pad = span * 0.05 + width;
+
+    let collect_bars = |step: Option<f64>, lo: f64, hi: f64, label: &str| -> Result<Vec<f64>, String> {
+        let Some(s) = step else {
+            return Ok(Vec::new());
+        };
+        let k0 = ((lo - hw) / s).floor() as i64;
+        let k1 = ((hi + hw) / s).ceil() as i64;
+        let count = k1.saturating_sub(k0).saturating_add(1);
+        if count > 256 {
+            return Err(format!(
+                "grid_on: {count} '{label}' bars across face exceeds limit (256); increase '{label}'"
+            ));
+        }
+        let mut centers = Vec::new();
+        for k in k0..=k1 {
+            let c = (k as f64) * s;
+            if c + hw > lo + 1e-9 && c - hw < hi - 1e-9 {
+                centers.push(c);
+            }
+        }
+        Ok(centers)
+    };
+
+    let u_bars = collect_bars(du, u_min, u_max, "du")?;
+    let v_bars = collect_bars(dv, v_min, v_max, "dv")?;
+    if u_bars.is_empty() && v_bars.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut segs: Vec<(Pt2, Pt2)> = Vec::new();
+    for lp in &clean_region {
+        for i in 0..lp.len() {
+            segs.push((lp[i], lp[(i + 1) % lp.len()]));
+        }
+    }
+    let va = v_min - pad;
+    let vb = v_max + pad;
+    for &uk in &u_bars {
+        segs.push(((uk - hw, va), (uk - hw, vb)));
+        segs.push(((uk + hw, va), (uk + hw, vb)));
+    }
+    let ua = u_min - pad;
+    let ub = u_max + pad;
+    for &vj in &v_bars {
+        segs.push(((ua, vj - hw), (ub, vj - hw)));
+        segs.push(((ua, vj + hw), (ub, vj + hw)));
+    }
+
+    let loops = extract_arrangement_loops(&segs, |p| {
+        if !point_in_region_2d(p, &clean_region) {
+            return false;
+        }
+        u_bars.iter().any(|&uk| (p.0 - uk).abs() <= hw)
+            || v_bars.iter().any(|&vj| (p.1 - vj).abs() <= hw)
+    });
+    Ok(loops)
 }

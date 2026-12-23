@@ -27,7 +27,7 @@ pub(crate) fn write_stdout_line(line: &str) -> bool {
     }
 }
 
-const SCRIPT_OPTIONS: &str = "[--dialect|-d pipe|compact] [--unit|-u UNIT] [--strict|--no-strict] [--no-fs] [--allow-import-dir|--fs-root DIR] [--json] [--critique] [--profile general|mechanical|print] [--raw-box] [--contact-tolerance LEN] [--report-disjoint] [--scene] [--max-tris N] [--pivot origin|center|base] [--smooth DEG]";
+const SCRIPT_OPTIONS: &str = "[--dialect|-d pipe|compact] [--unit|-u UNIT] [--chord-tol LEN] [--strict|--no-strict] [--no-fs] [--allow-import-dir|--fs-root DIR] [--json] [--critique] [--profile general|mechanical|print] [--raw-box] [--contact-tolerance LEN] [--report-disjoint] [--scene] [--max-tris N] [--pivot origin|center|base] [--smooth DEG]";
 const PREVIEW_OPTIONS: &str =
     "[--size PX] [--view quad|front|back|right|left|top|iso] [--mode shaded|section|wire|scale] [--aa]";
 const DRAW_OPTIONS: &str = "[--callouts] [--fit SPEC]";
@@ -81,6 +81,7 @@ fn print_help() {
            --callouts            Opt-in Ø bore and bolt-circle callouts on SVG blueprints\n\
            --fit SPEC            Attach designer-supplied fit designation (e.g. H7 or 20=H7; repeatable, implies --callouts)\n\
            --unit, -u UNIT       Model unit: m|cm|mm|um|in|ft (default: m)\n\
+          --chord-tol LEN       Max radial chord error for circular features in model units (#880)\n\
            --strict/--no-strict  Enforce watertight manifold geometry and reject perturbed Boolean results (default: --strict)\n\
            --critique            Run deterministic craftsmanship lint & assembly contact checks\n\
            --contact-tolerance L Absolute NEAR_GAP window in model units\n\
@@ -549,6 +550,7 @@ fn main() {
     let is_draw_cmd = args[0] == "draw";
     let mut dialect = Dialect::Pipe;
     let mut unit: Option<Unit> = None;
+    let mut chord_tol: Option<f64> = None;
     let mut export_settings = sculta_core::ExportSettings::default();
     let mut strict = true;
     let mut allow_fs_import = true;
@@ -605,6 +607,19 @@ fn main() {
                     eprintln!("ERR: {e}");
                     process::exit(2);
                 }));
+                i += 2;
+            }
+            "--chord-tol" => {
+                let Some(val) = option_value(&args, i) else {
+                    eprintln!("ERR: --chord-tol requires a positive finite number");
+                    process::exit(2);
+                };
+                let tol = val.parse::<f64>().unwrap_or(f64::NAN);
+                if !tol.is_finite() || tol <= 0.0 {
+                    eprintln!("ERR: --chord-tol must be positive and finite (got '{val}')");
+                    process::exit(2);
+                }
+                chord_tol = Some(tol);
                 i += 2;
             }
             "--out" | "-o" => {
@@ -880,6 +895,9 @@ fn main() {
     scene.export_settings = export_settings;
     if let Some(u) = unit {
         scene.unit = u;
+    }
+    if let Some(tol) = chord_tol {
+        scene.set_chord_tol(Some(tol));
     }
 
     match eval_script_typed(&mut scene, dialect, &src) {

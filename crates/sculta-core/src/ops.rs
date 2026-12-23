@@ -845,6 +845,63 @@ pub fn bevel_edges(
     bevel_edges_with_warning(mesh, sel, width, segments, op_id).map(|(m, _)| m)
 }
 
+/// Sample `segments + 1` points `(u, v)` along the unit superellipse quadrant `u^r + v^r = 1`
+/// from `(1.0, 0.0)` at `s = 0` to `(0.0, 1.0)` at `s = segments` (`r = -2 * ln(2) / ln(shape)`).
+///
+/// For `shape == 0.5` (`r = 2.0`), uses exact circular angle spacing `(cos, sin)`.
+/// For `shape != 0.5`, uses equal-arc-length resampling across the superellipse so flatter ends
+/// (`shape > 0.5`, G2 zero-curvature joins) receive well-distributed segments (#898).
+fn superellipse_arc_points(segments: usize, shape: f64) -> Vec<(f64, f64)> {
+    let mut out = Vec::with_capacity(segments + 1);
+    if segments <= 1 {
+        out.push((1.0, 0.0));
+        out.push((0.0, 1.0));
+        return out;
+    }
+    if (shape - 0.5).abs() <= 1e-12 {
+        for s in 0..=segments {
+            let a = (s as f64) / (segments as f64) * PI * 0.5;
+            out.push((a.cos(), a.sin()));
+        }
+        return out;
+    }
+    let r = -2.0 * std::f64::consts::LN_2 / shape.ln();
+    const FINE: usize = 256;
+    let mut fine: Vec<(f64, f64)> = Vec::with_capacity(FINE + 1);
+    let mut cum: Vec<f64> = Vec::with_capacity(FINE + 1);
+    cum.push(0.0);
+    for i in 0..=FINE {
+        let pt = if i == 0 {
+            (1.0, 0.0)
+        } else if i == FINE {
+            (0.0, 1.0)
+        } else {
+            let a = (i as f64) / (FINE as f64) * PI * 0.5;
+            let (s, c) = a.sin_cos();
+            let scale = (c.powf(r) + s.powf(r)).powf(-1.0 / r);
+            (c * scale, s * scale)
+        };
+        if let Some(&prev) = fine.last() {
+            let ds = (pt.0 - prev.0).hypot(pt.1 - prev.1);
+            cum.push(cum.last().copied().unwrap_or(0.0) + ds);
+        }
+        fine.push(pt);
+    }
+    let total = cum.last().copied().unwrap_or(1.0).max(1e-12);
+    out.push((1.0, 0.0));
+    for s in 1..segments {
+        let target = total * (s as f64) / (segments as f64);
+        let idx = cum.partition_point(|&d| d < target).saturating_sub(1).min(FINE - 1);
+        let seg_l = (cum[idx + 1] - cum[idx]).max(1e-12);
+        let frac = ((target - cum[idx]) / seg_l).clamp(0.0, 1.0);
+        let a = fine[idx];
+        let b = fine[idx + 1];
+        out.push((a.0 + (b.0 - a.0) * frac, a.1 + (b.1 - a.1) * frac));
+    }
+    out.push((0.0, 1.0));
+    out
+}
+
 /// Bevel selected edges, optionally returning a non-fatal warning (e.g. when `segments > 1`
 /// is requested on the general 1-segment chamfer fallback).
 pub fn bevel_edges_with_warning(
@@ -854,10 +911,28 @@ pub fn bevel_edges_with_warning(
     segments: usize,
     op_id: u32,
 ) -> Result<(PolyMesh, Option<String>), String> {
+    bevel_edges_with_shape(mesh, sel, width, segments, 0.5, op_id)
+}
+
+/// Bevel selected edges with a configurable superellipse profile `shape` in `(0.0, 1.0)`
+/// (`0.5` = circular arc, `0.25` = chamfer, `> 0.5` = G2 zero-curvature-at-ends squircle, #898).
+pub fn bevel_edges_with_shape(
+    mesh: &PolyMesh,
+    sel: &EdgeSelector,
+    width: f64,
+    segments: usize,
+    shape: f64,
+    op_id: u32,
+) -> Result<(PolyMesh, Option<String>), String> {
     if !width.is_finite() || width <= 0.0 {
         return Err(format!("bevel: width must be finite and > 0 (got {width})"));
     }
-    let (out, warning) = bevel_edges_unchecked(mesh, sel, width, segments, op_id)?;
+    if !shape.is_finite() || shape <= 0.0 || shape >= 1.0 {
+        return Err(format!(
+            "bevel: shape must be strictly between 0 and 1 (got {shape}; 0.5 is circular)"
+        ));
+    }
+    let (out, warning) = bevel_edges_unchecked(mesh, sel, width, segments, shape, op_id)?;
     // Never trade a closed solid for an open or non-manifold one. When the edges leave
     // almost no room (the width collapses to ~0), the chamfer can tear the surface instead.
     let before = crate::invariants::MeshInvariants::compute(mesh);
@@ -908,16 +983,23 @@ fn bevel_edges_unchecked(
     sel: &EdgeSelector,
     width: f64,
     segments: usize,
+    shape: f64,
     op_id: u32,
 ) -> Result<(PolyMesh, Option<String>), String> {
     if width <= 1e-7 {
         return Ok((mesh.clone(), None));
     }
     let mut warnings: Vec<String> = Vec::new();
-    let clamped_segs = segments.clamp(1, 8);
+    let custom_shape = (shape - 0.5).abs() > 1e-12;
+    let is_rim_or_vert = matches!(
+        sel,
+        EdgeSelector::Vertical | EdgeSelector::TopRim | EdgeSelector::BottomRim | EdgeSelector::OuterRim
+    );
+    let max_segs = if is_rim_or_vert || custom_shape { 32 } else { 8 };
+    let clamped_segs = segments.clamp(1, max_segs);
     if segments != clamped_segs {
         warnings.push(format!(
-            "bevel: segs={segments} clamped to {clamped_segs} (supported range 1..=8)"
+            "bevel: segs={segments} clamped to {clamped_segs} (supported range 1..={max_segs})"
         ));
     }
     let segments = clamped_segs;
@@ -936,7 +1018,8 @@ fn bevel_edges_unchecked(
 
     // Specialized exact path 1: Vertical edges of a Z-prism/box (with or without holes)
     if matches!(sel, EdgeSelector::Vertical) {
-        if let Some((filleted, clamped_w)) = try_bevel_vertical_prism(mesh, width, segments, op_id)
+        if let Some((filleted, clamped_w)) =
+            try_bevel_vertical_prism(mesh, width, segments, shape, op_id)
         {
             if let Some(w_used) = clamped_w {
                 warnings.push(format!(
@@ -955,7 +1038,7 @@ fn bevel_edges_unchecked(
         let do_top = matches!(sel, EdgeSelector::TopRim | EdgeSelector::OuterRim);
         let do_bot = matches!(sel, EdgeSelector::BottomRim | EdgeSelector::OuterRim);
         if let Some((mut beveled, clamped_w, skipped_holes)) =
-            try_bevel_z_rims(mesh, width, segments, do_top, do_bot, op_id)
+            try_bevel_z_rims(mesh, width, segments, shape, do_top, do_bot, op_id)
         {
             if let Some(w_used) = clamped_w {
                 warnings.push(format!(
@@ -984,6 +1067,29 @@ fn bevel_edges_unchecked(
                 }
             }
             return Ok((beveled, join_warnings(warnings)));
+        }
+    }
+
+    // When a non-circular superellipse shape is requested on arbitrary edges, use the profiled
+    // superellipse bevel engine directly before falling back to general conic bevel.
+    if custom_shape {
+        if let Ok((out, sizes)) = crate::bevel_pro::bevel_edge_pairs_profiled(
+            mesh,
+            &edges,
+            width,
+            crate::bevel_pro::BevelMeasure::Offset,
+            segments,
+            shape,
+            Some(1e-4),
+            op_id,
+        ) {
+            if sizes.applied < width - 1e-9 {
+                warnings.push(format!(
+                    "bevel: width={width} clamped to {:.4} to fit edge geometry",
+                    sizes.applied
+                ));
+            }
+            return Ok((out, join_warnings(warnings)));
         }
     }
 
@@ -1533,8 +1639,15 @@ fn try_bevel_vertical_prism(
     mesh: &PolyMesh,
     radius: f64,
     segments: usize,
+    shape: f64,
     op_id: u32,
 ) -> Option<(PolyMesh, Option<f64>)> {
+    let custom_shape = (shape - 0.5).abs() > 1e-12;
+    let arc_uv = if custom_shape && segments > 1 {
+        superellipse_arc_points(segments, shape)
+    } else {
+        Vec::new()
+    };
     let ZPrismFootprint {
         z0,
         z1,
@@ -1582,6 +1695,16 @@ fn try_bevel_vertical_prism(
         if segments == 1 {
             rounded.push(p_start);
             rounded.push(p_end);
+        } else if custom_shape {
+            // Superellipse corner curve in local `(u1, u2)` frame anchored at `opp = curr + u1*d + u2*d`.
+            let opp = (curr.0 + (u1.0 + u2.0) * d, curr.1 + (u1.1 + u2.1) * d);
+            for &(u, v) in &arc_uv {
+                // `(1, 0) -> p_start = opp - u2*d`; `(0, 1) -> p_end = opp - u1*d`.
+                rounded.push((
+                    opp.0 - u2.0 * (d * u) - u1.0 * (d * v),
+                    opp.1 - u2.1 * (d * u) - u1.1 * (d * v),
+                ));
+            }
         } else {
             // Circular fillet tangent to both edges at p_start and p_end
             let dot = (u1.0 * u2.0 + u1.1 * u2.1).clamp(-0.999, 0.999);
@@ -1957,6 +2080,7 @@ fn try_bevel_z_rims(
     mesh: &PolyMesh,
     width: f64,
     segments: usize,
+    shape: f64,
     do_top: bool,
     do_bot: bool,
     op_id: u32,
@@ -1981,11 +2105,11 @@ fn try_bevel_z_rims(
         })
         .collect();
     if top_faces.len() != 1 || bot_faces.len() != 1 {
-        return try_bevel_z_rims_footprint(mesh, width, segments, do_top, do_bot, op_id);
+        return try_bevel_z_rims_footprint(mesh, width, segments, shape, do_top, do_bot, op_id);
     }
 
     let Some(existing) = extract_z_prism_rings(mesh, bot_faces[0], top_faces[0], z_tol) else {
-        return try_bevel_z_rims_footprint(mesh, width, segments, do_top, do_bot, op_id);
+        return try_bevel_z_rims_footprint(mesh, width, segments, shape, do_top, do_bot, op_id);
     };
     let n = existing[0].0.len();
     let k = existing.len();
@@ -2026,16 +2150,17 @@ fn try_bevel_z_rims(
         clamped_w = Some(clamped_w.map_or(w_top, |m| m.min(w_top)));
     }
 
+    let profile_pts = superellipse_arc_points(segments, shape);
+
     // Bottom end
     if do_bot && bot_is_vert && w_bot > 1e-7 {
         let base_poly = &existing[0].0;
-        for s in 0..=segments {
+        for (s, &(u, v)) in profile_pts.iter().enumerate() {
             let t = (s as f64) / (segments as f64); // 0 = bottom cap inner, 1 = side start
             let (ins, dz) = if segments == 1 {
                 (w_bot * (1.0 - t), w_bot * t)
             } else {
-                let a = t * PI * 0.5;
-                (w_bot * (1.0 - a.sin()), w_bot * (1.0 - a.cos()))
+                (w_bot * (1.0 - v), w_bot * (1.0 - u))
             };
             final_rings.push((inset_ccw_poly(base_poly, ins), z0 + dz, "bevel"));
         }
@@ -2056,13 +2181,12 @@ fn try_bevel_z_rims(
     // Top end
     if do_top && top_is_vert && w_top > 1e-7 {
         let top_poly = &existing[k - 1].0;
-        for s in 0..=segments {
+        for (s, &(u, v)) in profile_pts.iter().enumerate() {
             let t = (s as f64) / (segments as f64); // 0 = side end, 1 = top cap inner
             let (ins, dz) = if segments == 1 {
                 (w_top * t, w_top * (1.0 - t))
             } else {
-                let a = t * PI * 0.5;
-                (w_top * (1.0 - a.cos()), w_top * (1.0 - a.sin()))
+                (w_top * (1.0 - u), w_top * (1.0 - v))
             };
             let tag = if s == 0 { "side" } else { "bevel" };
             final_rings.push((inset_ccw_poly(top_poly, ins), z1 - dz, tag));
@@ -2211,6 +2335,7 @@ fn try_bevel_z_rims_footprint(
     mesh: &PolyMesh,
     width: f64,
     segments: usize,
+    shape: f64,
     do_top: bool,
     do_bot: bool,
     op_id: u32,
@@ -2268,15 +2393,15 @@ fn try_bevel_z_rims_footprint(
             .all(|(p, q)| (p.0 - q.0).hypot(p.1 - q.1) < xy_tol)
     };
 
+    let profile_pts = superellipse_arc_points(segments, shape);
     let mut final_rings: Vec<TaggedZPrismRing<'_>> = Vec::new();
     if do_bot {
-        for s in 0..=segments {
+        for (s, &(u, v)) in profile_pts.iter().enumerate() {
             let t = (s as f64) / (segments as f64);
             let (ins, dz) = if segments == 1 {
                 (w * (1.0 - t), w * t)
             } else {
-                let a = t * PI * 0.5;
-                (w * (1.0 - a.sin()), w * (1.0 - a.cos()))
+                (w * (1.0 - v), w * (1.0 - u))
             };
             final_rings.push((inset_ccw_poly(&outer, ins), z0 + dz, "bevel"));
         }
@@ -2285,13 +2410,12 @@ fn try_bevel_z_rims_footprint(
     }
 
     if do_top {
-        for s in 0..=segments {
+        for (s, &(u, v)) in profile_pts.iter().enumerate() {
             let t = (s as f64) / (segments as f64);
             let (ins, dz) = if segments == 1 {
                 (w * t, w * (1.0 - t))
             } else {
-                let a = t * PI * 0.5;
-                (w * (1.0 - a.cos()), w * (1.0 - a.sin()))
+                (w * (1.0 - u), w * (1.0 - v))
             };
             let tag = if s == 0 { "side" } else { "bevel" };
             final_rings.push((inset_ccw_poly(&outer, ins), z1 - dz, tag));
@@ -5469,4 +5593,307 @@ fn split_crossing_segments_2d(segs: &[Seg2D], tol: f64) -> Vec<Seg2D> {
         }
     }
     out
+}
+
+/// Options for [`grid_on_faces`].
+#[derive(Debug, Clone, Copy)]
+pub struct FaceGridOptions {
+    /// Spacing along the face's horizontal/U axis (`None` omits U-bars).
+    pub du: Option<f64>,
+    /// Spacing along the face's up-slope/V axis (`None` omits V-bars).
+    pub dv: Option<f64>,
+    /// In-plane width of each grid bar.
+    pub width: f64,
+    /// Extrusion depth of the grid bars along the face normal.
+    pub depth: f64,
+    /// World-space reference origin projected onto each face plane so neighboring faces align.
+    pub origin: Vec3,
+    /// Placement along the face normal in `[-1.0, 1.0]`: `+1.0` protrudes outward `[0, depth]`
+    /// (zero overlap with the host solid), `0.0` centers `[-depth/2, +depth/2]`, `-1.0` recesses
+    /// inward `[-depth, 0]`.
+    pub offset: f64,
+}
+
+impl Default for FaceGridOptions {
+    fn default() -> Self {
+        Self {
+            du: Some(1.0),
+            dv: Some(1.0),
+            width: 0.05,
+            depth: 0.1,
+            origin: Vec3::ZERO,
+            offset: 1.0,
+        }
+    }
+}
+
+/// Build a watertight grid of bars (mullions, louvres, or panel-joint cutters) in the plane of
+/// each selected planar face region, clipped to its exact outline (including holes) and aligned
+/// to `opts.origin`.
+///
+/// Adjacent coplanar selected faces are merged into planar regions before clipping so triangulated
+/// or holed facades produce continuous bars without interior seams.
+pub fn grid_on_faces(
+    mesh: &PolyMesh,
+    selector: &FaceSelector,
+    opts: FaceGridOptions,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    if mesh.faces.is_empty() || mesh.verts.is_empty() {
+        return Err("grid_on: target mesh is empty".into());
+    }
+    if !opts.depth.is_finite() || opts.depth <= 1e-6 {
+        return Err(format!(
+            "grid_on: bar depth 'd' must be finite and > 0 (got {})",
+            opts.depth
+        ));
+    }
+    if !opts.width.is_finite() || opts.width <= 1e-6 {
+        return Err(format!(
+            "grid_on: bar width 'w' must be finite and > 0 (got {})",
+            opts.width
+        ));
+    }
+    if !opts.origin.is_finite() {
+        return Err("grid_on: origin must have finite coordinates".into());
+    }
+    if !opts.offset.is_finite() {
+        return Err(format!(
+            "grid_on: offset must be finite (got {})",
+            opts.offset
+        ));
+    }
+    if opts.du.is_none() && opts.dv.is_none() {
+        return Err("grid_on: specify at least one spacing ('du' and/or 'dv')".into());
+    }
+
+    let selected = selector.select(mesh);
+    if selected.is_empty() {
+        return Err("grid_on: face selector matched 0 faces".into());
+    }
+
+    let bb = mesh.aabb();
+    let diag = bb.size().len().max(1.0);
+    let plane_tol = (1e-4 * diag).max(1e-7);
+
+    // Group selected faces into coplanar edge-connected clusters.
+    let mut sel_flag = vec![false; mesh.faces.len()];
+    for &fi in &selected {
+        sel_flag[fi] = true;
+    }
+    let mut edge_to_faces: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
+    for &fi in &selected {
+        let fv = &mesh.faces[fi].verts;
+        let k = fv.len();
+        for i in 0..k {
+            let ek = edge_key(fv[i], fv[(i + 1) % k]);
+            edge_to_faces.entry(ek).or_default().push(fi);
+        }
+    }
+
+    let mut visited = vec![false; mesh.faces.len()];
+    let mut clusters: Vec<Vec<usize>> = Vec::new();
+    for &seed in &selected {
+        if visited[seed] {
+            continue;
+        }
+        let n_seed = mesh.face_normal(seed);
+        if n_seed.len_sq() < 0.5 || mesh.faces[seed].verts.len() < 3 {
+            visited[seed] = true;
+            continue;
+        }
+        let p_seed = mesh.verts[mesh.faces[seed].verts[0]];
+        visited[seed] = true;
+        let mut queue = vec![seed];
+        let mut head = 0;
+        while head < queue.len() {
+            let cur = queue[head];
+            head += 1;
+            let fv = &mesh.faces[cur].verts;
+            let k = fv.len();
+            for i in 0..k {
+                let ek = edge_key(fv[i], fv[(i + 1) % k]);
+                if let Some(inc) = edge_to_faces.get(&ek) {
+                    for &nb in inc {
+                        if visited[nb] || !sel_flag[nb] {
+                            continue;
+                        }
+                        let n_nb = mesh.face_normal(nb);
+                        if n_nb.len_sq() < 0.5 || n_nb.dot(n_seed) < 1.0 - 1e-4 {
+                            continue;
+                        }
+                        let coplanar = mesh.faces[nb]
+                            .verts
+                            .iter()
+                            .all(|&vi| (mesh.verts[vi] - p_seed).dot(n_seed).abs() <= plane_tol);
+                        if coplanar {
+                            visited[nb] = true;
+                            queue.push(nb);
+                        }
+                    }
+                }
+            }
+        }
+        clusters.push(queue);
+    }
+
+    if clusters.is_empty() {
+        return Err("grid_on: selected faces have no valid planar geometry".into());
+    }
+
+    let off = opts.offset.clamp(-1.0, 1.0);
+    let z0 = ((off - 1.0) * 0.5) * opts.depth;
+    let z1 = ((off + 1.0) * 0.5) * opts.depth;
+
+    let mut combined: Option<PolyMesh> = None;
+    for (ci, cluster) in clusters.iter().enumerate() {
+        let mut n_sum = Vec3::ZERO;
+        let mut p_ref = Vec3::ZERO;
+        let mut p_cnt = 0usize;
+        for &fi in cluster {
+            let area = mesh.face_area(fi);
+            let fnrm = mesh.face_normal(fi);
+            if fnrm.len_sq() > 0.5 && area > 0.0 {
+                n_sum += fnrm * area;
+            }
+            for &vi in &mesh.faces[fi].verts {
+                p_ref += mesh.verts[vi];
+                p_cnt += 1;
+            }
+        }
+        let n = n_sum.normalized();
+        if n.len_sq() < 0.5 || p_cnt == 0 {
+            continue;
+        }
+        let p0 = p_ref / (p_cnt as f64);
+
+        let (u_axis, v_axis) = if n.z.abs() < 0.99 {
+            let v = (Vec3::Z - n * n.dot(Vec3::Z)).normalized();
+            let u = v.cross(n).normalized();
+            (u, v)
+        } else {
+            let u = (Vec3::X - n * n.dot(Vec3::X)).normalized();
+            let v = n.cross(u).normalized();
+            (u, v)
+        };
+        let origin_plane = opts.origin - n * (opts.origin - p0).dot(n);
+        let project = |p: Vec3| -> (f64, f64) {
+            let rel = p - origin_plane;
+            (rel.dot(u_axis), rel.dot(v_axis))
+        };
+
+        let mut dir_counts: HashMap<(usize, usize), usize> = HashMap::new();
+        for &fi in cluster {
+            let fv = &mesh.faces[fi].verts;
+            let k = fv.len();
+            for i in 0..k {
+                let u = fv[i];
+                let v = fv[(i + 1) % k];
+                if let Some(rev) = dir_counts.get_mut(&(v, u)) {
+                    if *rev > 1 {
+                        *rev -= 1;
+                    } else {
+                        dir_counts.remove(&(v, u));
+                    }
+                } else {
+                    *dir_counts.entry((u, v)).or_insert(0) += 1;
+                }
+            }
+        }
+        let mut boundary_edges: Vec<(usize, usize)> = Vec::new();
+        for ((u, v), count) in dir_counts {
+            for _ in 0..count {
+                boundary_edges.push((u, v));
+            }
+        }
+        boundary_edges.sort_unstable();
+        if boundary_edges.is_empty() {
+            continue;
+        }
+
+        let mut outgoing: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (ei, &(u, _)) in boundary_edges.iter().enumerate() {
+            outgoing.entry(u).or_default().push(ei);
+        }
+        let mut used_e = vec![false; boundary_edges.len()];
+        let mut face_loops_2d: Vec<Vec<(f64, f64)>> = Vec::new();
+        for start_e in 0..boundary_edges.len() {
+            if used_e[start_e] {
+                continue;
+            }
+            let start_v = boundary_edges[start_e].0;
+            let mut cur_e = start_e;
+            let mut loop_pts: Vec<(f64, f64)> = Vec::new();
+            let mut closed = false;
+            for _ in 0..=boundary_edges.len() {
+                if used_e[cur_e] {
+                    break;
+                }
+                used_e[cur_e] = true;
+                let (u, v) = boundary_edges[cur_e];
+                let pu = project(mesh.verts[u]);
+                let pv = project(mesh.verts[v]);
+                loop_pts.push(pu);
+                if v == start_v {
+                    closed = true;
+                    break;
+                }
+                let Some(cands) = outgoing.get(&v) else {
+                    break;
+                };
+                let in_ang = (pu.1 - pv.1).atan2(pu.0 - pv.0);
+                let mut best_e = None;
+                let mut best_turn = f64::INFINITY;
+                for &ce in cands {
+                    if used_e[ce] {
+                        continue;
+                    }
+                    let pw = project(mesh.verts[boundary_edges[ce].1]);
+                    let out_ang = (pw.1 - pv.1).atan2(pw.0 - pv.0);
+                    let mut turn = out_ang - in_ang;
+                    while turn <= 0.0 {
+                        turn += std::f64::consts::TAU;
+                    }
+                    if turn < best_turn {
+                        best_turn = turn;
+                        best_e = Some(ce);
+                    }
+                }
+                let Some(next_e) = best_e else {
+                    break;
+                };
+                cur_e = next_e;
+            }
+            if closed && loop_pts.len() >= 3 {
+                face_loops_2d.push(loop_pts);
+            }
+        }
+        if face_loops_2d.is_empty() {
+            continue;
+        }
+
+        let clipped =
+            crate::sketch2d::clip_grid_on_region_2d(&face_loops_2d, opts.du, opts.dv, opts.width)?;
+        if clipped.is_empty() {
+            continue;
+        }
+
+        let mut bars =
+            crate::sketch2d::extrude_region_2d(&clipped, z0, z1, op_id.wrapping_add(ci as u32))?;
+        for v in &mut bars.verts {
+            *v = origin_plane + u_axis * v.x + v_axis * v.y + n * v.z;
+        }
+        for f in &mut bars.faces {
+            f.add_tag("grid");
+        }
+        match &mut combined {
+            None => combined = Some(bars),
+            Some(acc) => acc.append_mesh(&bars),
+        }
+    }
+
+    combined.ok_or_else(|| {
+        "grid_on: no grid bars intersected the selected face(s) (adjust 'du'/'dv' or 'origin')"
+            .into()
+    })
 }
