@@ -85,7 +85,7 @@ print(sculta.eval_pipe(
 ))
 ```
 
-`sandbox/sculta.py` automatically copies the binary out of `noexec` mounts (such as `/mnt/data`) to `/tmp/sculta` with `chmod 0755`.
+`sandbox/sculta.py` automatically copies the binary out of `noexec` mounts (such as `/mnt/data`) to a private temporary folder, removed when Python exits.
 
 ## Option D: Constrain local LLMs with the GBNF grammar
 

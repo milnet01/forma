@@ -20,6 +20,7 @@ Example (ChatGPT VM after uploading `sculta-sandbox-linux-x86_64.zip`):
 
 from __future__ import annotations
 
+import atexit
 import json
 import os
 import shutil
@@ -31,6 +32,16 @@ from pathlib import Path
 from typing import Any
 
 _CACHED_BIN: str | None = None
+_PRIVATE_DIR: str | None = None
+
+
+def _private_dir() -> str:
+    """A folder only this user can write to, removed when Python exits."""
+    global _PRIVATE_DIR
+    if _PRIVATE_DIR is None or not os.path.isdir(_PRIVATE_DIR):
+        _PRIVATE_DIR = tempfile.mkdtemp(prefix="sculta_bin_")
+        atexit.register(shutil.rmtree, _PRIVATE_DIR, ignore_errors=True)
+    return _PRIVATE_DIR
 
 
 def _is_runnable(path: Path) -> bool:
@@ -63,11 +74,10 @@ def _ensure_executable(candidate: Path) -> str | None:
         return str(candidate)
 
     # Fallback for noexec mounts (e.g. /mnt/data in ChatGPT VM or read-only layers):
-    # copy to a writable temp directory and mark executable.
-    tmp_bin = Path(tempfile.gettempdir()) / "sculta"
+    # copy to a private temp directory and mark executable.
     try:
-        if tmp_bin.resolve() != candidate.resolve():
-            shutil.copy2(candidate, tmp_bin)
+        tmp_bin = Path(_private_dir()) / "sculta"
+        shutil.copy2(candidate, tmp_bin)
         os.chmod(tmp_bin, 0o755)
         if _is_runnable(tmp_bin):
             return str(tmp_bin)
@@ -95,7 +105,6 @@ def find_binary(bin_path: str | os.PathLike[str] | None = None) -> str:
     candidates.extend(
         [
             here / "sculta",
-            Path(tempfile.gettempdir()) / "sculta",
             Path("/opt/bin/sculta"),  # AWS Lambda Layer default bin path
             Path("/mnt/data/sculta"),  # ChatGPT VM uploaded file path
         ]
