@@ -41,6 +41,41 @@ pub fn make_poly2d(loops: &[Vec<Pt2>], holes: &[Vec<Pt2>], uv: UvRect, op_id: u3
     finish_flat(mesh, uv)
 }
 
+/// Where `normals()` points the shading normals of a flat shape.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum NormalMode {
+    /// Straight up (+Z), so grass is lit like the ground under it.
+    Up,
+    /// Away from a centre, the middle of the bounding box by default, so a bush is lit like a ball.
+    Out(Option<Vec3>),
+}
+
+/// Set the shading normal of every corner of a flat shape.
+pub fn set_normals(mesh: &mut PolyMesh, mode: NormalMode) -> Result<(), String> {
+    if !mesh.is_open_surface() {
+        return Err("normals() sets the lighting of flat shapes made with card() or poly2d(); use smooth() or flat() on a solid".into());
+    }
+    let centre = match mode {
+        NormalMode::Up => None,
+        NormalMode::Out(at) => {
+            let bb = mesh.aabb();
+            Some(at.unwrap_or((bb.min + bb.max) * 0.5))
+        }
+    };
+    for f in &mut mesh.faces {
+        f.normals = f
+            .verts
+            .iter()
+            .map(|&v| match centre.map(|c| mesh.verts[v] - c) {
+                // A corner on the centre itself has no outward direction.
+                Some(d) if d.len_sq() > 1e-18 => d.normalized(),
+                _ => Vec3::Z,
+            })
+            .collect();
+    }
+    Ok(())
+}
+
 fn finish_flat(mut mesh: PolyMesh, [left, top, right, bottom]: UvRect) -> Result<PolyMesh, String> {
     let usable = |a: f64, b: f64| a.is_finite() && b.is_finite() && a != b;
     if !usable(left, right) || !usable(top, bottom) {

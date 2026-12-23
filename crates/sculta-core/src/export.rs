@@ -572,7 +572,9 @@ fn compute_group_tangents(
     }
 
     let mut tan1 = vec![[0.0f64; 3]; v_cnt];
-    let mut tan2 = vec![[0.0f64; 3]; v_cnt];
+    // Which way the picture lies on the face, from the UVs alone: normals set by `normals()` may lie
+    // along the face, and a sign taken from them would differ between corners of one card.
+    let mut uv_side = vec![0.0f64; v_cnt];
     let corner_angle = |a: [f64; 3], b: [f64; 3], c: [f64; 3]| -> f64 {
         let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
         let e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
@@ -622,18 +624,9 @@ fn compute_group_tangents(
             (dp1[1] * dv2 - dp2[1] * dv1) * inv_det,
             (dp1[2] * dv2 - dp2[2] * dv1) * inv_det,
         ];
-        let mut tdir = [
-            (dp2[0] * du1 - dp1[0] * du2) * inv_det,
-            (dp2[1] * du1 - dp1[1] * du2) * inv_det,
-            (dp2[2] * du1 - dp1[2] * du2) * inv_det,
-        ];
         let sl = (sdir[0] * sdir[0] + sdir[1] * sdir[1] + sdir[2] * sdir[2]).sqrt();
-        let tl = (tdir[0] * tdir[0] + tdir[1] * tdir[1] + tdir[2] * tdir[2]).sqrt();
         if sl > 1e-15 {
             sdir = [sdir[0] / sl, sdir[1] / sl, sdir[2] / sl];
-        }
-        if tl > 1e-15 {
-            tdir = [tdir[0] / tl, tdir[1] / tl, tdir[2] / tl];
         }
         let w0 = corner_angle(p0, p1, p2);
         let w1 = corner_angle(p1, p2, p0);
@@ -642,9 +635,7 @@ fn compute_group_tangents(
             tan1[vi][0] += sdir[0] * w;
             tan1[vi][1] += sdir[1] * w;
             tan1[vi][2] += sdir[2] * w;
-            tan2[vi][0] += tdir[0] * w;
-            tan2[vi][1] += tdir[1] * w;
-            tan2[vi][2] += tdir[2] * w;
+            uv_side[vi] += det.signum() * w;
         }
     }
 
@@ -666,14 +657,7 @@ fn compute_group_tangents(
         if l2 > 1e-16 {
             let inv = 1.0 / l2.sqrt();
             let tu = [tp[0] * inv, tp[1] * inv, tp[2] * inv];
-            let n_cross_t = [
-                n[1] * tu[2] - n[2] * tu[1],
-                n[2] * tu[0] - n[0] * tu[2],
-                n[0] * tu[1] - n[1] * tu[0],
-            ];
-            let b = tan2[k];
-            let handed = n_cross_t[0] * b[0] + n_cross_t[1] * b[1] + n_cross_t[2] * b[2];
-            let w = if handed < 0.0 { -1.0f32 } else { 1.0f32 };
+            let w = if uv_side[k] < 0.0 { -1.0f32 } else { 1.0f32 };
             out.push([tu[0] as f32, tu[1] as f32, tu[2] as f32, w]);
         } else {
             let fb = ortho_unit_f32(normals[k]);

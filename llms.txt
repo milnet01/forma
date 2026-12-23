@@ -60,7 +60,7 @@ cargo build --release
   - `arc_tube(center=(x,y,z), rx=, rz=, start=-90, end=90, r=0.08)` (XZ elliptical arc)
   - `tube([(x,y,z), ...], r=0.08, closed=false)`
   - `extrude2d([(x,y), ...], z0=0, z1=1, holes=)`
-  - `card(w, h, uv=(left,top,right,bottom))` | `poly2d([(x,y), ...], holes=, uv=)` (flat one-sided shapes facing +Z for foliage and decals; `WT=open`)
+  - `card(w, h, uv=(left,top,right,bottom))` | `poly2d([(x,y), ...], holes=, uv=)` (flat one-sided shapes facing +Z for foliage and decals; `WT=open`); then `| normals("up")` (grass) or `| normals("out", at=(x,y,z))` (leaf crowns) sets their lighting
   - `loft([(z, [(x,y), ...]), ...], segs=24)` (`segs` 8..128)
   - `thread(r_minor, r_major, pitch, turns, segs=28)` (`segs` 12..96)
   - `sweep([(x,y), ...], [(x,y,z), ...], closed=false, up=)` (`up=(0,0,1)` keeps the section upright on turning/climbing paths)

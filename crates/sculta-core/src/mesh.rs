@@ -500,6 +500,9 @@ pub struct Face {
     pub uvs: Vec<[f32; 2]>,
     #[serde(default)]
     pub colors: Vec<[f32; 4]>,
+    /// Unit shading normal of each corner, set by `normals()`; empty when they are computed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub normals: Vec<Vec3>,
     #[serde(default)]
     pub surface: Option<SurfaceRef>,
 }
@@ -517,6 +520,7 @@ impl Clone for Face {
             mat_id: self.mat_id,
             uvs: if self.uvs.is_empty() { Vec::new() } else { self.uvs.clone() },
             colors: if self.colors.is_empty() { Vec::new() } else { self.colors.clone() },
+            normals: if self.normals.is_empty() { Vec::new() } else { self.normals.clone() },
             surface: self.surface,
         }
     }
@@ -532,6 +536,7 @@ impl Face {
             mat_id: 0,
             uvs: Vec::new(),
             colors: Vec::new(),
+            normals: Vec::new(),
             surface: None,
         }
     }
@@ -895,9 +900,33 @@ impl PolyMesh {
         }
     }
 
-    /// Compute per-face-corner shading normals in flat contiguous buffers `(normals, face_offsets)`
+    /// True when any face carries normals set by `normals()`.
+    #[must_use]
+    pub fn has_custom_normals(&self) -> bool {
+        self.faces.iter().any(|f| !f.normals.is_empty())
+    }
+
+    /// Go back to computed normals on every face.
+    pub fn clear_custom_normals(&mut self) {
+        for f in &mut self.faces {
+            f.normals.clear();
+        }
+    }
+
+    /// Per-face-corner shading normals in flat contiguous buffers `(normals, face_offsets)`
     /// where face `fi`'s corner normals occupy `&normals[face_offsets[fi]..face_offsets[fi + 1]]`.
+    /// Normals set by `normals()` replace the computed ones.
     pub fn compute_corner_normals_flat(&self) -> (Vec<Vec3>, Vec<usize>) {
+        let (mut flat, offsets) = self.smoothed_corner_normals_flat();
+        for (fi, f) in self.faces.iter().enumerate() {
+            if !f.normals.is_empty() && f.normals.len() == f.verts.len() {
+                flat[offsets[fi]..offsets[fi + 1]].copy_from_slice(&f.normals);
+            }
+        }
+        (flat, offsets)
+    }
+
+    fn smoothed_corner_normals_flat(&self) -> (Vec<Vec3>, Vec<usize>) {
         let nf = self.faces.len();
         let mut face_offsets: Vec<usize> = Vec::with_capacity(nf + 1);
         let mut total_corners = 0usize;
@@ -1649,7 +1678,8 @@ impl PolyMesh {
         for (fi, f) in self.faces.iter().enumerate() {
             let has_uvs = f.uvs.len() == f.verts.len();
             let has_colors = f.colors.len() == f.verts.len();
-            if has_uvs || has_colors {
+            let has_normals = f.normals.len() == f.verts.len();
+            if has_uvs || has_colors || has_normals {
                 for [ca, cb, cc] in self.triangulate_face_corners(fi) {
                     let tri = [f.verts[ca], f.verts[cb], f.verts[cc]];
                     let mut nf = Face::new(SmallVec::from_slice(&tri), f.lineage, f.op_id);
@@ -1660,6 +1690,9 @@ impl PolyMesh {
                     }
                     if has_colors {
                         nf.colors = vec![f.colors[ca], f.colors[cb], f.colors[cc]];
+                    }
+                    if has_normals {
+                        nf.normals = vec![f.normals[ca], f.normals[cb], f.normals[cc]];
                     }
                     nf.surface = f.surface;
                     out.faces.push(nf);
@@ -1751,6 +1784,9 @@ impl PolyMesh {
                 }
             }
         }
+        for n in self.faces.iter_mut().flat_map(|f| &mut f.normals) {
+            *n = n.scaled_normal(s);
+        }
         // Flip vertex winding if odd number of negative scale axes. Note: `AnalyticSurface::scaled`
         // preserves outward canonical normals across reflections, so `SurfaceRef::same_sense` stays
         // unchanged when reversing vertex order here.
@@ -1763,6 +1799,7 @@ impl PolyMesh {
                 if f.colors.len() == f.verts.len() {
                     f.colors.reverse();
                 }
+                f.normals.reverse();
             }
         }
         if let Some(ref mut meta) = self.render_meta {
@@ -1787,6 +1824,9 @@ impl PolyMesh {
         let m = Vec3::euler_xyz_deg_matrix(rx, ry, rz);
         for v in &mut self.verts {
             *v = v.mul_mat3(&m);
+        }
+        for n in self.faces.iter_mut().flat_map(|f| &mut f.normals) {
+            *n = n.mul_mat3(&m);
         }
         for s in &mut self.surfaces {
             *s = s.rotated_mat3(&m);
@@ -1821,6 +1861,7 @@ impl PolyMesh {
             if f.colors.len() == f.verts.len() {
                 f.colors.reverse();
             }
+            f.normals.reverse();
             if let Some(sr) = f.surface {
                 f.surface = Some(sr.flipped());
             }
@@ -1870,6 +1911,8 @@ impl PolyMesh {
             let mut dedup: SmallVec<[usize; 4]> = SmallVec::new();
             let mut dedup_uvs: Vec<[f32; 2]> = Vec::with_capacity(f.uvs.len());
             let mut dedup_colors: Vec<[f32; 4]> = Vec::with_capacity(f.colors.len());
+            let has_normals = f.normals.len() == f.verts.len();
+            let mut dedup_normals: Vec<Vec3> = Vec::with_capacity(f.normals.len());
             for (idx, &vi) in f.verts.iter().enumerate() {
                 let nvi = remap[vi];
                 if dedup.last().copied() != Some(nvi) {
@@ -1879,6 +1922,9 @@ impl PolyMesh {
                     }
                     if has_colors {
                         dedup_colors.push(f.colors[idx]);
+                    }
+                    if has_normals {
+                        dedup_normals.push(f.normals[idx]);
                     }
                 }
             }
@@ -1890,6 +1936,9 @@ impl PolyMesh {
                 if has_colors {
                     dedup_colors.pop();
                 }
+                if has_normals {
+                    dedup_normals.pop();
+                }
             }
             if dedup.len() < 3 {
                 continue;
@@ -1900,6 +1949,9 @@ impl PolyMesh {
             }
             if has_colors {
                 f.colors = dedup_colors;
+            }
+            if has_normals {
+                f.normals = dedup_normals;
             }
             let v0 = self.verts[f.verts[0]];
             let mut area2 = Vec3::ZERO;

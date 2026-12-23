@@ -83,6 +83,11 @@ apples = sphere(0.04, at=[(0.3 * rand(i, 1), 0.2 * rand(i, 2), 0.04) for i in ra
 - **Seen from behind.** Faces are one-sided. Use `mat("leaf", double_sided=true)`; `sculta-texture` adds the picture and its cut-out alpha.
 - **Decals.** Lift a decal a few millimetres off the surface with `at=`, or the two flicker.
 - **Drooping leaves.** `deform("bend", ...)` and the other deforms bend a flat shape and keep its picture in place.
+- **Lighting.** A game lights each card by its own flat direction, so a bush looks like separate boards. `normals("up")` points every corner up, so grass is lit like the ground. `normals("out", at=(x, y, z))` points every corner away from a centre, so a leaf crown is lit like a ball; without `at=` the centre is the middle of the shape's bounds. The `.glb` holds these normals.
+  - Moves, turns, `mirror()`, `array()`, `radial()`, `add()` and `inst()` carry the normals with the shape, so turning a shape over turns its "up" too. Joined cards keep their own.
+  - `deform()`, `solidify()` and other ops that rebuild the faces drop them and say so, and so do `part | smooth()` and `part | flat()`. Call `normals()` after those. A bare `smooth(50)` or `flat()` leaves them alone.
+  - `vcolor()` shades by the normals it finds, so call it before `normals()` to shade by the cards' own facing.
+  - glTF viewers flip the normals of a double-sided face seen from behind. A foliage shader should skip that flip, or the backs of the cards look dark.
 - **Not solids.** Booleans with a solid, `.step` and `.3mf` are refused until `solidify(t)` gives the shape thickness. Thicken crossed cards one by one, before `add()`. `extrude()` and the smooth blends refuse them too.
 
 ```text
@@ -102,6 +107,7 @@ assert tris(tree) <= 4
 | Topology modifiers & repair | `shell(t, open_top=true)`, `subsurf(levels=1, crease=false)`, `bevel(edges, w, segs=1)`, `extrude(faces, d)`, `inset(faces, amt, depth=0)`, `repair(weld_tol=0.0, fill_holes=true, fix_winding=true)` |
 | Transforms and placement | `move(x, y, z)`, `rot(rx, ry, rz)`, `scale(sx, sy, sz)`, `align(x\|y\|z, min\|center\|max, val)`, `on(base, gap=0)`, `align_z0(z)` |
 | Materials | `mat(name, color=(r, g, b[, a]), metallic=0.0, roughness=0.5, alpha=1.0, emissive=(r, g, b), emissive_strength=1.0, transmission=0.0, ior=1.5, double_sided=false, faces=)`, `color(r, g, b[, a], alpha=)` (display sRGB converted to linear RGB in glTF `.glb` export) |
+| Foliage lighting | `normals("up")`, `normals("out", at=(x, y, z))` on [flat shapes](#flat-shapes) |
 | Export pivots & smoothing | `pivot("origin"\|"center"\|"base")` and `smooth(50)` / `flat()` as bare statements set scene export defaults (parts are auto-smoothed at 35 degrees otherwise); `part \| pivot("base")` or `part \| pivot((x, y, z))` sets one part's glTF node origin |
 | Queries, contracts, state & units | `assert <expr> [, "msg"]` (`== != < <= > >=`; rolls back on failure), `clearance(a, b)`, `swing_clear(moving, obstacle, origin=, axis=, deg=, steps=24, tol=0)`, `slide_clear(moving, obstacle, dir=, dist=, steps=24, tol=0)`, `grounded(part, z=0, tol=1e-4)`, `connected([part], tol=1e-4)`, `section(part, z)`, `section_loops(part, z)`, `section_area(part, z)`, `volume(part)`, `size_x/y/z(part)`, `tris(part)` (triangles once exported; `tris()` counts the whole scene with every `inst()` copy), `units("m\|cm\|mm\|um\|in\|ft")`, `checkpoint(tag)`, `rollback(tag)`, `undo()`, `del(name)` |
 

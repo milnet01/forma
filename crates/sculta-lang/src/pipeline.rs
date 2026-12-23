@@ -847,6 +847,7 @@ fn max_pipe_positional(op_name: &str) -> Option<usize> {
         "pivot" => 1,
         "smooth" | "unwrap" | "uv" => 2,
         "tangents" => 3,
+        "normals" => 2,
         "decal_anchor" | "anchor" => 6,
         "vcolor" | "bake_color" => 1,
         "solidify" | "deform" | "bisect" => 3,
@@ -1051,6 +1052,7 @@ const PIPE_OP_NAMES: &[&str] = &[
     "unwrap",
     "uv",
     "tangents",
+    "normals",
     "decal_anchor",
     "anchor",
     "vcolor",
@@ -1061,6 +1063,18 @@ const PIPE_OP_NAMES: &[&str] = &[
     "pivot",
     "group",
 ];
+
+/// Pipeline ops that leave every face in place, or copy it whole, so `normals()` still fits after
+/// them. Any other op rebuilds faces or sets the shading itself.
+fn keeps_custom_normals(op_name: &str) -> bool {
+    matches!(
+        op_name,
+        "normals" | "add" | "union" | "move" | "translate" | "rot" | "rotate" | "scale" | "align_z0"
+            | "align" | "on" | "place_on" | "mirror" | "pattern_linear" | "array" | "pattern_radial"
+            | "radial" | "mat" | "material" | "color" | "vcolor" | "bake_color" | "unwrap" | "uv"
+            | "tangents" | "decal_anchor" | "anchor" | "pivot" | "group"
+    )
+}
 
 /// Render commands can look like typos for unrelated functions such as `sin`.
 const RENDER_SCENE_NAMES: &[&str] = &[
@@ -1295,6 +1309,7 @@ fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
         ],
         "unwrap" | "uv" => &["angle", "margin"],
         "tangents" => &["mode", "origin", "at", "axis"],
+        "normals" => &["mode", "at"],
         "decal_anchor" | "anchor" => &["name", "size", "at", "origin", "normal", "up", "mode"],
         "vcolor" | "bake_color" => &[
             "color", "low", "high", "axis", "sun", "shadow", "ambient", "steps", "ao", "faces",
@@ -3490,7 +3505,7 @@ impl<'a> Parser<'a> {
             | "rot" | "rotate" | "scale" | "align_z0" | "align" | "on" | "place_on" | "mirror"
             | "pattern_linear" | "pattern_radial" | "array" | "radial" | "mat" | "material"
             | "color" | "decimate" | "lod" | "smooth" | "flat" | "solidify" | "deform"
-            | "unwrap" | "uv" | "tangents" | "decal_anchor" | "anchor" | "vcolor"
+            | "unwrap" | "uv" | "tangents" | "normals" | "decal_anchor" | "anchor" | "vcolor"
             | "bake_color" | "remesh" | "bisect" | "imprint" | "pivot" => {
                 if pos.is_empty() {
                     return Err(format!("{ctx}: requires target mesh as first argument (or use `mesh | {name}(...)`)"));
@@ -4706,7 +4721,8 @@ impl<'a> Parser<'a> {
             (None, (None, None))
         };
 
-        let (res, events) = sculta_core::boolean::with_tool_nudge_report(|| {
+        let had_normals = mesh.has_custom_normals();
+        let (mut res, events) = sculta_core::boolean::with_tool_nudge_report(|| {
             if is_boolean_op(op_name) {
                 self.apply_boolean_op_certified(mesh, known_certs, op_name, pos, kw, line)
                     .map(|(m, certs)| (m, Some(certs), (None, None)))
@@ -4722,6 +4738,9 @@ impl<'a> Parser<'a> {
             if let Err(err) = self.scene.accept_boolean_nudges(&context, target, &events) {
                 return Err(self.map_scene_err(&context, err));
             }
+        }
+        if had_normals && !keeps_custom_normals(op_name) {
+            self.scene.drop_custom_normals(&mut res.0, &format!("line {line}: {op_name}()"));
         }
         Ok(res)
     }
@@ -5642,6 +5661,29 @@ impl<'a> Parser<'a> {
                         ));
                     }
                 }
+                Ok(mesh)
+            }
+            "normals" => {
+                use sculta_core::flat::{set_normals, NormalMode};
+                let at = kw.get("at").or_else(|| pos.get(1));
+                let mode_s = kw
+                    .get("mode")
+                    .or_else(|| pos.first())
+                    .ok_or(format!("{ctx}: missing mode (\"up\" or \"out\")"))?
+                    .as_str(&ctx)?;
+                let mode = match mode_s.trim().to_ascii_lowercase().as_str() {
+                    "up" if at.is_some() => {
+                        return Err(format!("{ctx}: at= applies only to normals(\"out\", at=(x,y,z))"));
+                    }
+                    "up" => NormalMode::Up,
+                    "out" => NormalMode::Out(at.map(|v| v.as_vec3(&ctx)).transpose()?),
+                    other => {
+                        return Err(format!(
+                            "{ctx}: unknown normals mode '{other}' (expected \"up\" or \"out\")"
+                        ));
+                    }
+                };
+                set_normals(&mut mesh, mode).map_err(|e| format!("{ctx}: {e}"))?;
                 Ok(mesh)
             }
             "decal_anchor" | "anchor" => {

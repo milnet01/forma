@@ -194,6 +194,7 @@ pub fn op_usage_hint(name: &str) -> Option<&'static str> {
         "sweep" => Some("sweep(profile2d, path3d, scale_end=1.0, scales=, cap=\"flat\"|\"round\"|\"round_tip\", twist=0.0, closed=false, up=)"),
         "unwrap" | "uv" => Some("unwrap(angle=45, margin=0.01)"),
         "tangents" => Some("tangents(mode=\"mikk\"|\"radial\", origin=(x,y,z), axis=z)"),
+        "normals" => Some("normals(\"up\") | normals(\"out\", at=(x,y,z))"),
         "decal_anchor" | "anchor" => Some("decal_anchor(name, size=(w,h[,d]), at=(x,y,z), normal=(0,0,1), up=(0,1,0), mode=)"),
         "vcolor" | "bake_color" => Some("vcolor(color=(r,g,b), low=, high=, axis=z, sun=(x,y,z), shadow=, ambient=0.35, steps=0, ao=0, faces=, multiply=false)"),
         "decimate" | "lod" => Some("decimate(ratio=0.5, faces=)"),
@@ -245,13 +246,14 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
              - `bezier([(x,y,z),...], segs=24)` -> returns 3D path list for `tube()`, `sweep()`, `deform(\"curve\")`\n\
              - `nurbs([(x,y,z),...], degree=3, segs=32, weights=)` -> clamped Cox-de Boor NURBS 3D path\n\
              - `extrude2d(profile_or_region, z0, z1, holes=[[(x,y),...], ...])` -> watertight extrusion with automatic multi-loop hole/island nesting\n\
-             - `card(w, h, uv=(0,0,1,1))`, `poly2d(profile_or_region, holes=, uv=(0,0,1,1))` -> flat one-sided shapes facing +Z for foliage and decals, shown as WT=open; `uv` is (left, top, right, bottom) of the picture or atlas tile. Standing tree card: `card(1, 2, rot=(90,0,0), z0=0) | add(card(1, 2, rot=(90,0,90), z0=0)) | mat(\"leaf\", double_sided=true)`. No booleans with solids and no .step/.3mf until `solidify(t)`\n\
+             - `card(w, h, uv=(0,0,1,1))`, `poly2d(profile_or_region, holes=, uv=(0,0,1,1))` -> flat one-sided shapes facing +Z for foliage and decals, shown as WT=open; `uv` is (left, top, right, bottom) of the picture or atlas tile. Standing tree card: `card(1, 2, rot=(90,0,0), z0=0) | add(card(1, 2, rot=(90,0,90), z0=0)) | mat(\"leaf\", double_sided=true)`; light it with `normals(\"up\"|\"out\")`. No booleans with solids and no .step/.3mf until `solidify(t)`\n\
              - `sweep(profile2d, path3d, scale_end=1.0, scales=, cap=\"flat\"|\"round\"|\"round_tip\", twist=0.0, closed=false, up=)` -> tapered/twisted 3D rail sweep (`scale_end=0` or PCHIP `scales=[...]` forms watertight apex; `up=(0,0,1)` keeps upright)"
         ),
         "uv" | "normals" => Ok(
             "Sculta-Pipe // Smooth Normals, Tangents & LSCM UVs:\n\
              - `smooth(angle=35, weighted=true)` / `flat()` — auto-smooth & area/angle-weighted normals in GLB\n\
              - Bare `smooth(50)` or bare `flat()` (no part) changes the default for every part that never calls `smooth()`/`flat()`\n\
+             - `normals(\"up\")` / `normals(\"out\", at=(x,y,z))` — flat `card()`/`poly2d()` foliage only: light grass like the ground, or a leaf crown like a ball around `at` (default: middle of its bounds). Moves and copies carry them; deforms, `smooth()` and other rebuilding ops drop them with a note, so call it after those\n\
              - `unwrap(angle=45, margin=0.01)` — pure-Rust LSCM conformal UV unwrap + MaxRects atlas pack into [0,1]^2 (auto-emits MikkTSpace glTF `TANGENT`)\n\
              - `tangents(mode=\"mikk\"|\"radial\", origin=, axis=)` — emit glTF `TANGENT` (`VEC4`); `\"radial\"` infers revolution axis for spun-metal anisotropy\n\
              - `vcolor(color=, low=, high=, axis=z, sun=, shadow=, ambient=0.35, steps=0, ao=0, faces=, multiply=false)` — bake per-corner vertex colors (gradients, directional/toon ramps, base/underside AO) exported as glTF 2.0 `COLOR_0`\n\

@@ -1432,7 +1432,7 @@ fn render_framebuffer(
         double_sided: bool,
     }
 
-    let corner_normals = if mesh.has_any_smooth() {
+    let corner_normals = if mesh.has_any_smooth() || mesh.has_custom_normals() {
         Some(mesh.compute_corner_normals_flat())
     } else {
         None

@@ -275,6 +275,10 @@ impl Trs {
         for v in &mut out.verts {
             *v = v.mul_mat3(&l) + t;
         }
+        let (r, s) = (self.rotation_mat3(), Vec3::new(self.scale[0], self.scale[1], self.scale[2]));
+        for n in out.faces.iter_mut().flat_map(|f| &mut f.normals) {
+            *n = n.scaled_normal(s).mul_mat3(&r);
+        }
         if self.scale[0] * self.scale[1] * self.scale[2] < 0.0 {
             out.flip_winding();
         }
@@ -474,6 +478,12 @@ fn compute_mesh_signature(mesh: &PolyMesh) -> MeshSignature {
                 topo_uv_hash = fnv_mix(topo_uv_hash, cq);
             }
         }
+        topo_uv_hash = fnv_mix(topo_uv_hash, f.normals.len() as u64);
+        for n in &f.normals {
+            for c in [n.x, n.y, n.z] {
+                topo_uv_hash = fnv_mix(topo_uv_hash, (c * 1e4).round() as i64 as u64);
+            }
+        }
     }
 
     MeshSignature {
@@ -603,6 +613,12 @@ fn solve_trs_between(
             MatchKind::Translation
         };
         return Some((Trs::from_translation(dt), kind));
+    }
+
+    // A turned node turns its normals too, and equal signatures mean both parts hold the same
+    // set normals, so only a plain move may share them.
+    if proto.has_custom_normals() {
+        return None;
     }
 
     // General path 3: 4-point canonical frame -> L = B * A^-1, t = q0 - L * p0

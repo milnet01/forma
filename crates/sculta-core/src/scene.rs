@@ -2794,6 +2794,12 @@ impl Scene {
         self.set_reported_part(target, res, None, &events)
     }
 
+    /// Clear the normals set by `normals()` after an op that rebuilt or reshaded faces, and say so.
+    pub fn drop_custom_normals(&mut self, mesh: &mut PolyMesh, op: &str) {
+        mesh.clear_custom_normals();
+        self.push_note(format!("{op} dropped the normals() directions; call normals() after it"));
+    }
+
     pub fn inset(
         &mut self,
         target: &str,
@@ -2803,7 +2809,10 @@ impl Scene {
     ) -> Result<MeshInvariants, SceneError> {
         let m = Arc::clone(self.get_part(target)?);
         let op = self.next_op();
-        let res = ops::inset_faces(&m, sel, amount, depth, op).map_err(SceneError::OpFailed)?;
+        let mut res = ops::inset_faces(&m, sel, amount, depth, op).map_err(SceneError::OpFailed)?;
+        if m.has_custom_normals() {
+            self.drop_custom_normals(&mut res, "inset");
+        }
         self.set_part(target, res)
     }
 
@@ -2816,9 +2825,12 @@ impl Scene {
     ) -> Result<MeshInvariants, SceneError> {
         let m = Arc::clone(self.get_part(target)?);
         let op = self.next_op();
-        let ((res, warn), events) =
+        let ((mut res, warn), events) =
             with_tool_nudge_report(|| ops::bevel_edges_with_warning(&m, sel, width, segments, op))
                 .map_err(SceneError::OpFailed)?;
+        if m.has_custom_normals() {
+            self.drop_custom_normals(&mut res, "bevel");
+        }
         let inv = self.set_reported_part(target, res, None, &events)?;
         if let Some(msg) = warn {
             self.push_warning(msg);
@@ -2834,7 +2846,10 @@ impl Scene {
                 "subsurf: levels={levels} clamped to 4 (supported range 0..=4)"
             ));
         }
-        let res = ops::subsurf_catmull_clark(&m, levels, op);
+        let mut res = ops::subsurf_catmull_clark(&m, levels, op);
+        if m.has_custom_normals() {
+            self.drop_custom_normals(&mut res, "subsurf");
+        }
         self.set_part(target, res)
     }
 
@@ -2846,9 +2861,12 @@ impl Scene {
     ) -> Result<MeshInvariants, SceneError> {
         let m = Arc::clone(self.get_part(target)?);
         let op = self.next_op();
-        let (res, events) =
+        let (mut res, events) =
             with_tool_nudge_report(|| ops::shell_solid(&m, thickness, open_top, op))
                 .map_err(SceneError::OpFailed)?;
+        if m.has_custom_normals() {
+            self.drop_custom_normals(&mut res, "shell");
+        }
         self.set_reported_part(target, res, None, &events)
     }
 
