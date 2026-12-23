@@ -10,12 +10,12 @@ use crate::curves::{check_extrude2d_holes, make_extrude_2d_with_holes_budgeted, 
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
 use crate::primitives::make_extrude_2d;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::f64::consts::PI;
 use std::fmt::Write;
 
-/// Loose DXF segments joined into outlines; joining compares every pair.
-const MAX_DXF_OPEN_SEGMENTS: usize = 50_000;
+/// Ends compared while joining loose DXF segments into outlines.
+const MAX_DXF_JOIN_STEPS: usize = 200_000_000;
 
 // ===========================================================================
 // 1. ASCII STL writer
@@ -536,46 +536,67 @@ fn expand_bulge_polyline(verts: &[((f64, f64), f64)], closed: bool) -> Vec<(f64,
 
 type Seg2 = ((f64, f64), (f64, f64));
 
-fn chain_segments_into_loops(segs: &[Seg2]) -> Vec<Vec<(f64, f64)>> {
-    if segs.is_empty() {
-        return Vec::new();
-    }
+fn chain_segments_into_loops(segs: &[Seg2]) -> Result<Vec<Vec<(f64, f64)>>, String> {
     let tol = 1e-4;
     let tol2 = tol * tol;
     let mut used = vec![false; segs.len()];
     let mut loops = Vec::new();
+    // The unused segments by the grid cell of each end, so only near ends are compared.
+    let cell = |p: (f64, f64)| ((p.0 / tol).floor() as i64, (p.1 / tol).floor() as i64);
+    let mut near: HashMap<(i64, i64), BTreeSet<usize>> = HashMap::new();
+    for (j, &(a, b)) in segs.iter().enumerate() {
+        near.entry(cell(a)).or_default().insert(j);
+        near.entry(cell(b)).or_default().insert(j);
+    }
+    let take = |near: &mut HashMap<(i64, i64), BTreeSet<usize>>, j: usize| {
+        for end in [segs[j].0, segs[j].1] {
+            if let Some(ends) = near.get_mut(&cell(end)) {
+                ends.remove(&j);
+            }
+        }
+    };
+    let close = |p: (f64, f64), q: (f64, f64)| (p.0 - q.0).powi(2) + (p.1 - q.1).powi(2) <= tol2;
+    let mut steps = 0usize;
 
     for start in 0..segs.len() {
         if used[start] {
             continue;
         }
         used[start] = true;
+        take(&mut near, start);
         let mut pts = vec![segs[start].0, segs[start].1];
         let origin = segs[start].0;
         let mut cur = segs[start].1;
         for _ in 0..segs.len() {
-            if pts.len() >= 3 && (cur.0 - origin.0).powi(2) + (cur.1 - origin.1).powi(2) <= tol2 {
+            if pts.len() >= 3 && close(cur, origin) {
                 pts.pop();
                 loops.push(pts);
                 break;
             }
-            let mut found = None;
-            for j in 0..segs.len() {
-                if used[j] {
-                    continue;
-                }
-                let (a, b) = segs[j];
-                if (a.0 - cur.0).powi(2) + (a.1 - cur.1).powi(2) <= tol2 {
-                    found = Some((j, b));
-                    break;
-                }
-                if (b.0 - cur.0).powi(2) + (b.1 - cur.1).powi(2) <= tol2 {
-                    found = Some((j, a));
-                    break;
+            // The first segment in file order that has an end here.
+            let mut found: Option<(usize, (f64, f64))> = None;
+            let (cx, cy) = cell(cur);
+            for (dx, dy) in (-1..=1).flat_map(|dx| (-1..=1).map(move |dy| (dx, dy))) {
+                let key = (cx.saturating_add(dx), cy.saturating_add(dy));
+                for &j in near.get(&key).into_iter().flatten() {
+                    if found.is_some_and(|(first, _)| first <= j) {
+                        break;
+                    }
+                    steps += 1;
+                    if steps > MAX_DXF_JOIN_STEPS {
+                        return Err("DXF has too many loose segments that nearly meet to join them".into());
+                    }
+                    let (a, b) = segs[j];
+                    if close(a, cur) {
+                        found = Some((j, b));
+                    } else if close(b, cur) {
+                        found = Some((j, a));
+                    }
                 }
             }
             if let Some((ni, next_pt)) = found {
                 used[ni] = true;
+                take(&mut near, ni);
                 cur = next_pt;
                 pts.push(cur);
             } else {
@@ -583,7 +604,7 @@ fn chain_segments_into_loops(segs: &[Seg2]) -> Vec<Vec<(f64, f64)>> {
             }
         }
     }
-    loops
+    Ok(loops)
 }
 
 // ===========================================================================
@@ -801,12 +822,7 @@ pub fn read_dxf_extruded(bytes: &[u8], depth: f64) -> Result<PolyMesh, String> {
         }
     }
 
-    if open_segs.len() > MAX_DXF_OPEN_SEGMENTS {
-        return Err(format!(
-            "DXF has more than {MAX_DXF_OPEN_SEGMENTS} loose segments to join"
-        ));
-    }
-    loops.extend(chain_segments_into_loops(&open_segs));
+    loops.extend(chain_segments_into_loops(&open_segs)?);
     extrude_2d_loops(loops, depth)
 }
 

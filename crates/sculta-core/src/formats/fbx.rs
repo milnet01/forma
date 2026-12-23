@@ -170,7 +170,7 @@ fn read_bin_array_bytes<'a>(
     let decoded = match encoding {
         0 if raw.len() > left => return Err(over_total()),
         0 => raw.to_vec(),
-        1 => inflate_zlib(raw, left).map_err(|e| format!("{e}; {}", over_total()))?,
+        1 => inflate_zlib(raw, left)?,
         other => return Err(format!("unsupported binary FBX array encoding {other}")),
     };
     cur.array_budget = left - decoded.len();

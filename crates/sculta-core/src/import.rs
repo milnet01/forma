@@ -11,10 +11,16 @@ use serde_json::Value;
 use smallvec::SmallVec;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::Arc;
 
 pub(crate) const MAX_IMPORT_BYTES: usize = 32 * 1024 * 1024;
 const MAX_IMPORT_FACES: usize = 200_000;
+/// Positions over every placed copy, enough for the faces a scene may hold.
+const MAX_PLACED_POSITIONS: usize = crate::formats::MAX_PLACED_FACES * 3;
+/// Vertices read over all GLB primitives: a few seconds of work, and 1,000 primitives that share
+/// one accessor of 100,000 vertices.
+const MAX_GLB_ATTRIBUTE_READS: usize = 100_000_000;
 
 fn ensure_outward_winding_if_closed(mesh: &mut PolyMesh) {
     let inv = crate::invariants::MeshInvariants::compute(mesh);
@@ -1908,7 +1914,7 @@ fn read_gltf_document(
     let mut names = HashSet::new();
     let mut face_count = 0;
     let mut vertex_count = 0;
-    let mut positions_read = 0;
+    let mut attributes_read = 0;
     for (mesh_idx, world_m, name, group) in mesh_instances {
         if separate_parts && name.is_some_and(is_helper_node) {
             continue;
@@ -1922,8 +1928,8 @@ fn read_gltf_document(
         let flip_winding = mat4_det3(&world_m) < 0.0;
         let parsed_surfs = parse_glb_sculta_surfaces(mobj, &world_m, convert_yup);
         let mut surf_id_map: Vec<Option<u32>> = vec![None; parsed_surfs.len()];
-        // Position accessors of this instance already charged: primitives may share one.
-        let mut charged = HashSet::new();
+        // The vertices of each position accessor read for this instance: primitives may share one.
+        let mut placed: HashMap<u64, Rc<Vec<usize>>> = HashMap::new();
         for prim in prims {
             // TRIANGLES (default) or TRIANGLE_STRIP.
             let mode = prim.get("mode").and_then(|v| v.as_u64()).unwrap_or(4);
@@ -2008,66 +2014,64 @@ fn read_gltf_document(
                 ));
             }
 
-            if charged.insert(pos_acc_i) {
+            // Colors, normals and UVs are read again for every primitive, shared or not.
+            attributes_read += pos_count;
+            if attributes_read > MAX_GLB_ATTRIBUTE_READS {
+                return Err(format!("GLB primitives read more than {MAX_GLB_ATTRIBUTE_READS} vertices"));
+            }
+            let local_v = if let Some(read) = placed.get(&pos_acc_i) {
+                Rc::clone(read)
+            } else {
                 vertex_count += pos_count;
-                if vertex_count > MAX_IMPORT_FACES * 3 {
-                    return Err(format!(
-                        "GLB scene exceeds total position budget ({})",
-                        MAX_IMPORT_FACES * 3
-                    ));
+                if vertex_count > MAX_PLACED_POSITIONS {
+                    return Err(format!("GLB scene exceeds total position budget ({MAX_PLACED_POSITIONS})"));
                 }
-            }
-            // Reading a shared accessor again adds no vertex, but still costs time.
-            positions_read += pos_count;
-            if positions_read > MAX_IMPORT_FACES * 48 {
-                return Err(format!(
-                    "GLB primitives read more than {} positions",
-                    MAX_IMPORT_FACES * 48
-                ));
-            }
-
-            let mut world_pts: Vec<Vec3> = Vec::with_capacity(pos_count);
-            let mut prim_bb = Aabb::empty();
-            for i in 0..pos_count {
-                let p_off = pos_off + i * pos_stride;
-                let [x, y, z] = [0, 1, 2].map(|k| {
-                    let raw = &pos_bin[p_off + k * pos_comp..];
-                    // Normalized integers decode per the glTF 2.0 accessor rules.
-                    let (value, max) = match pos_ctype {
-                        5120 => (f64::from(raw[0] as i8), 127.0),
-                        5121 => (f64::from(raw[0]), 255.0),
-                        5122 => (f64::from(i16::from_le_bytes([raw[0], raw[1]])), 32767.0),
-                        5123 => (f64::from(u16::from_le_bytes([raw[0], raw[1]])), 65535.0),
-                        _ => {
-                            return f64::from(f32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]))
+                let mut world_pts: Vec<Vec3> = Vec::with_capacity(pos_count);
+                let mut prim_bb = Aabb::empty();
+                for i in 0..pos_count {
+                    let p_off = pos_off + i * pos_stride;
+                    let [x, y, z] = [0, 1, 2].map(|k| {
+                        let raw = &pos_bin[p_off + k * pos_comp..];
+                        // Normalized integers decode per the glTF 2.0 accessor rules.
+                        let (value, max) = match pos_ctype {
+                            5120 => (f64::from(raw[0] as i8), 127.0),
+                            5121 => (f64::from(raw[0]), 255.0),
+                            5122 => (f64::from(i16::from_le_bytes([raw[0], raw[1]])), 32767.0),
+                            5123 => (f64::from(u16::from_le_bytes([raw[0], raw[1]])), 65535.0),
+                            _ => {
+                                return f64::from(f32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]))
+                            }
+                        };
+                        if pos_normalized {
+                            (value / max).max(-1.0)
+                        } else {
+                            value
                         }
-                    };
-                    if pos_normalized {
-                        (value / max).max(-1.0)
-                    } else {
-                        value
+                    });
+                    if !x.is_finite() || !y.is_finite() || !z.is_finite() {
+                        return Err("GLB contains non-finite vertex".into());
                     }
-                });
-                if !x.is_finite() || !y.is_finite() || !z.is_finite() {
-                    return Err("GLB contains non-finite vertex".into());
+                    let wp_raw = mat4_transform_pt(&world_m, Vec3::new(x, y, z));
+                    let wp = if convert_yup {
+                        Vec3::new(wp_raw.x, -wp_raw.z, wp_raw.y)
+                    } else {
+                        wp_raw
+                    };
+                    prim_bb.include(wp);
+                    world_pts.push(wp);
                 }
-                let wp_raw = mat4_transform_pt(&world_m, Vec3::new(x, y, z));
-                let wp = if convert_yup {
-                    Vec3::new(wp_raw.x, -wp_raw.z, wp_raw.y)
-                } else {
-                    wp_raw
-                };
-                prim_bb.include(wp);
-                world_pts.push(wp);
-            }
-            let quant = *weld_quant.get_or_insert_with(|| weld_quant_from_aabb(&prim_bb));
-            let mut local_v: Vec<usize> = Vec::with_capacity(pos_count);
-            for wp in world_pts {
-                let vi = *weld
-                    .entry(weld_key_q(wp, quant))
-                    .or_insert_with(|| out.add_vert(wp));
-                local_v.push(vi);
-            }
+                let quant = *weld_quant.get_or_insert_with(|| weld_quant_from_aabb(&prim_bb));
+                let mut local_v: Vec<usize> = Vec::with_capacity(pos_count);
+                for wp in world_pts {
+                    let vi = *weld
+                        .entry(weld_key_q(wp, quant))
+                        .or_insert_with(|| out.add_vert(wp));
+                    local_v.push(vi);
+                }
+                let read = Rc::new(local_v);
+                placed.insert(pos_acc_i, Rc::clone(&read));
+                read
+            };
 
             // Optional per-vertex COLOR_0 (glTF 2.0 linear VEC3/VEC4 in FLOAT/UNSIGNED_SHORT/UNSIGNED_BYTE)
             let local_colors: Option<Vec<[f32; 4]>> = if let Some(col_acc_i) = prim

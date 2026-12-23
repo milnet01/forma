@@ -42,8 +42,10 @@ use std::io::Write;
 pub(crate) const MAX_IMPORT_BYTES: usize = 32 * 1024 * 1024;
 pub(crate) const MAX_IMPORT_FACES: usize = 200_000;
 pub(crate) const MAX_IMPORT_VERTS: usize = MAX_IMPORT_FACES * 3;
+/// Faces over every placed copy: what a scene may hold (`Scene::max_total_faces`).
+pub(crate) const MAX_PLACED_FACES: usize = 1_000_000;
 /// Face corners read while placing geometry, over every copy of it.
-pub(crate) const MAX_PLACED_CORNERS: usize = MAX_IMPORT_FACES * 10;
+pub(crate) const MAX_PLACED_CORNERS: usize = MAX_PLACED_FACES * 4;
 /// Corners in one face: triangulating it costs at least the square of this.
 pub(crate) const MAX_FACE_CORNERS: usize = 10_000;
 const MAX_3MF_DEPTH: usize = 32;
@@ -1129,9 +1131,10 @@ impl<'a> ThreeMfEmitter<'a> {
             ));
         }
         self.totals.verts = self.totals.verts.saturating_add(obj.verts.len());
-        if self.totals.verts > MAX_IMPORT_VERTS {
+        if self.totals.verts > MAX_PLACED_FACES * 3 {
             return Err(format!(
-                "3MF exceeds max vertex budget ({MAX_IMPORT_VERTS}) across placed objects"
+                "3MF exceeds max vertex budget ({}) across placed objects",
+                MAX_PLACED_FACES * 3
             ));
         }
 
@@ -1146,8 +1149,8 @@ impl<'a> ThreeMfEmitter<'a> {
             local_v.push(vi);
         }
         for tri in &obj.tris {
-            if self.totals.faces >= MAX_IMPORT_FACES {
-                return Err(format!("3MF exceeds max face budget ({MAX_IMPORT_FACES})"));
+            if self.totals.faces >= MAX_PLACED_FACES {
+                return Err(format!("3MF exceeds max face budget ({MAX_PLACED_FACES}) across placed objects"));
             }
             let [i0, i1, i2] = tri.verts;
             if i0 >= local_v.len() || i1 >= local_v.len() || i2 >= local_v.len() {

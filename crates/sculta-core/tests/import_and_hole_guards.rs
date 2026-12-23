@@ -213,9 +213,14 @@ fn threemf_placements_are_limited() {
     let err = import_error(&three_mf(&nested, r#"<item objectid="9"/>"#), "3mf");
     assert!(err.contains("16384"), "{err}");
 
-    let items = r#"<item objectid="1"/>"#.repeat(201);
-    let err = import_error(&three_mf(&tetrahedron_object(250), &items), "3mf");
-    assert!(err.contains("max face budget (200000)"), "{err}");
+    let plate = |copies: usize| {
+        let items = r#"<item objectid="1"/>"#.repeat(copies);
+        read_3mf_parts(&three_mf(&tetrahedron_object(2_500), &items))
+    };
+    let (_, parts) = plate(30).expect("300,000 faces over all copies");
+    assert_eq!(parts.len(), 30);
+    let err = plate(101).expect_err("1,010,000 faces");
+    assert!(err.contains("max face budget (1000000)"), "{err}");
 }
 
 #[test]
@@ -244,9 +249,8 @@ fn ply_element_counts_are_limited() {
 
 #[test]
 fn dae_instances_share_one_face_budget() {
-    let triangles = "0 1 2 ".repeat(1000);
-    let instances = r##"<instance_geometry url="#g"/>"##.repeat(201);
-    let dae = format!(
+    let triangles = "0 1 2 ".repeat(10_000);
+    let dae = |copies: usize| format!(
         concat!(
             r##"<COLLADA><library_geometries><geometry id="g"><mesh>"##,
             r##"<source id="p"><float_array count="9">0 0 0 1 0 0 0 1 0</float_array></source>"##,
@@ -255,10 +259,12 @@ fn dae_instances_share_one_face_budget() {
             r##"</mesh></geometry></library_geometries><library_visual_scenes><visual_scene>"##,
             r##"<node>{}</node></visual_scene></library_visual_scenes></COLLADA>"##,
         ),
-        triangles, instances
+        triangles,
+        r##"<instance_geometry url="#g"/>"##.repeat(copies)
     );
-    let err = import_error(dae.as_bytes(), "dae");
-    assert!(err.contains("max face budget (200000)"), "{err}");
+    import_mesh_bytes(dae(30).as_bytes(), "dae").expect("300,000 faces over all copies");
+    let err = import_error(dae(101).as_bytes(), "dae");
+    assert!(err.contains("max face budget (1000000)"), "{err}");
 }
 
 #[test]
@@ -331,11 +337,26 @@ fn faces_and_drawings_have_size_limits() {
     let off = format!("OFF\n3 1 0\n0 0 0\n1 0 0\n0 1 0\n{corners}{}\n", " 0".repeat(corners));
     let err = import_error(off.as_bytes(), "off");
     assert!(err.contains("more than 10000 corners"), "{err}");
+}
 
-    let line = "0\nLINE\n10\n0\n20\n0\n11\n1\n21\n1\n".repeat(50_001);
-    let dxf = format!("0\nSECTION\n2\nENTITIES\n{line}0\nENDSEC\n0\nEOF\n");
-    let err = import_error(dxf.as_bytes(), "dxf");
-    assert!(err.contains("more than 50000 loose segments"), "{err}");
+#[test]
+fn dxf_outlines_load_among_many_loose_lines() {
+    let line = |a: (f64, f64), b: (f64, f64)| {
+        format!("0\nLINE\n10\n{}\n20\n{}\n11\n{}\n21\n{}\n", a.0, a.1, b.0, b.1)
+    };
+    let mut lines = String::new();
+    for i in 0..60_000 {
+        let x = 100.0 + f64::from(i);
+        lines.push_str(&line((x, 0.0), (x, 1.0)));
+    }
+    // A square, with its sides out of order and one of them reversed.
+    for (a, b) in [((0., 0.), (4., 0.)), ((4., 4.), (0., 4.)), ((4., 4.), (4., 0.)), ((0., 4.), (0., 0.))] {
+        lines.push_str(&line(a, b));
+    }
+    let dxf = format!("0\nSECTION\n2\nENTITIES\n{lines}0\nENDSEC\n0\nEOF\n");
+    let mesh = import_mesh_bytes(dxf.as_bytes(), "dxf").expect("the square loads");
+    let size = mesh.aabb().size();
+    assert!((size.x - 4.0).abs() < 1e-9 && (size.y - 4.0).abs() < 1e-9, "{size:?}");
 }
 
 #[test]
@@ -379,10 +400,11 @@ fn glb_repeats_are_limited() {
     let err = import_error(&glb(format!(r#"{{"children":[{children}]}}"#), 12), "glb");
     assert!(err.contains("max traversal budget (16384"), "{err}");
 
-    // 100,008 positions placed by seven nodes.
-    let nodes = format!(r#"{{"children":[1,2,3,4,5,6,7]}}{}"#, r#",{"mesh":0}"#.repeat(7));
-    let err = import_error(&glb(nodes, 300_024), "glb");
-    assert!(err.contains("total position budget (600000)"), "{err}");
+    // 200,004 positions placed by sixteen nodes.
+    let children: Vec<String> = (1..=16).map(|i| i.to_string()).collect();
+    let nodes = format!(r#"{{"children":[{}]}}{}"#, children.join(","), r#",{"mesh":0}"#.repeat(16));
+    let err = import_error(&glb(nodes, 600_012), "glb");
+    assert!(err.contains("total position budget (3000000)"), "{err}");
 }
 
 #[test]
