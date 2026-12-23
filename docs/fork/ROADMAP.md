@@ -648,11 +648,14 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: fix.
   Source: review-code-2026-12-22.
 
-- 📋 [FORMA-0052] **Stop repair() capping both the opening and an island inside it.**
+- ✅ [FORMA-0052] **Stop repair() capping both the opening and an island inside it.**
   repair_mesh traces each boundary loop on its own, so a ring-shaped
   opening gets one patch over its outer rim and another over the
   island. Upstream code; found by reading in the FORMA-0051 review, not
   yet reproduced: write the failing test first.
+  Done on the fork (03c4102b): a flat opening is filled around its islands.
+  Not covered: islands on a curved opening, off its plane or facing the
+  other way, and rare gaps where loops share several corners.
   **Layman:** Stops the repair tool covering a loose piece that sits in the middle of a gap.
   Kind: review-fix.
   Source: review-code-2026-12-23.
