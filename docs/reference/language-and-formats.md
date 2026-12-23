@@ -245,7 +245,7 @@ Sculta-Pipe allows 512 items per `range()`, 8,192 comprehension steps and 2,048 
 
 A scene holds up to 4,096 `inst()` copies and 1,000,000 faces (2,048 and 500,000 on the server). Each instance prototype counts once, because its copies share it. A whole-scene `.glb`, `.gltf` or `.blend` export keeps them shared. The other scene outputs, `sculta convert`, `sculta-print` and `sculta-texture --scene --render` unpack the copies, and then each copy counts towards the same face limit. A STEP import counts all its solids towards that limit too.
 
-A primitive accepts up to 512 placements in `at=[...]`. Boolean batches allow 512 placed tools per call. For example, split a two-tool cut into calls with at most 256 placements each.
+A primitive accepts up to 512 placements in `at=[...]`. Boolean batches allow 512 placed tools per call. For example, split a two-tool cut into calls with at most 256 placements each. The placed tools of one call together stay within the scene's face limit, and so do all `_local` meshes of a script. In the compact dialect, one line takes up to 512 `@` placements.
 
 ### Blender interoperability and companion boundaries
 

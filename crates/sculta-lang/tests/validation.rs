@@ -1712,3 +1712,51 @@ fn list_nesting_has_a_limit() {
     let e = pipe_err(&format!("a = [1]\n{}", wrap.repeat(3)));
     assert!(e.contains("list nesting exceeds limit (128 levels)"), "{e}");
 }
+
+fn capped(max_total_faces: usize) -> Scene {
+    let mut s = Scene::new();
+    s.max_total_faces = max_total_faces;
+    s
+}
+
+#[test]
+fn local_meshes_have_a_face_limit() {
+    // A box has 6 faces.
+    let src = "p = box(1,1,1)\n_a = box(1,1,1)\n_b = box(1,1,1)\n_c = box(1,1,1)";
+    let e = eval_script(&mut capped(12), Dialect::Pipe, src).expect_err("18 of 12");
+    assert!(e.contains("'_c' brings the script's local meshes to 18 faces, exceeding safety budget (12)"), "{e}");
+    eval_script(&mut capped(18), Dialect::Pipe, src).expect("at the limit");
+    // Names for one mesh share it, and a reused name frees its old mesh.
+    let shared = "p = box(1,1,1)\n_a = box(1,1,1)\n_b = _a\n_c = _a\n_d = p\n_a = box(1,1,1)";
+    eval_script(&mut capped(12), Dialect::Pipe, shared).expect("shared meshes count once");
+}
+
+#[test]
+fn placed_boolean_tools_have_a_face_limit() {
+    let src = "p = box(4,4,4) | cut(box(0.1,0.1,0.1), at=[(i*0.5-1,0,2) for i in range(4)])";
+    let e = eval_script(&mut capped(20), Dialect::Pipe, src).expect_err("24 of 20");
+    assert!(e.contains("24 faces in all, exceeding safety budget (20)"), "{e}");
+}
+
+#[test]
+fn compact_placements_have_limits() {
+    let line = |n: usize| {
+        let pts: Vec<String> = (0..n).map(|i| format!("{} 0 0", 3 * (i + 1))).collect();
+        format!("new f box 1 1 1\nadd f box 1 1 1 @ {}", pts.join(" , "))
+    };
+    let e = compact_err(&line(513));
+    assert!(e.contains("placement count 513 exceeds limit (512)"), "{e}");
+    let mut s = Scene::new();
+    s.max_faces_per_part = 20;
+    let e = eval_script(&mut s, Dialect::Compact, &line(10)).expect_err("over the part limit");
+    assert!(e.contains("of 10 brings 'f' to") && e.contains("budget (20)"), "{e}");
+    eval_script(&mut Scene::new(), Dialect::Compact, &line(10)).expect("within both limits");
+}
+
+#[test]
+fn long_names_get_no_suggestion() {
+    assert!(pipe_err("width_total = 1\nb = width_totl").contains("did you mean 'width_total'"));
+    let name = "w".repeat(65);
+    let e = pipe_err(&format!("{name} = 1\nb = {name}x"));
+    assert!(e.contains("unknown identifier") && !e.contains("did you mean"), "{e}");
+}

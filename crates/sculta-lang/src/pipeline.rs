@@ -502,7 +502,7 @@ impl Val {
 }
 
 const MAX_PARSE_DEPTH: usize = 128;
-const MAX_BATCH_POINTS: usize = 512;
+pub(crate) const MAX_BATCH_POINTS: usize = 512;
 
 /// Every item of a non-empty list as a mesh (a list piped or passed where a mesh is expected).
 fn mesh_list(items: Vec<Val>, ctx: &str) -> Result<Vec<PolyMesh>, String> {
@@ -537,6 +537,7 @@ const LIST_FACE_FACTOR: usize = 20;
 const MAX_HELD_VALUES: usize = 1_000_000;
 /// Copying, dropping and measuring a list recurse once per level.
 const MAX_LIST_DEPTH: usize = 128;
+const MAX_HINT_CHARS: usize = 64;
 const MAX_MACRO_DEPTH: usize = 16;
 const MAX_MACRO_CALLS: usize = 2048;
 
@@ -661,7 +662,12 @@ fn seeded_rand(i: f64, seed: f64) -> f64 {
     (h >> 11) as f64 / (1u64 << 53) as f64
 }
 
+/// Edits between two names. Its time grows with the product of their lengths, so a name past
+/// `MAX_HINT_CHARS` matches nothing and its error simply has no "did you mean".
 fn edit_distance(a: &str, b: &str) -> usize {
+    if a.len().max(b.len()) > MAX_HINT_CHARS {
+        return usize::MAX;
+    }
     let ab: Vec<char> = a.chars().collect();
     let bb: Vec<char> = b.chars().collect();
     let mut prev: Vec<usize> = (0..=bb.len()).collect();
@@ -1896,6 +1902,7 @@ impl<'a> Parser<'a> {
                                     inner.add_certificates(si, mf);
                                 }
                             }
+                            self.check_local_faces(&name, &m, stmt_line)?;
                             Val::Mesh(m)
                         }
                     }
@@ -1965,6 +1972,42 @@ impl<'a> Parser<'a> {
                 ));
             }
             _ => {}
+        }
+        Ok(())
+    }
+
+    /// Local meshes are not scene parts, so together they get the scene's face budget of their own.
+    fn check_local_faces(&self, name: &str, new: &Arc<PolyMesh>, line: usize) -> Result<(), String> {
+        let max = self.scene.max_total_faces;
+        let meshes = || {
+            let kept = self.vars.iter().filter(move |(k, _)| k.as_str() != name);
+            kept.filter_map(|(_, v)| match v {
+                Val::Mesh(m) => Some(m),
+                _ => None,
+            })
+            .chain(std::iter::once(new))
+        };
+        if max == 0 || meshes().map(|m| m.faces.len()).sum::<usize>() <= max {
+            return Ok(());
+        }
+        // Only now sort out sharing: a mesh with several names costs its faces once, and one
+        // that is also a scene part is counted there.
+        let mut seen: std::collections::HashSet<*const PolyMesh> = self
+            .scene
+            .part_names()
+            .iter()
+            .filter_map(|p| self.scene.get_part(p).ok())
+            .map(Arc::as_ptr)
+            .collect();
+        let total: usize = meshes()
+            .filter(|m| seen.insert(Arc::as_ptr(m)))
+            .map(|m| m.faces.len())
+            .sum();
+        if total > max {
+            return Err(format!(
+                "line {line}: '{name}' brings the script's local meshes to {total} faces, exceeding safety budget ({max}). \
+                 Lower segs/subsurf levels, decimate(), or reuse one '_name' for helpers no longer needed"
+            ));
         }
         Ok(())
     }
@@ -5179,6 +5222,19 @@ impl<'a> Parser<'a> {
             vec![Vec3::ZERO]
         };
         if placements.len() * others.len() > 1 {
+            // Every placement is a full copy, made before any of them is cut or joined.
+            let max = self.scene.max_total_faces;
+            let faces = others
+                .iter()
+                .map(|o| o.faces.len())
+                .sum::<usize>()
+                .saturating_mul(placements.len());
+            if max > 0 && faces > max {
+                return Err(format!(
+                    "{ctx}: the placed tools have {faces} faces in all, exceeding safety budget ({max}). \
+                     Lower segs/subsurf levels or split the placements into several calls"
+                ));
+            }
             let tools: Vec<PolyMesh> = placements
                 .iter()
                 .flat_map(|&p| {

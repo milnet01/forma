@@ -5,7 +5,7 @@ use sculta_core::math::Vec3;
 use sculta_core::selector::{EdgeSelector, FaceSelector};
 use sculta_core::{PolyMesh, Scene};
 
-use crate::pipeline::{resolve_ball_segs, resolve_segs_up_to};
+use crate::pipeline::{resolve_ball_segs, resolve_segs_up_to, MAX_BATCH_POINTS};
 
 /// `segs` of a circle of `radius`, raised to what an active `chord_tol` needs, and the most the
 /// primitive may use. Without one the primitive limits `segs` itself.
@@ -331,6 +331,13 @@ fn parse_prim(
                 // Collect comma-separated triples: either `x y z , x2 y2 z2` or `x,y,z`
                 let rest = tokens[idx..].join(" ");
                 idx = tokens.len();
+                let count = rest.split(',').filter(|g| !g.trim().is_empty()).count();
+                if count > MAX_BATCH_POINTS {
+                    return Err(format!(
+                        "line {line}: '@' placement count {count} exceeds limit ({MAX_BATCH_POINTS}). \
+                         Split into lines of {MAX_BATCH_POINTS} or fewer placements"
+                    ));
+                }
                 for group in rest.split(',') {
                     let g: Vec<&str> = group.split_whitespace().collect();
                     if g.is_empty() {
@@ -467,7 +474,9 @@ pub(crate) fn eval_compact_inner(scene: &mut Scene, src: &str) -> Result<(), Str
                 if is_prim_kw(tokens[2]) {
                     let (prim_mesh, _, placements) = parse_prim(scene, &tokens, 2, line)?;
                     let mut cur = (**scene.get_part(target).map_err(|e| format!("line {line}: {e}"))?).clone();
-                    for p in placements {
+                    let count = placements.len();
+                    let max_faces = scene.max_faces_per_part;
+                    for (i, p) in placements.into_iter().enumerate() {
                         let mut inst = prim_mesh.clone();
                         if p.len_sq() > 1e-12 {
                             inst.translate(p);
@@ -475,6 +484,14 @@ pub(crate) fn eval_compact_inner(scene: &mut Scene, src: &str) -> Result<(), Str
                         let op_id = scene.next_op();
                         cur = sculta_core::boolean::boolean_op(&cur, &inst, op_kind, None, op_id)
                             .map_err(|e| format!("line {line}: {e}"))?;
+                        if max_faces > 0 && cur.faces.len() > max_faces {
+                            return Err(format!(
+                                "line {line}: {cmd}: placement {} of {count} brings '{target}' to {} faces, exceeding safety budget ({max_faces}). \
+                                 Lower segs or use fewer placements",
+                                i + 1,
+                                cur.faces.len()
+                            ));
+                        }
                     }
                     scene.set_part(target, cur).map_err(|e| format!("line {line}: {e}"))?;
                 } else {
