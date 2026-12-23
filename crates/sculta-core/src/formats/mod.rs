@@ -36,7 +36,7 @@ use crate::math::Vec3;
 use crate::mesh::{Material, PolyMesh};
 use crate::units::Unit;
 use smallvec::SmallVec;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::Write;
 
 pub(crate) const MAX_IMPORT_BYTES: usize = 32 * 1024 * 1024;
@@ -60,6 +60,9 @@ pub(crate) fn check_face_corners(corners: usize, format: &str) -> Result<(), Str
     Ok(())
 }
 
+/// Part names taken, each with the next suffix to try for it.
+pub(crate) type UsedNames = HashMap<String, usize>;
+
 /// Named multi-part mesh list returned by scene-capable importers.
 pub type NamedParts = Vec<(String, PolyMesh)>;
 
@@ -75,19 +78,22 @@ pub(crate) fn exact_position_key(v: Vec3) -> (u64, u64, u64) {
     (bits(v.x), bits(v.y), bits(v.z))
 }
 
-pub(crate) fn push_unique_name(base: &str, used: &mut HashSet<String>) -> String {
+pub(crate) fn push_unique_name(base: &str, used: &mut UsedNames) -> String {
     let cleaned = base.trim();
     let root = if cleaned.is_empty() { "part" } else { cleaned };
-    if used.insert(root.to_string()) {
+    let Some(&start) = used.get(root) else {
+        used.insert(root.to_string(), 2);
         return root.to_string();
-    }
-    let mut suffix = 2usize;
+    };
+    let mut suffix = start;
     loop {
         let candidate = format!("{root}_{suffix}");
-        if used.insert(candidate.clone()) {
+        suffix += 1;
+        if !used.contains_key(&candidate) {
+            used.insert(candidate.clone(), 2);
+            used.insert(root.to_string(), suffix);
             return candidate;
         }
-        suffix += 1;
     }
 }
 
@@ -420,7 +426,7 @@ pub fn read_obj_parts_with_opts(
         return Err("OBJ contained no valid faces".into());
     }
 
-    let mut used_names = HashSet::new();
+    let mut used_names = UsedNames::new();
     let mut parts = Vec::with_capacity(parts_raw.len());
     let imported_tag = [crate::mesh::Tag::from("imported")];
     for (raw_name, faces) in parts_raw {
@@ -492,6 +498,9 @@ pub(crate) enum XmlEvent {
     Text(String),
 }
 
+/// Longest entity name decoded, its closing `;` included.
+const MAX_XML_ENTITY_LEN: usize = 32;
+
 pub(crate) fn xml_unescape(s: &str) -> String {
     if !s.contains('&') {
         return s.to_string();
@@ -504,7 +513,8 @@ pub(crate) fn xml_unescape(s: &str) -> String {
             continue;
         }
         let rest = &s[i + 1..];
-        let Some(semi) = rest.find(';') else {
+        // Looking no further than an entity can reach keeps this linear.
+        let Some(semi) = rest.bytes().take(MAX_XML_ENTITY_LEN).position(|b| b == b';') else {
             out.push('&');
             continue;
         };
@@ -1252,7 +1262,7 @@ pub fn read_3mf_parts(bytes: &[u8]) -> Result<(Unit, Vec<(String, PolyMesh)>), S
     let unit = primary.unit;
 
     let mut parts = Vec::new();
-    let mut used_names = HashSet::new();
+    let mut used_names = UsedNames::new();
     let mut totals = ThreeMfTotals::default();
 
     if !primary.build_items.is_empty() {

@@ -4,7 +4,7 @@
 //! - X3D (`.x3d`) XML import & export
 
 use super::{
-    check_face_corners, ensure_outward_winding_if_closed, exact_position_key, fmt_coord,
+    check_face_corners, UsedNames, ensure_outward_winding_if_closed, exact_position_key, fmt_coord,
     mat4_apply, mat4_det3,
     mat4_from_axis_angle, mat4_identity, mat4_mul, push_unique_name, representative_color,
     scan_xml_events, unit_from_meters, xml_escape, XmlEvent, MAX_IMPORT_BYTES, MAX_IMPORT_FACES,
@@ -15,7 +15,7 @@ use crate::math::Vec3;
 use crate::mesh::{Material, PolyMesh};
 use crate::units::Unit;
 use smallvec::SmallVec;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt::Write;
 
 /// Largest `<input offset>` read; the offsets size the index stride.
@@ -337,6 +337,10 @@ pub fn read_dae_parts(bytes: &[u8]) -> Result<(Unit, bool, super::NamedParts), S
                         "triangles" | "polylist" | "polygons" => {
                             if let Some(kind) = in_prim.take() {
                                 let stride = prim_max_offset + 1;
+                                // Each `<p>` of a polylist would walk the whole `<vcount>` again.
+                                if kind == "polylist" && prim_p_chunks.len() > 1 {
+                                    return Err("DAE <polylist> has more than one <p>".into());
+                                }
                                 for p_vals in prim_p_chunks.drain(..) {
                                     if kind == "triangles" {
                                         let tri_stride = stride * 3;
@@ -668,7 +672,7 @@ pub fn read_dae_parts(bytes: &[u8]) -> Result<(Unit, bool, super::NamedParts), S
     let is_yup = up_axis == "Y_UP";
     let is_xup = up_axis == "X_UP";
     let mut parts = Vec::new();
-    let mut used = HashSet::new();
+    let mut used = UsedNames::new();
 
     let emit_list: Vec<DaeInstance> = if !instances.is_empty() {
         instances
@@ -896,7 +900,7 @@ pub fn read_amf_parts(bytes: &[u8]) -> Result<(Unit, Vec<(String, PolyMesh)>), S
 
     let mut unit = Unit::Millimeter;
     let mut parts = Vec::new();
-    let mut used = HashSet::new();
+    let mut used = UsedNames::new();
 
     let mut in_object = false;
     let mut obj_name = String::new();
@@ -1306,7 +1310,7 @@ pub fn read_x3d_parts(bytes: &[u8], convert_yup: bool) -> Result<Vec<(String, Po
     let mut cur_tri_index: Option<Vec<usize>> = None;
     let mut cur_points: Vec<Vec3> = Vec::new();
     let mut parts = Vec::new();
-    let mut used = HashSet::new();
+    let mut used = UsedNames::new();
     let mut total_faces = 0usize;
 
     let flush_shape = |pts: &[Vec3],
@@ -1316,7 +1320,7 @@ pub fn read_x3d_parts(bytes: &[u8], convert_yup: bool) -> Result<Vec<(String, Po
                        col: Option<[f32; 4]>,
                        name: &str,
                        total_faces: &mut usize,
-                       used: &mut HashSet<String>,
+                       used: &mut UsedNames,
                        parts: &mut Vec<(String, PolyMesh)>|
      -> Result<(), String> {
         if pts.is_empty() {

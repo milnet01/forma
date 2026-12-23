@@ -1,7 +1,7 @@
 //! Pure-Rust OpenUSD ASCII (`.usda`) and Apple USDZ (`.usdz`) importer & exporter.
 
 use super::{
-    check_face_corners, ensure_outward_winding_if_closed, exact_position_key, fmt_coord,
+    check_face_corners, UsedNames, ensure_outward_winding_if_closed, exact_position_key, fmt_coord,
     mat4_apply, mat4_det3,
     mat4_from_axis_angle, mat4_identity, mat4_mul, push_unique_name, representative_color,
     unit_from_meters, MAX_IMPORT_BYTES, MAX_IMPORT_FACES, MAX_IMPORT_VERTS,
@@ -11,10 +11,10 @@ use crate::math::Vec3;
 use crate::mesh::{Material, PolyMesh};
 use crate::units::Unit;
 use smallvec::SmallVec;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt::Write;
 
-fn usd_ident(raw: &str, used: &mut HashSet<String>) -> String {
+fn usd_ident(raw: &str, used: &mut UsedNames) -> String {
     let mut out = String::with_capacity(raw.len().max(4));
     for (i, ch) in raw.chars().enumerate() {
         if ch.is_ascii_alphanumeric() || ch == '_' {
@@ -68,7 +68,7 @@ pub fn write_scene_usda_bytes_with_unit(
     let _ = writeln!(out, "{{");
 
     // Emit UsdPreviewSurface materials scope.
-    let mut used_names = HashSet::new();
+    let mut used_names = UsedNames::new();
     let mut part_idents = Vec::with_capacity(non_empty.len());
     for &(name, _) in &non_empty {
         part_idents.push(usd_ident(name, &mut used_names));
@@ -470,18 +470,32 @@ fn parse_prim_local_xform(own_body: &str) -> [[f64; 4]; 4] {
     m
 }
 
-fn split_own_and_children(body: &str) -> (String, Vec<(&str, &str, &str)>) {
+/// Braces left unclosed in one block; finding that out costs a scan to the end each time.
+const MAX_USD_UNCLOSED_BRACES: usize = 64;
+
+/// A block's own text, and the `(kind, name, body)` of each child prim.
+type UsdBlock<'a> = (String, Vec<(&'a str, &'a str, &'a str)>);
+
+fn split_own_and_children(body: &str) -> Result<UsdBlock<'_>, String> {
     let mut own_text = String::new();
     let mut children: Vec<(&str, &str, &str)> = Vec::new();
     let bytes = body.as_bytes();
     let mut i = 0usize;
+    // Kept between keywords so that no search is made twice.
+    let mut next_brace: Option<usize> = None;
+    let mut no_more_braces = false;
+    let mut unclosed_at: Option<usize> = None;
+    let mut unclosed = 0usize;
 
     while i < bytes.len() {
         let is_kw = (body[i..].starts_with("def ") || body[i..].starts_with("over "))
             && (i == 0 || bytes[i - 1].is_ascii_whitespace() || bytes[i - 1] == b';');
-        if is_kw {
-            if let Some(brace_rel) = body[i..].find('{') {
-                let brace_pos = i + brace_rel;
+        if is_kw && !no_more_braces {
+            if next_brace.is_none_or(|p| p < i) {
+                next_brace = body[i..].find('{').map(|rel| i + rel);
+                no_more_braces = next_brace.is_none();
+            }
+            if let Some(brace_pos) = next_brace.filter(|&p| unclosed_at != Some(p)) {
                 if let Some(close_pos) = find_matching_delim(body, brace_pos, b'{', b'}') {
                     let header = body[i..brace_pos].trim();
                     let child_body = &body[brace_pos + 1..close_pos];
@@ -502,19 +516,26 @@ fn split_own_and_children(body: &str) -> (String, Vec<(&str, &str, &str)>) {
                     i = close_pos + 1;
                     continue;
                 }
+                unclosed_at = Some(brace_pos);
+                unclosed += 1;
+                if unclosed > MAX_USD_UNCLOSED_BRACES {
+                    return Err(format!(
+                        "USDA has more than {MAX_USD_UNCLOSED_BRACES} unclosed braces"
+                    ));
+                }
             }
         }
         let ch = body[i..].chars().next().unwrap_or(' ');
         own_text.push(ch);
         i += ch.len_utf8();
     }
-    (own_text, children)
+    Ok((own_text, children))
 }
 
 struct UsdParseCtx {
     is_yup: bool,
     parts: Vec<(String, PolyMesh)>,
-    used_names: HashSet<String>,
+    used_names: UsedNames,
     total_faces: usize,
 }
 
@@ -528,14 +549,14 @@ fn parse_usda_block(
         return Err("USDA prim hierarchy exceeds max nesting depth".into());
     }
     // Separate direct statements from child `def` / `over` blocks so parent attributes don't match children.
-    let (own_text, children) = split_own_and_children(body);
+    let (own_text, children) = split_own_and_children(body)?;
 
     let local_xf = parse_prim_local_xform(&own_text);
     let world_xf = mat4_mul(parent_xf, local_xf);
 
     for (kind, name, child_body) in children {
         if kind == "Mesh" {
-            let (mesh_own, _) = split_own_and_children(child_body);
+            let (mesh_own, _) = split_own_and_children(child_body)?;
             let child_xf = mat4_mul(world_xf, parse_prim_local_xform(&mesh_own));
             let pts_str = extract_bracket_attr(&mesh_own, "points");
             let counts_str = extract_bracket_attr(&mesh_own, "faceVertexCounts");
@@ -636,7 +657,7 @@ fn parse_usda_block(
                 }
             }
             // Recurse into any nested child prims, inheriting this Mesh's transform without re-applying it.
-            let (_, mesh_children) = split_own_and_children(child_body);
+            let (_, mesh_children) = split_own_and_children(child_body)?;
             for (ckind, cname, cbody) in mesh_children {
                 if !matches!(ckind, "Material" | "Shader") {
                     if ckind == "Mesh" {
@@ -699,7 +720,7 @@ pub fn read_usda_parts(bytes: &[u8]) -> Result<(Unit, bool, super::NamedParts), 
     let mut ctx = UsdParseCtx {
         is_yup,
         parts: Vec::new(),
-        used_names: HashSet::new(),
+        used_names: UsedNames::new(),
         total_faces: 0,
     };
     parse_usda_block(&clean, mat4_identity(), 0, &mut ctx)?;

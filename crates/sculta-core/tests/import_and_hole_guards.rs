@@ -2,7 +2,7 @@
 //! imported file is size-capped and reads side files only from its own folder.
 
 use sculta_core::curves::make_extrude_2d_with_holes;
-use sculta_core::import::{import_mesh_bytes, read_wrl_parts};
+use sculta_core::import::{import_mesh_bytes, read_3mf_parts, read_wrl_parts};
 use sculta_core::invariants::MeshInvariants;
 use sculta_core::ops::shell_solid;
 use sculta_core::primitives::make_gear;
@@ -341,7 +341,7 @@ fn faces_and_drawings_have_size_limits() {
 #[test]
 fn zip_entries_may_not_share_data() {
     let data = [b' '; 600];
-    let zip = stored_zip(&[("a.model", &data)], &[(0, "a.model"), (0, "b.model")]);
+    let zip = stored_zip(&[("a.model", &data[..])], &[(0, "a.model"), (0, "b.model")]);
     let err = import_error(&zip, "3mf");
     assert!(err.contains("entries overlap"), "{err}");
 }
@@ -425,4 +425,28 @@ fn fbx_copies_of_one_geometry_are_limited() {
     );
     let err = import_error(fbx.as_bytes(), "fbx");
     assert!(err.contains("over all copies"), "{err}");
+}
+
+#[test]
+fn repeated_names_and_entities_read_as_before() {
+    let object = tetrahedron_object(1).replace(r#"<object id="1">"#, r#"<object id="1" name="&&&amp;">"#);
+    let items = r#"<item objectid="1"/>"#.repeat(3);
+    let (_, parts) = read_3mf_parts(&three_mf(&object, &items)).expect("three copies");
+    let names: Vec<&str> = parts.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["&&&", "&&&_2", "&&&_3"]);
+}
+
+#[test]
+fn polylists_and_braces_are_checked() {
+    let dae = concat!(
+        r##"<COLLADA><library_geometries><geometry id="g"><mesh>"##,
+        r##"<polylist><vcount>3</vcount><p>0 1 2</p><p>0 1 2</p></polylist>"##,
+        r##"</mesh></geometry></library_geometries></COLLADA>"##,
+    );
+    let err = import_error(dae.as_bytes(), "dae");
+    assert!(err.contains("more than one <p>"), "{err}");
+
+    let usda = format!("#usda 1.0\n{}", "def {\n".repeat(100));
+    let err = import_error(usda.as_bytes(), "usda");
+    assert!(err.contains("more than 64 unclosed braces"), "{err}");
 }

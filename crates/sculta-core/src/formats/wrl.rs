@@ -1,7 +1,7 @@
 //! Pure-Rust VRML 2.0 / VRML97 (`.wrl`) importer & exporter.
 
 use super::{
-    check_face_corners, ensure_outward_winding_if_closed, exact_position_key, fmt_coord,
+    check_face_corners, UsedNames, ensure_outward_winding_if_closed, exact_position_key, fmt_coord,
     mat4_apply, mat4_det3,
     mat4_from_axis_angle, mat4_identity, mat4_mul, push_unique_name, representative_color,
     MAX_IMPORT_BYTES, MAX_IMPORT_FACES, MAX_IMPORT_VERTS,
@@ -9,7 +9,7 @@ use super::{
 use crate::math::Vec3;
 use crate::mesh::{Material, PolyMesh};
 use smallvec::SmallVec;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt::Write;
 
 /// Export a multi-part scene to VRML 2.0 (`.wrl`) bytes.
@@ -30,7 +30,7 @@ pub fn write_scene_wrl_bytes(parts: &[(&str, &PolyMesh)], yup: bool) -> Result<V
         env!("CARGO_PKG_VERSION")
     );
 
-    let mut used = HashSet::new();
+    let mut used = UsedNames::new();
     for &(name, mesh) in &non_empty {
         let mut clean = String::new();
         for (i, ch) in name.chars().enumerate() {
@@ -182,7 +182,7 @@ struct WrlParser {
     pos: usize,
     convert_yup: bool,
     parts: Vec<(String, PolyMesh)>,
-    used: HashSet<String>,
+    used: UsedNames,
     total_faces: usize,
 }
 
@@ -613,7 +613,7 @@ pub fn read_wrl_parts(bytes: &[u8], convert_yup: bool) -> Result<Vec<(String, Po
         pos: 0,
         convert_yup,
         parts: Vec::new(),
-        used: HashSet::new(),
+        used: UsedNames::new(),
         total_faces: 0,
     };
     parser.parse_nodes(mat4_identity(), 0, false)?;

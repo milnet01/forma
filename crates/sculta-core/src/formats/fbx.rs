@@ -5,7 +5,7 @@
 //! and `GlobalSettings` (`UnitScaleFactor`, `UpAxis`) without external dependencies or Blender.
 
 use super::{
-    check_face_corners, ensure_outward_winding_if_closed, exact_position_key, mat4_apply,
+    check_face_corners, UsedNames, ensure_outward_winding_if_closed, exact_position_key, mat4_apply,
     mat4_det3,
     mat4_from_axis_angle, mat4_identity, mat4_mul, push_unique_name, unit_from_meters,
     MAX_IMPORT_BYTES, MAX_IMPORT_FACES, MAX_IMPORT_VERTS, MAX_PLACED_CORNERS,
@@ -803,7 +803,7 @@ pub fn read_fbx_parts(bytes: &[u8]) -> Result<(Unit, bool, super::NamedParts), S
     };
 
     let mut parts = Vec::new();
-    let mut used = HashSet::new();
+    let mut used = UsedNames::new();
     let mut total_faces = 0usize;
     let mut placed = 0usize;
 
