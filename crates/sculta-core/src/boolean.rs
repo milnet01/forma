@@ -5807,6 +5807,42 @@ fn min_dist_mesh_to_segment(mesh: &PolyMesh, seg_a: Vec3, seg_b: Vec3) -> f64 {
     best_d2.sqrt()
 }
 
+/// A point on a face's boundary: the fraction `.2` of the way from corner `.0` to corner `.1`.
+type EdgePoint = (usize, usize, f64);
+
+/// Gives `dst`, a piece of `src` whose corners lie at `at`, the material, surface and
+/// interpolated corner UVs, colors and normals of `src`.
+fn copy_face_attributes(src: &Face, dst: &mut Face, at: &[EdgePoint]) {
+    fn mix<const N: usize>(vals: &[[f32; N]], at: &[EdgePoint]) -> Vec<[f32; N]> {
+        at.iter()
+            .map(|&(i, j, t)| {
+                let t = t as f32;
+                std::array::from_fn(|k| vals[i][k] * (1.0 - t) + vals[j][k] * t)
+            })
+            .collect()
+    }
+    dst.mat_id = src.mat_id;
+    dst.surface = src.surface;
+    let n = src.verts.len();
+    if src.uvs.len() == n {
+        dst.uvs = mix(&src.uvs, at);
+    }
+    if src.colors.len() == n {
+        dst.colors = mix(&src.colors, at);
+    }
+    if src.normals.len() == n {
+        dst.normals = at
+            .iter()
+            .map(|&(i, j, t)| {
+                let (a, b) = (src.normals[i], src.normals[j]);
+                let mid = a * (1.0 - t) + b * t;
+                // Opposite normals have no direction between them.
+                if mid.len_sq() > 1e-12 { mid.normalized() } else { a }
+            })
+            .collect();
+    }
+}
+
 /// Watertightly subdivide circumferential edges of outer analytic cylinder `sid` by factor `mult`,
 /// projecting new vertices onto exact radius `radius` and splicing matching cap polygon rims.
 fn subdivide_outer_cylinder_surface(
@@ -5890,63 +5926,58 @@ fn subdivide_outer_cylinder_surface(
         }
     };
 
-    for f in &mesh.faces {
-        if f.surface == target_sr && f.verts.len() == 4 {
-            // Quad cylinder wall: find the two opposite split circumferential edges.
-            let c01 = get_chain(f.verts[0], f.verts[1]);
-            let c23 = get_chain(f.verts[2], f.verts[3]);
-            if let (Some(bot), Some(top_rev)) = (c01, c23) {
-                if bot.len() == mult + 1 && top_rev.len() == mult + 1 {
-                    let top: Vec<usize> = top_rev.into_iter().rev().collect();
-                    for s in 0..mult {
-                        let fi = out.add_face_with_tags(
-                            SmallVec::from_slice(&[bot[s], bot[s + 1], top[s + 1], top[s]]),
-                            f.op_id,
-                            Some(f.lineage),
-                            &f.tags,
-                        );
-                        out.faces[fi].mat_id = f.mat_id;
-                        out.faces[fi].surface = f.surface;
+    let has_spans = !mesh.smooth_spans().is_empty();
+    let mut spans: Vec<crate::mesh::SmoothSpan> = Vec::new();
+    for (src_fi, f) in mesh.faces.iter().enumerate() {
+        let mut emit = |verts: SmallVec<[usize; 4]>, at: &[EdgePoint]| {
+            let fi = out.add_face_with_tags(verts, f.op_id, Some(f.lineage), &f.tags);
+            copy_face_attributes(f, &mut out.faces[fi], at);
+        };
+        // Quad cylinder wall: two opposite edges are split into matching chains.
+        let wall = (f.surface == target_sr && f.verts.len() == 4)
+            .then(|| {
+                (0..2).find_map(|k| {
+                    let bot = get_chain(f.verts[k], f.verts[k + 1])?;
+                    let mut top = get_chain(f.verts[k + 2], f.verts[(k + 3) % 4])?;
+                    top.reverse();
+                    Some((k, bot, top))
+                })
+            })
+            .flatten();
+        if let Some((k, bot, top)) = wall {
+            let (b0, b1, t1, t0) = (k, k + 1, k + 2, (k + 3) % 4);
+            for s in 0..mult {
+                let (u, v) = (s as f64 / mult as f64, (s + 1) as f64 / mult as f64);
+                emit(
+                    SmallVec::from_slice(&[bot[s], bot[s + 1], top[s + 1], top[s]]),
+                    &[(b0, b1, u), (b0, b1, v), (t0, t1, v), (t0, t1, u)],
+                );
+            }
+        } else {
+            // Any other face (caps, or triangulated cylinder sides): splice split edges cleanly.
+            let n = f.verts.len();
+            let mut new_verts: SmallVec<[usize; 4]> = SmallVec::with_capacity(n);
+            let mut at: Vec<EdgePoint> = Vec::with_capacity(n);
+            for i in 0..n {
+                let j = (i + 1) % n;
+                new_verts.push(f.verts[i]);
+                at.push((i, j, 0.0));
+                if let Some(chain) = get_chain(f.verts[i], f.verts[j]) {
+                    for s in 1..mult {
+                        new_verts.push(chain[s]);
+                        at.push((i, j, s as f64 / mult as f64));
                     }
-                    continue;
                 }
             }
-            let c12 = get_chain(f.verts[1], f.verts[2]);
-            let c30 = get_chain(f.verts[3], f.verts[0]);
-            if let (Some(bot), Some(top_rev)) = (c12, c30) {
-                if bot.len() == mult + 1 && top_rev.len() == mult + 1 {
-                    let top: Vec<usize> = top_rev.into_iter().rev().collect();
-                    for s in 0..mult {
-                        let fi = out.add_face_with_tags(
-                            SmallVec::from_slice(&[bot[s], bot[s + 1], top[s + 1], top[s]]),
-                            f.op_id,
-                            Some(f.lineage),
-                            &f.tags,
-                        );
-                        out.faces[fi].mat_id = f.mat_id;
-                        out.faces[fi].surface = f.surface;
-                    }
-                    continue;
-                }
-            }
+            emit(new_verts, &at);
         }
-        // Any other face (caps, or triangulated cylinder sides): splice split edges cleanly.
-        let mut new_verts: SmallVec<[usize; 4]> = SmallVec::with_capacity(f.verts.len());
-        let n = f.verts.len();
-        for i in 0..n {
-            let u = f.verts[i];
-            let v = f.verts[(i + 1) % n];
-            if let Some(chain) = get_chain(u, v) {
-                for &vid in &chain[..chain.len() - 1] {
-                    new_verts.push(vid);
-                }
-            } else {
-                new_verts.push(u);
-            }
+        if has_spans {
+            // One face can become many, so the spans' face numbers move.
+            crate::mesh::SmoothSpan::extend_spans(&mut spans, out.faces.len(), mesh.face_smooth_policy(src_fi));
         }
-        let fi = out.add_face_with_tags(new_verts, f.op_id, Some(f.lineage), &f.tags);
-        out.faces[fi].mat_id = f.mat_id;
-        out.faces[fi].surface = f.surface;
+    }
+    if has_spans {
+        out.set_smooth_spans(spans);
     }
 
     Some(out)
@@ -9108,6 +9139,72 @@ mod tests {
         assert!(!point_in_tri_3d(Vec3::new(-1e-3, -0.5e-7, 0.0), &t));
         // Within 1e-7 of an edge: in.
         assert!(point_in_tri_3d(Vec3::new(0.5, -0.5e-7, 0.0), &t) && point_in_tri_3d(Vec3::new(-0.5e-7, 0.0, 0.0), &t));
+    }
+
+    /// A 32-sided unit cylinder and a box that cuts 0.003 into it, less than its sides are flat.
+    fn cylinder_and_shallow_tool() -> (PolyMesh, PolyMesh) {
+        let mut tool = crate::primitives::make_box(2.0, 2.0, 3.0, 2);
+        tool.translate(Vec3::new(1.997, 0.0, 0.0));
+        (crate::primitives::make_cylinder(1.0, 2.0, 32, 1), tool)
+    }
+
+    #[test]
+    fn refining_a_cylinder_interpolates_corner_attributes() {
+        let (mut a, tool) = cylinder_and_shallow_tool();
+        let is_wall = |f: &Face| f.surface.is_some_and(|s| {
+            matches!(a.surfaces[s.id as usize], crate::analytic::AnalyticSurface::Cylinder { .. })
+        });
+        let walls: Vec<bool> = a.faces.iter().map(is_wall).collect();
+        for (f, &wall) in a.faces.iter_mut().zip(&walls) {
+            // u is the corner's angle, kept continuous across the face; v is its height.
+            let first = a.verts[f.verts[0]];
+            let first = first.y.atan2(first.x);
+            for &vi in &f.verts {
+                let p = a.verts[vi];
+                let step = p.y.atan2(p.x) - first;
+                let turn = std::f64::consts::TAU;
+                let angle = first + step - turn * (step / turn).round();
+                f.uvs.push([angle as f32, p.z as f32]);
+                f.colors.push([angle as f32 / 8.0, p.z as f32, 0.5, 1.0]);
+                f.normals.push(if wall { Vec3::new(p.x, p.y, 0.0).normalized() } else { Vec3::Z * p.z });
+            }
+        }
+        let refined = refine_analytic_cylinders_for_tool(&a, &tool).expect("the cylinder is refined");
+        assert!(refined.faces.len() > a.faces.len());
+        let mut wall_corners = 0;
+        for f in &refined.faces {
+            let n = f.verts.len();
+            assert_eq!((f.uvs.len(), f.colors.len(), f.normals.len()), (n, n, n));
+            for (i, &vi) in f.verts.iter().enumerate() {
+                let (p, uv, c, nrm) = (refined.verts[vi], f.uvs[i], f.colors[i], f.normals[i]);
+                assert!((f64::from(uv[1]) - p.z).abs() < 1e-6 && (c[1] - uv[1]).abs() < 1e-6);
+                assert!((nrm.len() - 1.0).abs() < 1e-9);
+                if nrm.z.abs() > 0.5 {
+                    continue;
+                }
+                let (sin, cos) = f64::from(uv[0]).sin_cos();
+                assert!((cos - p.x).abs() < 1e-5 && (sin - p.y).abs() < 1e-5, "u {} at {p:?}", uv[0]);
+                assert!((c[0] - uv[0] / 8.0).abs() < 1e-6);
+                assert!((nrm - Vec3::new(p.x, p.y, 0.0)).len() < 1e-3, "normal {nrm:?} at {p:?}");
+                wall_corners += 1;
+            }
+        }
+        assert!(wall_corners > 4 * 32, "only {wall_corners} wall corners checked");
+    }
+
+    #[test]
+    fn refining_a_cylinder_keeps_each_part_smoothing() {
+        let (mut a, tool) = cylinder_and_shallow_tool();
+        let mut flat = crate::primitives::make_box(1.0, 1.0, 1.0, 3);
+        flat.translate(Vec3::new(-5.0, 0.0, 0.0));
+        flat.smooth_angle_deg = None;
+        a.append_mesh(&flat);
+        assert_eq!(a.smooth_spans().len(), 2);
+        let refined = refine_analytic_cylinders_for_tool(&a, &tool).expect("the cylinder is refined");
+        for (fi, f) in refined.faces.iter().enumerate() {
+            let on_box = refined.verts[f.verts[0]].x < -2.0;
+            assert_eq!(refined.face_smooth_policy(fi).0.is_none(), on_box, "face {fi}");
+        }
     }
 
     #[test]

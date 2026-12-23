@@ -6,7 +6,7 @@ use sculta_core::import::read_glb_bytes_with_opts;
 use sculta_core::math::Vec3;
 use sculta_core::mesh::PolyMesh;
 use sculta_core::ops::{decimate_mesh, mirror_mesh, op_vcolor, VColorParams};
-use sculta_core::primitives::{make_box, make_sphere};
+use sculta_core::primitives::{make_box, make_cylinder, make_sphere};
 use sculta_core::selector::FaceSelector;
 use sculta_core::{MeshInvariants, Scene};
 
@@ -251,6 +251,20 @@ fn booleans_keep_and_interpolate_vertex_colors() {
         let (colored, plain) = check_gradient(&res, at, "bool:box", 1e-4);
         assert!(colored > 0 && plain > 0, "{op:?}: {colored} colored, {plain} plain faces");
     }
+}
+
+#[test]
+fn a_shallow_cut_keeps_the_colors_of_a_cylinder() {
+    // The cut is shallower than the sides are flat, so the cylinder is refined before cutting.
+    let painted = op_vcolor(
+        &make_cylinder(1.0, 2.0, 32, 1),
+        &VColorParams { low: Some(LOW), high: Some(HIGH), axis: 2, ..Default::default() },
+    ).expect("gradient vcolor");
+    let mut tool = make_box(2.0, 2.0, 3.0, 2);
+    tool.translate(Vec3::new(1.997, 0.0, 0.0));
+    let res = boolean_op(&painted, &tool, BoolOp::Difference, Some("box"), 3).expect("shallow cut");
+    let (colored, plain) = check_gradient(&res, Vec3::ZERO, "bool:box", 1e-5);
+    assert!(colored > 0 && plain > 0, "{colored} colored, {plain} plain faces");
 }
 
 #[test]

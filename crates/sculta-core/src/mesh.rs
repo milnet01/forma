@@ -252,6 +252,17 @@ pub struct SmoothSpan {
 }
 
 impl SmoothSpan {
+    /// Extends `spans` to cover faces up to `face_end` with `policy` (angle, weighted normals),
+    /// growing the last span when its policy is the same.
+    pub(crate) fn extend_spans(spans: &mut Vec<Self>, face_end: usize, policy: (Option<f64>, bool)) {
+        match spans.last_mut() {
+            Some(last) if Self::same_policy((last.smooth_angle_deg, last.weighted_normals), policy) => {
+                last.face_end = face_end;
+            }
+            _ => spans.push(Self { face_end, smooth_angle_deg: policy.0, weighted_normals: policy.1 }),
+        }
+    }
+
     #[inline]
     fn same_policy(
         a: (Option<f64>, bool),
