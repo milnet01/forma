@@ -512,6 +512,9 @@ fn mesh_list(items: Vec<Val>, ctx: &str) -> Result<Vec<PolyMesh>, String> {
 const MAX_JOIN_BYTES: usize = 16 * 1024 * 1024;
 const MAX_COMP_ITERS: usize = 512;
 const MAX_TOTAL_COMP_STEPS: usize = 8192;
+/// Faces the lists of one script may take in all, as a multiple of what one part may have. The part cap
+/// is checked when a part is stored, which a mesh kept in a list never is.
+const LIST_FACE_FACTOR: usize = 20;
 const MAX_MACRO_DEPTH: usize = 16;
 const MAX_MACRO_CALLS: usize = 2048;
 
@@ -697,8 +700,36 @@ fn resolve_circular_segs(
     lo: usize,
     default_hi: usize,
 ) -> usize {
+    let chord_hi = sculta_core::primitives::MAX_CHORD_SEGS;
+    resolve_segs_up_to(scene, op, radius, requested, lo, default_hi, chord_hi)
+}
+
+/// Segments and most rings of a sphere or torus whose outermost circle has `radius`.
+pub(crate) fn resolve_ball_segs(
+    scene: &mut Scene,
+    op: &str,
+    radius: f64,
+    requested: usize,
+    lo: usize,
+) -> (usize, usize) {
+    let chord_hi = sculta_core::primitives::MAX_CHORD_BALL_SEGS;
+    let segs = resolve_segs_up_to(scene, op, radius, requested, lo, 96, chord_hi);
+    (segs, if scene.chord_tol().is_some() { chord_hi / 2 } else { 48 })
+}
+
+/// Segments of a circle: `requested` within `lo..=default_hi`, or under `chord_tol` as many as
+/// the tolerance needs within `lo..=max_segs`.
+pub(crate) fn resolve_segs_up_to(
+    scene: &mut Scene,
+    op: &str,
+    radius: f64,
+    requested: usize,
+    lo: usize,
+    default_hi: usize,
+    max_segs: usize,
+) -> usize {
     if let Some(tol) = scene.chord_tol() {
-        let max_segs = sculta_core::primitives::MAX_CHORD_SEGS;
+        warn_if_clamped(scene, op, "segs", requested, lo, max_segs);
         let (segs, capped) =
             sculta_core::primitives::segs_for_chord_tol(radius, tol, requested, max_segs);
         if capped {
@@ -1386,6 +1417,8 @@ struct Parser<'a> {
     depth: usize,
     stmts: usize,
     comp_steps: usize,
+    /// Faces of meshes put in lists so far (see `LIST_FACE_FACTOR`).
+    list_faces: usize,
     join_bytes_left: usize,
     macro_depth: usize,
     macro_calls: usize,
@@ -2301,6 +2334,23 @@ impl<'a> Parser<'a> {
         Ok(val)
     }
 
+    /// Counts the faces of a mesh about to be kept in a list. A mesh a variable or part still
+    /// holds costs the list nothing, and the items of an inner list were counted already.
+    fn charge_list_item(&mut self, item: &Val, ctx: &str) -> Result<(), String> {
+        let Val::Mesh(m) = item else { return Ok(()) };
+        if Arc::strong_count(m) > 1 {
+            return Ok(());
+        }
+        self.list_faces = self.list_faces.saturating_add(m.faces.len());
+        let max = self.scene.max_faces_per_part.saturating_mul(LIST_FACE_FACTOR);
+        if max > 0 && self.list_faces > max {
+            return Err(format!(
+                "{ctx}: the lists of this script have held more than {max} faces in all; use fewer or coarser shapes"
+            ));
+        }
+        Ok(())
+    }
+
     fn parse_atom(&mut self) -> Result<Val, String> {
         let line = self.line();
         match self.bump() {
@@ -2313,13 +2363,16 @@ impl<'a> Parser<'a> {
                 }
                 let first = self.parse_pipe()?;
                 if matches!(self.peek(), Tok::Comma) {
+                    self.charge_list_item(&first, &format!("line {line}"))?;
                     let mut items = vec![first];
                     while matches!(self.peek(), Tok::Comma) {
                         self.bump();
                         if matches!(self.peek(), Tok::RParen) {
                             break;
                         }
-                        items.push(self.parse_pipe()?);
+                        let item = self.parse_pipe()?;
+                        self.charge_list_item(&item, &format!("line {line}"))?;
+                        items.push(item);
                     }
                     self.expect(&Tok::RParen)?;
                     Ok(Val::List(items))
@@ -2334,7 +2387,9 @@ impl<'a> Parser<'a> {
                 }
                 let mut items = Vec::new();
                 while !matches!(self.peek(), Tok::RBracket | Tok::Eof) {
-                    items.push(self.parse_pipe()?);
+                    let item = self.parse_pipe()?;
+                    self.charge_list_item(&item, &format!("line {line}"))?;
+                    items.push(item);
                     if matches!(self.peek(), Tok::Comma) {
                         self.bump();
                     } else {
@@ -2553,6 +2608,7 @@ impl<'a> Parser<'a> {
                         parser.peek().describe()
                     ));
                 }
+                parser.charge_list_item(&item_val, ctx)?;
                 out.push(item_val);
                 return Ok(());
             }
@@ -3681,27 +3737,19 @@ impl<'a> Parser<'a> {
                 }
                 let segs_req =
                     whole_count(get_num_any(1, &["segs", "segments"], Some(32.0))?, &ctx)?;
-                let segs = resolve_circular_segs(self.scene, "sphere", r, segs_req, 4, 96);
+                let (segs, max_rings) = resolve_ball_segs(self.scene, "sphere", r, segs_req, 4);
                 // rings= sets the latitude bands explicitly, so a low-poly ball
                 // (e.g. segs=6, rings=4) is possible; the default keeps at least 12.
                 let rings = match kw.get("rings") {
                     Some(v) => {
                         let n = whole_count(v.as_num(&ctx)?, &ctx)?;
-                        warn_if_clamped(self.scene, "sphere", "rings", n, 3, 48);
+                        warn_if_clamped(self.scene, "sphere", "rings", n, 3, max_rings);
                         n
                     }
                     None => (segs / 2).max(12),
                 };
-                let (max_u, max_v) = if self.scene.chord_tol().is_some() {
-                    (
-                        sculta_core::primitives::MAX_CHORD_SEGS,
-                        sculta_core::primitives::MAX_CHORD_SEGS / 2,
-                    )
-                } else {
-                    (96, 48)
-                };
                 sculta_core::primitives::make_sphere_with_max_segs(
-                    r, segs, rings, max_u, max_v, op_id,
+                    r, segs, rings, segs, max_rings, op_id,
                 )
             }
             "icosphere" => {
@@ -3715,27 +3763,19 @@ impl<'a> Parser<'a> {
                 sculta_core::primitives::validate_torus_radii(maj, min).map_err(|e| format!("{ctx}: {e}"))?;
                 let segs_req =
                     whole_count(get_num_any(2, &["segs", "segments"], Some(32.0))?, &ctx)?;
-                let segs = resolve_circular_segs(self.scene, "torus", maj + min, segs_req, 3, 96);
+                let (segs, max_rings) = resolve_ball_segs(self.scene, "torus", maj + min, segs_req, 3);
                 // rings= sets the tube's cross-section segments explicitly, so a
                 // low-poly ring (e.g. segs=8, rings=4) is possible; the default keeps at least 12.
                 let rings = match kw.get("rings") {
                     Some(v) => {
                         let n = whole_count(v.as_num(&ctx)?, &ctx)?;
-                        warn_if_clamped(self.scene, "torus", "rings", n, 3, 48);
+                        warn_if_clamped(self.scene, "torus", "rings", n, 3, max_rings);
                         n
                     }
                     None => (segs / 2).max(12),
                 };
-                let (max_maj, max_min) = if self.scene.chord_tol().is_some() {
-                    (
-                        sculta_core::primitives::MAX_CHORD_SEGS,
-                        sculta_core::primitives::MAX_CHORD_SEGS / 2,
-                    )
-                } else {
-                    (96, 48)
-                };
                 sculta_core::primitives::make_torus_with_max_segs(
-                    maj, min, segs, rings, max_maj, max_min, op_id,
+                    maj, min, segs, rings, segs, max_rings, op_id,
                 )
             }
             "revolve" => {
@@ -4168,7 +4208,8 @@ impl<'a> Parser<'a> {
                 let h = get_num_any(2, &["h", "height"], Some(1.0))?;
                 let pa = get_num_any(3, &["pressure_angle", "pa"], Some(20.0))?;
                 let bore = get_num_any(4, &["bore", "bore_r"], Some(0.0))?;
-                sculta_core::primitives::make_gear(teeth, module, h, pa, bore, op_id)
+                let bore_segs = resolve_circular_segs(self.scene, "gear bore", bore, 32, 3, 128);
+                sculta_core::primitives::make_gear_with_bore_segs(teeth, module, h, pa, bore, bore_segs, op_id)
                     .map_err(|e| format!("{ctx}: {e}"))?
             }
             "load_scene" | "load_solid" => {
@@ -4610,7 +4651,15 @@ impl<'a> Parser<'a> {
                 let segs_req =
                     whole_count(get_num_any(3, &["segs", "segments"], Some(8.0))?, ctx)?;
                 let segs = if r > 1e-9 && self.scene.chord_tol().is_some() {
-                    let full = resolve_circular_segs(self.scene, "rect2d", r, segs_req * 4, 8, 256);
+                    warn_if_clamped(self.scene, "rect2d", "segs", segs_req, 2, 256);
+                    let full = resolve_circular_segs(
+                        self.scene,
+                        "rect2d",
+                        r,
+                        segs_req.saturating_mul(4).clamp(8, 1024),
+                        8,
+                        256,
+                    );
                     full.div_ceil(4).clamp(2, 256)
                 } else {
                     segs_req
@@ -6472,6 +6521,7 @@ pub(crate) fn eval_pipe_inner(scene: &mut Scene, src: &str) -> Result<(), crate:
         depth: 0,
         stmts: 0,
         comp_steps: 0,
+        list_faces: 0,
         join_bytes_left: MAX_JOIN_BYTES,
         macro_depth: 0,
         macro_calls: 0,

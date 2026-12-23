@@ -68,6 +68,10 @@ pub fn make_cylinder_with_max_segs(
 /// Hard upper segment cap when refining circular primitives for a geometric chord error budget (#880).
 pub const MAX_CHORD_SEGS: usize = 1024;
 
+/// The same cap for a sphere or torus, whose faces grow with the square of it: with half as many
+/// rings, one stays within the default 200,000 faces of a part.
+pub const MAX_CHORD_BALL_SEGS: usize = 632;
+
 /// Compute the minimum circular segment count needed so the radial sagitta
 /// `R * (1 - cos(pi / N))` is at most `chord_tol`, respecting `requested` as a floor and
 /// `max_segs` as a hard upper bound. Returns `(segs_to_use, capped)`.
@@ -2550,6 +2554,19 @@ pub fn make_gear(
     bore: f64,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
+    make_gear_with_bore_segs(teeth, module, height, pressure_angle_deg, bore, 32, op_id)
+}
+
+/// [`make_gear`] with `bore_segs` sides to its bore (3 to [`MAX_CHORD_SEGS`]).
+pub fn make_gear_with_bore_segs(
+    teeth: usize,
+    module: f64,
+    height: f64,
+    pressure_angle_deg: f64,
+    bore: f64,
+    bore_segs: usize,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
     if !(4..=200).contains(&teeth) {
         return Err(format!("gear: teeth must be in 4..=200 (got {teeth})"));
     }
@@ -2680,7 +2697,7 @@ pub fn make_gear(
 
     let hz = height * 0.5;
     if bore > 0.0 {
-        let bore_segs = 32usize;
+        let bore_segs = bore_segs.clamp(3, MAX_CHORD_SEGS);
         let mut hole = Vec::with_capacity(bore_segs);
         for i in 0..bore_segs {
             let a = 2.0 * PI * (i as f64) / (bore_segs as f64);

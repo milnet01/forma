@@ -160,6 +160,8 @@ struct SceneSnapshot {
     op_counter: u32,
     unit: Unit,
     export_settings: ExportSettings,
+    chord_tol: Option<f64>,
+    chord_cap_exceeded: bool,
     /// Monotonic checkpoint save order (0 for undo/tx snapshots; >0 for saved checkpoints).
     saved_seq: u64,
 }
@@ -1954,6 +1956,8 @@ impl Scene {
             op_counter: self.op_counter,
             unit: self.unit,
             export_settings: self.export_settings,
+            chord_tol: self.meta.chord_tol,
+            chord_cap_exceeded: self.meta.chord_cap_exceeded,
             saved_seq: 0,
         }
     }
@@ -1971,6 +1975,8 @@ impl Scene {
         self.op_counter = snap.op_counter;
         self.unit = snap.unit;
         self.export_settings = snap.export_settings;
+        self.meta.chord_tol = snap.chord_tol;
+        self.meta.chord_cap_exceeded = snap.chord_cap_exceeded;
     }
 
     /// Execute `f` inside an isolated transaction: commits on `Ok`, rolls back completely on `Err`.
@@ -2016,7 +2022,8 @@ impl Scene {
             self.unit != baseline.unit || self.export_settings != baseline.export_settings;
         let edits = self.revision - tx.pre_revision > popped as u64
             || settings_changed
-            || self.meta.scalars != baseline.scalars;
+            || self.meta.scalars != baseline.scalars
+            || self.meta.chord_tol != baseline.chord_tol;
 
         if self.revision > tx.pre_revision || settings_changed {
             self.revision = tx.pre_revision + 1;

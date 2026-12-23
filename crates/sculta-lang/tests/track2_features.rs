@@ -4,7 +4,7 @@ use sculta_core::{
     invariants::MeshInvariants,
     Scene,
 };
-use sculta_lang::{eval_script_typed, Dialect};
+use sculta_lang::{eval_script, eval_script_typed, Dialect};
 
 #[test]
 fn issue_898_bevel_superellipse_shape_in_sculta_pipe() {
@@ -177,4 +177,83 @@ pin = cyl(10, 8, segs=32)
         "missing chord_tol cap warning: {:?}",
         obs_cap.warnings
     );
+}
+
+fn strict_scene() -> Scene {
+    let mut scene = Scene::new();
+    scene.strict_manifold = true;
+    scene
+}
+
+#[test]
+fn chord_tol_is_undone_with_the_eval_that_set_it() {
+    let mut s = strict_scene();
+    eval_script(&mut s, Dialect::Pipe, "units(\"mm\")\na = box(1,1,1)").expect("first eval");
+
+    // A failed eval, an undo and a rollback each forget the tolerance and that it was not reached.
+    let failing = "chord_tol(0.000000001)\nc = cyl(1,1)\nd = nothing_here(1)";
+    eval_script(&mut s, Dialect::Pipe, failing).expect_err("unknown call");
+    assert_eq!(s.chord_tol(), None);
+    let obs = eval_script_typed(&mut s, Dialect::Pipe, "b = box(1,1,1)").expect("clean eval");
+    assert!(obs.ok, "{obs:?}");
+
+    eval_script(&mut s, Dialect::Pipe, "checkpoint(\"before\")").expect("checkpoint");
+    eval_script(&mut s, Dialect::Pipe, "chord_tol(0.000000001)\nc = cyl(1,1)").expect("capped");
+    eval_script(&mut s, Dialect::Pipe, "rollback(\"before\")").expect("rollback");
+    assert_eq!(s.chord_tol(), None);
+    let obs = eval_script_typed(&mut s, Dialect::Pipe, "e = box(1,1,1)").expect("eval after rollback");
+    assert!(obs.ok, "{obs:?}");
+
+    eval_script(&mut s, Dialect::Pipe, "chord_tol(0.01)").expect("tolerance alone");
+    eval_script(&mut s, Dialect::Pipe, "undo()").expect("undo");
+    assert_eq!(s.chord_tol(), None);
+}
+
+#[test]
+fn chord_tol_reaches_gear_bores_and_the_compact_dialect() {
+    let gear = "units(\"mm\")\nchord_tol(0.001)\ng = gear(20,1,1,20,2)";
+    let obs = eval_script_typed(&mut strict_scene(), Dialect::Pipe, gear).expect("gear");
+    assert!(obs.ok, "{:?}", obs.warnings);
+
+    let compact = "units mm\nnew c cyl 10 5\nnew k cone 10 5 5\nnew s sph 10\nnew t tor 10 2\nnew r rev 32 0,0 10,0 0,5";
+    let faces = |tol: Option<f64>| {
+        let mut s = strict_scene();
+        s.set_chord_tol(tol);
+        let obs = eval_script_typed(&mut s, Dialect::Compact, compact).expect("compact");
+        assert!(obs.ok, "{:?}", obs.warnings);
+        ["c", "k", "s", "t", "r"].map(|p| s.get_part(p).expect("part").faces.len())
+    };
+    let (plain, fine) = (faces(None), faces(Some(0.01)));
+    assert!(plain.iter().zip(&fine).all(|(p, f)| f > p), "{plain:?} against {fine:?}");
+}
+
+#[test]
+fn a_clamped_count_warns_with_the_limit_in_force() {
+    let warnings = |script: &str| {
+        let mut s = Scene::new();
+        eval_script_typed(&mut s, Dialect::Pipe, script).expect(script).warnings
+    };
+    let w = warnings("chord_tol(0.1)\nc = cyl(1,1,segs=5000)");
+    assert!(w.iter().any(|w| w.contains("segs=5000 clamped to 1024")), "{w:?}");
+    let w = warnings("chord_tol(0.1)\ns = sphere(1,rings=100)\nt = torus(3,1,rings=100)");
+    assert!(w.is_empty(), "nothing was clamped: {w:?}");
+    let w = warnings("s = sphere(1,rings=100)");
+    assert!(w.iter().any(|w| w.contains("rings=100 clamped to 48")), "{w:?}");
+}
+
+#[test]
+fn the_finest_sphere_fits_in_one_part_and_lists_have_a_face_limit() {
+    let mut s = Scene::new();
+    eval_script(&mut s, Dialect::Pipe, "chord_tol(0.000000001)\ns = sphere(1)").expect("finest sphere");
+    let faces = s.get_part("s").expect("part").faces.len();
+    assert!((150_000..=200_000).contains(&faces), "{faces} faces");
+
+    let mut s = Scene::new();
+    s.max_faces_per_part = 1000;
+    for list in ["[sphere(1, segs=32) for i in range(100)]", "[[sphere(1, segs=32) for i in range(10)] for j in range(10)]"] {
+        let err = eval_script(&mut s, Dialect::Pipe, &format!("_x = {list}")).expect_err(list);
+        assert!(err.to_string().contains("20000 faces"), "{err}");
+    }
+    // Lists that repeat a mesh the script holds anyway share it.
+    eval_script(&mut s, Dialect::Pipe, "a = sphere(1, segs=32)\n_x = [a for i in range(100)]").expect("shared");
 }

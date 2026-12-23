@@ -5,6 +5,18 @@ use sculta_core::math::Vec3;
 use sculta_core::selector::{EdgeSelector, FaceSelector};
 use sculta_core::{PolyMesh, Scene};
 
+use crate::pipeline::{resolve_ball_segs, resolve_segs_up_to};
+
+/// `segs` of a circle of `radius`, raised to what an active `chord_tol` needs, and the most the
+/// primitive may use. Without one the primitive limits `segs` itself.
+fn chord_segs(scene: &mut Scene, op: &str, radius: f64, segs: usize) -> (usize, usize) {
+    if scene.chord_tol().is_none() {
+        return (segs, 128);
+    }
+    let max = sculta_core::primitives::MAX_CHORD_SEGS;
+    (resolve_segs_up_to(scene, op, radius, segs, 3, 128, max), max)
+}
+
 fn parse_f(s: &str, line: usize) -> Result<f64, String> {
     // `inf`, `nan` and `1e999` parse as f64 too: a non-finite operand or result is an error, not a value.
     let finite = |v: f64| {
@@ -120,7 +132,8 @@ fn parse_prim(
                     .expect("axis token is non-empty");
                 idx += 1;
             }
-            sculta_core::primitives::make_cylinder(r, h, segs, op_id)
+            let (segs, max) = chord_segs(scene, "cyl", r, segs);
+            sculta_core::primitives::make_cylinder_with_max_segs(r, h, segs, max, op_id)
         }
         "cone" => {
             if idx + 3 > tokens.len() {
@@ -145,7 +158,8 @@ fn parse_prim(
                     .expect("axis token is non-empty");
                 idx += 1;
             }
-            sculta_core::primitives::make_cone(r0, r1, h, segs, op_id)
+            let (segs, max) = chord_segs(scene, "cone", r0.max(r1), segs);
+            sculta_core::primitives::make_cone_with_max_segs(r0, r1, h, segs, max, op_id)
         }
         "sph" | "sphere" => {
             if idx >= tokens.len() {
@@ -161,7 +175,12 @@ fn parse_prim(
                 segs = parse_f(tokens[idx], line)? as usize;
                 idx += 1;
             }
-            sculta_core::primitives::make_sphere(r, segs, (segs / 2).max(12), op_id)
+            if scene.chord_tol().is_some() {
+                let (segs, rings) = resolve_ball_segs(scene, "sph", r, segs, 4);
+                sculta_core::primitives::make_sphere_with_max_segs(r, segs, (segs / 2).max(12), segs, rings, op_id)
+            } else {
+                sculta_core::primitives::make_sphere(r, segs, (segs / 2).max(12), op_id)
+            }
         }
         "ico" | "icosphere" => {
             if idx >= tokens.len() {
@@ -184,7 +203,8 @@ fn parse_prim(
             let min = parse_f(tokens[idx + 1], line)?;
             idx += 2;
             sculta_core::primitives::validate_torus_radii(maj, min).map_err(|e| format!("line {line}: {e}"))?;
-            sculta_core::primitives::make_torus(maj, min, 32, 16, op_id)
+            let (segs, rings) = resolve_ball_segs(scene, "tor", maj + min, 32, 3);
+            sculta_core::primitives::make_torus_with_max_segs(maj, min, segs, segs / 2, segs, rings, op_id)
         }
         "rev" => {
             if idx + 3 > tokens.len() {
@@ -198,7 +218,9 @@ fn parse_prim(
                 prof.push(parse_pair(tokens[idx], line)?);
                 idx += 1;
             }
-            let (mesh, warning) = sculta_core::primitives::make_revolve_with_warning(&prof, segs, op_id)
+            let radius = prof.iter().fold(0.0_f64, |r, p| r.max(p.0.abs()));
+            let (segs, max) = chord_segs(scene, "rev", radius, segs);
+            let (mesh, warning) = sculta_core::primitives::make_revolve_with_max_segs(&prof, segs, max, op_id)
                 .map_err(|e| format!("line {line}: {e}"))?;
             if warning.is_some() {
                 // Compact pairs use r,z without parentheses. Keep the user's original token.
