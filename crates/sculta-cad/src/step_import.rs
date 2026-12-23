@@ -189,9 +189,24 @@ impl Budget {
     }
 }
 
+/// Units of one representation context: metres per length unit and radians per angle unit.
+#[derive(Debug, Clone, Copy, Default)]
+struct ContextUnits {
+    metres: f64,
+    radians: f64,
+}
+
+/// The factor from a length unit of `metres` to `unit`, or `None` when they are the same unit.
+fn length_scale(metres: f64, unit: Unit) -> Option<f64> {
+    let scale = metres / unit.meters_per_unit();
+    ((scale - 1.0).abs() > 1e-5).then_some(scale)
+}
+
 struct ParsedStep {
     schema: String,
     unit: Unit,
+    /// Units of a solid whose own context gives none.
+    units: ContextUnits,
     entities: BTreeMap<usize, RawEntity>,
     read_left: Budget,
     outline_left: Budget,
@@ -250,15 +265,148 @@ impl ParsedStep {
             return Err(CadError::StepParse("no entities found in DATA section".into()));
         }
 
-        let unit = detect_step_unit(&entities);
-        Ok(Self {
+        let mut doc = Self {
             schema,
-            unit,
+            unit: Unit::default(),
+            units: ContextUnits::default(),
             entities,
             read_left: Budget::new((text.len() as u64 + (1 << 20)) * MAX_READS_PER_BYTE),
             outline_left: Budget::new(MAX_OUTLINE_WORK),
             approximated: RefCell::default(),
+        };
+        doc.set_model_units();
+        Ok(doc)
+    }
+
+    /// Take the model's units from the first solid's context, or else from the first context.
+    fn set_model_units(&mut self) {
+        let contexts = self.context_units();
+        let units = self
+            .solid_contexts()
+            .values()
+            .find_map(|ctx| contexts.get(ctx))
+            .or_else(|| contexts.values().next())
+            .copied();
+        self.unit = match units {
+            Some(units) => {
+                let known = [
+                    Unit::Micrometer,
+                    Unit::Millimeter,
+                    Unit::Centimeter,
+                    Unit::Meter,
+                    Unit::Inch,
+                    Unit::Foot,
+                ];
+                // Geometry in any other unit is scaled to metres as its solid is built.
+                known
+                    .into_iter()
+                    .find(|u| length_scale(units.metres, *u).is_none())
+                    .unwrap_or(Unit::Meter)
+            }
+            None => detect_step_unit(&self.entities),
+        };
+        self.units = units.unwrap_or(ContextUnits {
+            metres: self.unit.meters_per_unit(),
+            radians: 1.0,
+        });
+    }
+
+    /// The units of every representation context that assigns a length unit, by entity id.
+    fn context_units(&self) -> BTreeMap<usize, ContextUnits> {
+        let mut out = BTreeMap::new();
+        for (&id, ent) in &self.entities {
+            if ent.kind != "COMPLEX" || !ent.args.contains("GLOBAL_UNIT_ASSIGNED_CONTEXT") {
+                continue;
+            }
+            let recs = parse_complex_records(&ent.args);
+            let Some(units) = recs.get("GLOBAL_UNIT_ASSIGNED_CONTEXT").map(|r| parse_ref_list(r)) else {
+                continue;
+            };
+            let factor = |dimension| units.iter().find_map(|&u| self.unit_factor(u, dimension, 0));
+            if let Some(metres) = factor("LENGTH_UNIT") {
+                let radians = factor("PLANE_ANGLE_UNIT").unwrap_or(1.0);
+                out.insert(id, ContextUnits { metres, radians });
+            }
+        }
+        out
+    }
+
+    /// One unit in metres or radians, or `None` if it does not measure `dimension`.
+    fn unit_factor(&self, id: usize, dimension: &str, depth: usize) -> Option<f64> {
+        let ent = self.entity(id).filter(|e| e.kind == "COMPLEX")?;
+        let recs = parse_complex_records(&ent.args);
+        recs.get(dimension)?;
+        if let Some(si) = recs.get("SI_UNIT") {
+            return match split_top_level(si).first().copied()? {
+                "$" => Some(1.0),
+                ".KILO." => Some(1e3),
+                ".HECTO." => Some(1e2),
+                ".DECA." => Some(1e1),
+                ".DECI." => Some(1e-1),
+                ".CENTI." => Some(1e-2),
+                ".MILLI." => Some(1e-3),
+                ".MICRO." => Some(1e-6),
+                ".NANO." => Some(1e-9),
+                _ => None,
+            };
+        }
+        let conversion = split_top_level(recs.get("CONVERSION_BASED_UNIT")?);
+        // The unit is given as a measure: a number of some other unit.
+        let from_measure = || {
+            let measure = self.entity(parse_ref(conversion.get(1)?)?)?;
+            let recs = parse_complex_records(&measure.args);
+            let args = if measure.kind == "COMPLEX" {
+                recs.get("MEASURE_WITH_UNIT")?
+            } else {
+                &measure.args
+            };
+            let parts = split_top_level(args);
+            let number = parts.first()?.split_once('(')?.1.trim_end_matches(')');
+            let base = self.unit_factor(parse_ref(parts.get(1)?)?, dimension, depth + 1)?;
+            let factor = number.trim().parse::<f64>().ok()? * base;
+            (factor.is_finite() && factor > 0.0).then_some(factor)
+        };
+        (depth < 4).then(from_measure).flatten().or_else(|| {
+            match unquote_step(conversion.first()?).to_ascii_uppercase().as_str() {
+                "INCH" => Some(Unit::Inch.meters_per_unit()),
+                "FOOT" => Some(Unit::Foot.meters_per_unit()),
+                "DEGREE" => Some(1f64.to_radians()),
+                _ => None,
+            }
         })
+    }
+
+    /// The items and context of each plain `..._SHAPE_REPRESENTATION`, by entity id.
+    fn representations(&self) -> BTreeMap<usize, (Vec<usize>, usize)> {
+        let mut out = BTreeMap::new();
+        for (&id, ent) in &self.entities {
+            if !ent.kind.ends_with("SHAPE_REPRESENTATION") {
+                continue;
+            }
+            if let [_, items, ctx] = split_top_level(&ent.args)[..] {
+                if let Some(ctx) = parse_ref(ctx) {
+                    out.insert(id, (parse_ref_list(items), ctx));
+                }
+            }
+        }
+        out
+    }
+
+    /// The representation context of each solid, by solid id.
+    fn solid_contexts(&self) -> BTreeMap<usize, usize> {
+        let mut out = BTreeMap::new();
+        for (items, ctx) in self.representations().into_values() {
+            for item in items {
+                let is_solid = self
+                    .entities
+                    .get(&item)
+                    .is_some_and(|e| matches!(e.kind.as_str(), "MANIFOLD_SOLID_BREP" | "BREP_WITH_VOIDS"));
+                if is_solid {
+                    out.entry(item).or_insert(ctx);
+                }
+            }
+        }
+        out
     }
 
     /// Look up an entity to read it. `None` also once the import's reading limit is reached, which
@@ -445,6 +593,8 @@ impl ParsedStep {
 
         let mut added = 0usize;
         let mut solid_faces = BTreeSet::new();
+        let contexts = self.context_units();
+        let solid_contexts = self.solid_contexts();
         for (&msb_id, ent) in &self.entities {
             if ent.kind != "MANIFOLD_SOLID_BREP" && ent.kind != "BREP_WITH_VOIDS" {
                 continue;
@@ -466,13 +616,22 @@ impl ParsedStep {
             for &(shell_id, _) in &shells {
                 solid_faces.extend(self.shell_faces(shell_id));
             }
-            let mesh = self.tessellate_solid(
+            let units = solid_contexts
+                .get(&msb_id)
+                .and_then(|ctx| contexts.get(ctx))
+                .copied()
+                .unwrap_or(self.units);
+            let mut mesh = self.tessellate_solid(
                 msb_id,
                 &shells,
                 &item_colors,
+                units.radians,
                 skipped_faces,
                 scene.max_faces_per_part,
             )?;
+            if let Some(s) = length_scale(units.metres, self.unit) {
+                mesh.scale(Vec3::new(s, s, s));
+            }
             if mesh.faces.is_empty() {
                 open_parts.push(name);
                 continue;
@@ -528,6 +687,7 @@ impl ParsedStep {
         msb_id: usize,
         shells: &[(usize, bool)],
         item_colors: &HashMap<usize, Rc<StepColor>>,
+        radians: f64,
         skipped_faces: &mut BTreeMap<String, usize>,
         max_faces: usize,
     ) -> Result<PolyMesh> {
@@ -593,7 +753,7 @@ impl ParsedStep {
                 let mat_id = get_mat(&mut mesh, item_colors.get(&fid).or(solid_color));
                 let op_id = fi_counter;
 
-                if let Some(surf) = self.parse_analytic_surface(surf_id) {
+                if let Some(surf) = self.parse_analytic_surface(surf_id, radians) {
                     let s_id = mesh.add_surface(surf);
                     let sr = SurfaceRef::new(s_id, same_sense);
                     let band = |tag| StepBand {
@@ -1189,7 +1349,8 @@ impl ParsedStep {
         }
     }
 
-    fn parse_analytic_surface(&self, id: usize) -> Option<AnalyticSurface> {
+    /// Read a surface other than a b-spline. `radians` is the size of the file's angle unit.
+    fn parse_analytic_surface(&self, id: usize, radians: f64) -> Option<AnalyticSurface> {
         let ent = self.entity(id)?;
         let parts = split_top_level(&ent.args);
         match ent.kind.as_str() {
@@ -1214,7 +1375,7 @@ impl ParsedStep {
             "CONICAL_SURFACE" => {
                 let (origin, axis, ref_dir) = self.axis2(parse_ref(parts.get(1)?)?)?;
                 let base_radius = parts.get(2)?.trim().parse::<f64>().ok()?;
-                let semi_angle = parts.get(3)?.trim().parse::<f64>().ok()?;
+                let semi_angle = parts.get(3)?.trim().parse::<f64>().ok()? * radians;
                 Some(AnalyticSurface::Cone {
                     origin,
                     axis,
@@ -3549,6 +3710,7 @@ fn extract_header_schema(s: &str) -> Option<String> {
     Some(after[..q2].to_string())
 }
 
+/// The first length unit in the file, for a file whose contexts assign none.
 fn detect_step_unit(entities: &BTreeMap<usize, RawEntity>) -> Unit {
     for ent in entities.values() {
         let upper = ent.args.to_ascii_uppercase();
@@ -4268,7 +4430,7 @@ mod limit_tests {
     #[test]
     fn a_solid_stops_at_the_face_limit() {
         let doc = doc(SPHERE);
-        let build = |max| doc.tessellate_solid(6, &[(5, true)], &HashMap::new(), &mut BTreeMap::new(), max);
+        let build = |max| doc.tessellate_solid(6, &[(5, true)], &HashMap::new(), 1.0, &mut BTreeMap::new(), max);
         assert!(build(200_000).is_ok_and(|mesh| mesh.faces.len() > 10));
         assert!(build(10).is_err_and(|e| e.to_string().contains("safety budget")));
     }

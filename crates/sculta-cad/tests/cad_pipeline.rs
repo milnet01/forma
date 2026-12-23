@@ -900,3 +900,56 @@ ENDSEC;\nEND-ISO-10303-21;\n";
         BTreeMap::from([("BSplineSurface".to_string(), 1), ("Plane".to_string(), 1)])
     );
 }
+
+#[test]
+fn step_import_takes_its_units_from_the_unit_context() {
+    let mut scene = Scene::new();
+    eval_script(&mut scene, Dialect::Pipe, "units(\"mm\")\nc = cone(10, 4, 20)").expect("eval script");
+    let good = String::from_utf8(scene.export_scene_bytes("step").expect("export STEP")).unwrap();
+    let import = |step: &str| import_step_bytes(step.as_bytes()).expect("import STEP").scene;
+    let edit = |from: &str, to: &str| {
+        assert_eq!(good.matches(from).count(), 1, "{from}");
+        good.replace(from, to)
+    };
+    let mm = "#9=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));";
+    let height = |scene: &Scene| scene.get_part(&scene.part_names()[0]).expect("part").aabb().size().z;
+    assert!((height(&import(&good)) - 20.0).abs() < 1e-6);
+
+    // Inches, defined from the millimetre unit #9, which has the lower entity number.
+    let inch = edit("((#9,#10,#11))", "((#900002,#10,#11))").replace(
+        mm,
+        &format!(
+            "{mm}
+#900001=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#9);
+#900002=(CONVERSION_BASED_UNIT('INCH',#900001)LENGTH_UNIT()NAMED_UNIT(*));"
+        ),
+    );
+    let inch = import(&inch);
+    assert_eq!(inch.unit, sculta_core::Unit::Inch);
+    assert!((height(&inch) - 20.0).abs() < 1e-6);
+
+    // Decimetres have no unit of their own here, so the part is scaled to metres.
+    let decimetres = import(&edit(mm, &mm.replace("MILLI", "DECI")));
+    assert_eq!(decimetres.unit, sculta_core::Unit::Meter);
+    assert!((height(&decimetres) - 2.0).abs() < 1e-6);
+
+    // The same cone with its angle in degrees.
+    let at = good.find("=CONICAL_SURFACE(").expect("CONICAL_SURFACE entity");
+    let stop = at + good[at..].find(");").expect("statement end");
+    let comma = at + good[at..stop].rfind(',').expect("angle attribute");
+    let radians: f64 = good[comma + 1..stop].trim().parse().expect("angle");
+    let degrees = format!("{}{}{}", &good[..=comma], radians.to_degrees(), &good[stop..]).replace(
+        "#10=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));",
+        "#10=(CONVERSION_BASED_UNIT('DEGREE',#900002)NAMED_UNIT(*)PLANE_ANGLE_UNIT());
+#900002=PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(0.017453292519943295),#900003);
+#900003=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));",
+    );
+    assert!(degrees.contains("DEGREE"), "the angle unit was replaced");
+    let degrees = import(&degrees);
+    let mesh = degrees.get_part(&degrees.part_names()[0]).expect("part");
+    let angle = mesh.surfaces.iter().find_map(|s| match s {
+        sculta_core::analytic::AnalyticSurface::Cone { semi_angle, .. } => Some(*semi_angle),
+        _ => None,
+    });
+    assert!(angle.is_some_and(|a| (a - radians).abs() < 1e-9), "{angle:?}, not {radians}");
+}
