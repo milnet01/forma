@@ -1,6 +1,6 @@
 <!-- ants-roadmap-format: 1 -->
 <!-- Generated from the Ants Terminal roadmap store. Edit it with roadmap_log; hand edits are discarded by the next write. -->
-<!-- ants-roadmap-id-high-water: FORMA=52 -->
+<!-- ants-roadmap-id-high-water: FORMA=53 -->
 # Forma (fork) — Roadmap
 
 Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.md`.
@@ -167,7 +167,7 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
 
 ## FP02 — Ideas from other forks
 
-- 📋 [FORMA-0009] **Make the Blender bridge use private temp files and pass paths as arguments.**
+- ✅ [FORMA-0009] **Make the Blender bridge use private temp files and pass paths as arguments.**
   Upstream writes a guessable /tmp/sculta_blend_bridge_<pid>_<n>.glb
   and builds Python code with the paths inside (--python-expr), in
   bin/blend-bridge.mjs and crates/sculta-core/src/export.rs. Use a private
@@ -176,6 +176,8 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   FORMA-0026. Test, then offer upstream.
   Done on the fork (9371bba, 53aafe8). Offered upstream as a comment
   on #270, 2026-12-08 (user said yes); open a separate PR only if asked.
+  Checked 2026-12-23: both commits are on ants-integration. Not covered: a run
+  against a real Blender (not installed here).
   **Layman:** Stops another program on the computer from swapping the temporary file Sculta hands to Blender.
   Kind: security.
   Source: fork-survey-2026-12-08.
@@ -273,7 +275,7 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: feature.
   Source: fork-survey-2026-12-08.
 
-- 📋 [FORMA-0017] **Add a triangle budget check and flat card shapes for game assets.**
+- ✅ [FORMA-0017] **Add a triangle budget check and flat card shapes for game assets.**
   Ideas from the goodsoftrecs fork: --max-tris fails an export over a
   triangle budget; card() and poly2d() make one-sided flat shapes for
   foliage and decals. Its code adds a T= field to every summary line
@@ -281,6 +283,9 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   plants (2026-12-08).
   2026-12-16: our own design, nothing upstream blocks it, and Vestige
   wants it.
+  Done on the fork (4793e247): card(), poly2d(), eval --max-tris, tris().
+  Not covered: decimate, subsurf, inset, remesh and bisect on flat shapes;
+  the npm CLI has no --max-tris. Custom normals: FORMA-0053.
   **Layman:** Helps keep game models within the size a game can draw quickly.
   Kind: feature.
   Source: fork-survey-2026-12-08.
@@ -659,3 +664,12 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   **Layman:** Stops the repair tool covering a loose piece that sits in the middle of a gap.
   Kind: review-fix.
   Source: review-code-2026-12-23.
+
+- 📋 [FORMA-0053] **Let a script set the normals of flat foliage shapes.**
+  Vestige asked for this on 2026-12-23, after FORMA-0017 added card() and
+  poly2d(). Two modes: every normal straight up (grass), and normals
+  pointing outward from a centre (bushes, tree crowns). The .glb export must
+  write the chosen normals, and later ops must keep or clearly drop them.
+  **Layman:** Lets a game light leaf cards like a soft round bush instead of as flat boards.
+  Kind: feature.
+  Source: vestige-2026-12-23.
