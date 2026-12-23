@@ -1297,3 +1297,33 @@ fn probe_and_cnc_check_cover_the_copies() {
     scene.add_instances("pin", pin, places.to_vec(), None).expect("instances");
     assert_eq!(audit(&scene), 2);
 }
+
+#[test]
+fn step_import_reads_every_layout_of_a_placement() {
+    // #30 onto #31 takes (1, 2, 3) to (0, 2, 3) from the component's axis. The quarter turn makes
+    // that (-2, 0, 3), and the assembly's axis adds (10, 0, 0).
+    let placed = Vec3::new(8.0, 0.0, 3.0);
+    let component_first = placing(40, "#10,#11", "#30,#31");
+    assert_centre(&placed_ball(&component_first), placed, "item_1 belongs to the component");
+    let swapped_axes = placing(40, "#10,#11", "#31,#30");
+    assert_centre(&placed_ball(&swapped_axes), placed, "the axes are listed the other way round");
+
+    // The assembly is listed first, and only the product structure says which is the component.
+    let product_structure = "#60=SHAPE_DEFINITION_REPRESENTATION(#61,#10);
+#61=PRODUCT_DEFINITION_SHAPE('','',#62);
+#62=PRODUCT_DEFINITION('design','',$,$);
+#63=PRODUCT_DEFINITION('design','',$,$);
+#64=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','ball','',#63,#62,$);
+#65=PRODUCT_DEFINITION_SHAPE('','',#64);
+#66=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#40,#65);";
+    let assembly_first = format!("{}{product_structure}", placing(40, "#11,#10", "#31,#30"));
+    assert_centre(&placed_ball(&assembly_first), placed, "the assembly is listed first");
+}
+
+#[test]
+fn step_import_composes_nested_placements() {
+    // The inner level gives (8, 0, 3). The outer one sends x to y, y to z and z to x, which makes
+    // that (3, 8, 0), and adds (0, 0, 100).
+    let nested = [placing(40, "#10,#11", "#30,#31"), placing(50, "#11,#12", "#2,#32")].concat();
+    assert_centre(&placed_ball(&nested), Vec3::new(3.0, 8.0, 100.0), "two levels");
+}
