@@ -257,6 +257,7 @@ fn cmd_import_step(args: &[String]) -> std::result::Result<ExitCode, CliErr> {
             "watertight": imported.is_watertight(),
             "skipped_faces": imported.skipped_faces,
             "open_parts": imported.open_parts,
+            "approximated_edges": imported.approximated_edges,
             "exported": exported.as_ref().map(|(p, b)| json!({ "out": p, "bytes": b }))
         });
         println!(
@@ -953,6 +954,9 @@ fn cmd_convert(args: &[String]) -> Result<ExitCode, CliErr> {
     }
 
     let loaded = load_cad_conversion(&input_path, from_fmt.as_deref(), dialect, &opts)?;
+    for warning in &loaded.warnings {
+        eprintln!("warning: {warning}");
+    }
     let mut reports = Vec::with_capacity(out_paths.len());
     for out in &out_paths {
         let rep = export_loaded_to_file(&loaded, out, to_fmt, &opts)

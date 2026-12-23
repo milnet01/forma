@@ -439,6 +439,7 @@ fn tool_import_step(args: &Value, roots: &[PathBuf]) -> std::result::Result<Valu
         "watertight": imported.is_watertight(),
         "skipped_faces": imported.skipped_faces,
         "open_parts": imported.open_parts,
+        "approximated_edges": imported.approximated_edges,
         "exported": exported
     }))
 }

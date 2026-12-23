@@ -820,3 +820,83 @@ END-ISO-10303-21;
     );
     assert!(!res.is_watertight());
 }
+
+#[test]
+fn step_import_reports_geometry_it_leaves_out() {
+    let mut scene = Scene::new();
+    eval_script(&mut scene, Dialect::Pipe, "units(\"mm\")\nb = box(20, 30, 40)").expect("eval script");
+    let good = String::from_utf8(scene.export_scene_bytes("step").expect("export STEP")).unwrap();
+    let end = "ENDSEC;\nEND-ISO-10303-21;";
+    let import = |step: &str| import_step_bytes(step.as_bytes()).expect("import STEP");
+    assert_eq!(import(&good).defect_summary(), None);
+
+    // A surface model beside the solid: one flat face and one face that names no surface.
+    let beside = good.replace(end, &format!(
+        "#900001=CARTESIAN_POINT('',(0.,0.,0.));\n#900002=AXIS2_PLACEMENT_3D('',#900001,$,$);\n#900003=PLANE('',#900002);\n\
+         #900004=ADVANCED_FACE('',(),#900003,.T.);\n#900005=FACE('',());\n#900006=OPEN_SHELL('',(#900004,#900005));\n\
+         #900007=SHELL_BASED_SURFACE_MODEL('',(#900006));\n{end}"
+    ));
+    let mixed = import(&beside);
+    assert_eq!(
+        mixed.skipped_faces,
+        BTreeMap::from([("Plane".to_string(), 1), ("FACE".to_string(), 1)])
+    );
+    assert!(mixed.open_parts.is_empty(), "the solid itself is complete");
+
+    // One edge on a curve kind the importer cannot follow. Two faces share it; it counts once.
+    let at = good.find("=LINE(").expect("LINE entity");
+    let stop = at + good[at..].find(';').expect("statement end");
+    let bent = format!("{}=HYPERBOLA('',#1,1.,1.){}", &good[..at], &good[stop..]);
+    let straightened = import(&bent);
+    assert_eq!(
+        straightened.approximated_edges,
+        BTreeMap::from([("HYPERBOLA".to_string(), 1)])
+    );
+    let note = straightened.defect_summary().expect("defect summary");
+    assert!(note.contains("1 edge curve(s) approximated (HYPERBOLA=1)"), "{note}");
+
+    // convert still writes the file and exits 0, but says what is missing.
+    let base = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("cad_convert_defects_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    std::fs::write(base.join("mixed.step"), &beside).unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_sculta-cad"))
+        .arg("convert")
+        .arg(base.join("mixed.step"))
+        .arg(base.join("mixed.glb"))
+        .arg("--json")
+        .output()
+        .expect("run sculta-cad convert");
+    assert_eq!(out.status.code(), Some(0));
+    assert!(base.join("mixed.glb").is_file());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("warning: incomplete STEP import: 2 face(s) not tessellated"), "{stderr}");
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).expect("valid JSON");
+    assert_eq!(report["warnings"].as_array().map(Vec::len), Some(1));
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn step_import_of_loose_spline_surfaces_is_reported_open() {
+    let step = "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;
+#1=CARTESIAN_POINT('',(0.,0.,0.));
+#2=CARTESIAN_POINT('',(0.,1.,0.));
+#3=CARTESIAN_POINT('',(1.,0.,0.));
+#4=CARTESIAN_POINT('',(1.,1.,0.));
+#10=B_SPLINE_SURFACE_WITH_KNOTS('',1,1,((#1,#2),(#3,#4)),.UNSPECIFIED.,.F.,.F.,.F.,(2,2),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.);
+#11=AXIS2_PLACEMENT_3D('',#1,$,$);
+#12=PLANE('',#11);
+#20=ADVANCED_FACE('',(),#10,.T.);
+#21=ADVANCED_FACE('',(),#12,.T.);
+#30=OPEN_SHELL('',(#20,#21));
+#40=SHELL_BASED_SURFACE_MODEL('',(#30));
+ENDSEC;\nEND-ISO-10303-21;\n";
+    let imported = import_step_bytes(step.as_bytes()).expect("import STEP");
+    assert_eq!(imported.scene.part_names(), ["nurbs_10"]);
+    assert_eq!(imported.open_parts, ["nurbs_10"]);
+    assert_eq!(
+        imported.skipped_faces,
+        BTreeMap::from([("BSplineSurface".to_string(), 1), ("Plane".to_string(), 1)])
+    );
+}

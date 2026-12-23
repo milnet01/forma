@@ -20,7 +20,7 @@ use sculta_core::mesh::Material;
 use sculta_core::{PolyMesh, Scene, Unit};
 use serde::Serialize;
 use smallvec::SmallVec;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
@@ -73,6 +73,9 @@ pub struct StepImportedScene {
     pub skipped_faces: BTreeMap<String, usize>,
     /// Names of solids with missing, empty or non-manifold geometry.
     pub open_parts: Vec<String>,
+    /// Edges whose curve could not be followed, drawn straight or through its control points instead,
+    /// counted by curve kind (e.g. `HYPERBOLA`). The shape is wrong there, though it may be closed.
+    pub approximated_edges: BTreeMap<String, usize>,
 }
 
 impl StepImportedScene {
@@ -81,18 +84,21 @@ impl StepImportedScene {
         self.skipped_faces.is_empty() && self.open_parts.is_empty()
     }
 
-    /// One-line description of skipped faces and open parts, `None` for a complete import.
+    /// One-line description of skipped faces, approximated edges and open parts, `None` for a
+    /// complete import.
     pub fn defect_summary(&self) -> Option<String> {
         let mut notes = Vec::new();
-        if !self.skipped_faces.is_empty() {
-            let kinds: Vec<String> = self
-                .skipped_faces
-                .iter()
-                .map(|(k, v)| format!("{k}={v}"))
-                .collect();
+        for (counts, what) in [
+            (&self.skipped_faces, "face(s) not tessellated"),
+            (&self.approximated_edges, "edge curve(s) approximated"),
+        ] {
+            if counts.is_empty() {
+                continue;
+            }
+            let kinds: Vec<String> = counts.iter().map(|(k, v)| format!("{k}={v}")).collect();
             notes.push(format!(
-                "{} face(s) not tessellated ({})",
-                self.skipped_faces.values().sum::<usize>(),
+                "{} {what} ({})",
+                counts.values().sum::<usize>(),
                 kinds.join(", ")
             ));
         }
@@ -141,11 +147,16 @@ pub fn import_step_bytes(bytes: &[u8]) -> Result<StepImportedScene> {
     let mut skipped_faces = BTreeMap::new();
     let mut open_parts = Vec::new();
     let scene = doc.build_scene(&mut skipped_faces, &mut open_parts)?;
+    let mut approximated_edges = BTreeMap::new();
+    for kind in doc.approximated.into_inner().into_values() {
+        *approximated_edges.entry(kind).or_insert(0) += 1;
+    }
     Ok(StepImportedScene {
         summary,
         scene,
         skipped_faces,
         open_parts,
+        approximated_edges,
     })
 }
 
@@ -184,6 +195,8 @@ struct ParsedStep {
     entities: BTreeMap<usize, RawEntity>,
     read_left: Budget,
     outline_left: Budget,
+    /// Curve kind of each edge not followed exactly, by edge id: both faces of an edge sample it.
+    approximated: RefCell<BTreeMap<usize, String>>,
 }
 
 impl ParsedStep {
@@ -244,6 +257,7 @@ impl ParsedStep {
             entities,
             read_left: Budget::new((text.len() as u64 + (1 << 20)) * MAX_READS_PER_BYTE),
             outline_left: Budget::new(MAX_OUTLINE_WORK),
+            approximated: RefCell::default(),
         })
     }
 
@@ -430,6 +444,7 @@ impl ParsedStep {
         scene.unit = self.unit;
 
         let mut added = 0usize;
+        let mut solid_faces = BTreeSet::new();
         for (&msb_id, ent) in &self.entities {
             if ent.kind != "MANIFOLD_SOLID_BREP" && ent.kind != "BREP_WITH_VOIDS" {
                 continue;
@@ -447,6 +462,9 @@ impl ParsedStep {
             if shells.is_empty() {
                 open_parts.push(name);
                 continue;
+            }
+            for &(shell_id, _) in &shells {
+                solid_faces.extend(self.shell_faces(shell_id));
             }
             let mesh = self.tessellate_solid(
                 msb_id,
@@ -472,10 +490,27 @@ impl ParsedStep {
                 {
                     if let Some(nurbs) = self.parse_nurbs_surface(id) {
                         let mesh = nurbs.tessellate(NurbsTessOptions::default())?;
-                        scene.set_part(format!("nurbs_{id}"), mesh)?;
+                        let name = format!("nurbs_{id}");
+                        if !scene.set_part(&name, mesh)?.is_valid_solid() {
+                            open_parts.push(name);
+                        }
                         added += 1;
                     }
                 }
+            }
+        }
+
+        // Faces of surface models, faceted solids and the like. Those on a surface imported whole
+        // just above count too: their edges were ignored.
+        for (id, ent) in &self.entities {
+            if matches!(ent.kind.as_str(), "ADVANCED_FACE" | "FACE_SURFACE" | "FACE")
+                && !solid_faces.contains(id)
+            {
+                let kind = split_top_level(&ent.args)
+                    .get(2)
+                    .and_then(|s| parse_ref(s))
+                    .map_or_else(|| ent.kind.clone(), |surf_id| self.surface_kind_name(surf_id));
+                *skipped_faces.entry(kind).or_insert(0) += 1;
             }
         }
 
@@ -996,21 +1031,28 @@ impl ParsedStep {
         };
         let (start, end) = if same_sense { (p0, p1) } else { (p1, p0) };
         let curve_sense = same_sense == ec_same_sense;
+        let approximated = || {
+            self.approximated
+                .borrow_mut()
+                .entry(ec_id)
+                .or_insert_with(|| self.curve_kind_name(cid));
+            vec![start, end]
+        };
         let Some(cent) = self.resolve_curve_entity(cid) else {
-            return vec![start, end];
+            return approximated();
         };
         match cent.kind.as_str() {
             "LINE" => vec![start, end],
             "CIRCLE" => {
                 let parts = split_top_level(&cent.args);
                 let Some(ax_id) = parts.get(1).and_then(|s| parse_ref(s)) else {
-                    return vec![start, end];
+                    return approximated();
                 };
                 let Ok(r) = parts.get(2).unwrap_or(&"").trim().parse::<f64>() else {
-                    return vec![start, end];
+                    return approximated();
                 };
                 let Some((c, z, x)) = self.axis2(ax_id) else {
-                    return vec![start, end];
+                    return approximated();
                 };
                 let y = z.cross(x).normalized();
                 sample_conic_arc(
@@ -1030,16 +1072,16 @@ impl ParsedStep {
             "ELLIPSE" => {
                 let parts = split_top_level(&cent.args);
                 let Some(ax_id) = parts.get(1).and_then(|s| parse_ref(s)) else {
-                    return vec![start, end];
+                    return approximated();
                 };
                 let (Ok(a), Ok(b)) = (
                     parts.get(2).unwrap_or(&"").trim().parse::<f64>(),
                     parts.get(3).unwrap_or(&"").trim().parse::<f64>(),
                 ) else {
-                    return vec![start, end];
+                    return approximated();
                 };
                 let Some((c, z, x)) = self.axis2(ax_id) else {
-                    return vec![start, end];
+                    return approximated();
                 };
                 let y = z.cross(x).normalized();
                 sample_conic_arc(
@@ -1059,7 +1101,10 @@ impl ParsedStep {
             "B_SPLINE_CURVE_WITH_KNOTS" => {
                 let parts = split_top_level(&cent.args);
                 let at = |i: usize| parts.get(i).copied().unwrap_or("");
-                let pts = self.sample_bspline(at(1), at(2), at(6), at(7), None, curve_sense);
+                let (pts, exact) = self.sample_bspline(at(1), at(2), at(6), at(7), None, curve_sense);
+                if !exact {
+                    approximated();
+                }
                 clip_to_vertices(pts, start, end)
             }
             "COMPLEX" => {
@@ -1069,15 +1114,19 @@ impl ParsedStep {
                 let weights = rec("RATIONAL_B_SPLINE_CURVE").first().map(|w| parse_f64_list(w));
                 let [degree, ctrl] = [0, 1].map(|i| curve.get(i).copied().unwrap_or(""));
                 let [mults, knots] = [0, 1].map(|i| knots.get(i).copied().unwrap_or(""));
-                let pts = self.sample_bspline(degree, ctrl, mults, knots, weights.as_deref(), curve_sense);
+                let (pts, exact) = self.sample_bspline(degree, ctrl, mults, knots, weights.as_deref(), curve_sense);
+                if !exact {
+                    approximated();
+                }
                 clip_to_vertices(pts, start, end)
             }
-            _ => vec![start, end],
+            _ => approximated(),
         }
     }
 
     /// Points along a whole b-spline curve, given its STEP attributes as text: on the curve when
-    /// they are valid, otherwise its control points. Empty when a control point is not finite.
+    /// they are valid, otherwise its control points. Empty when a control point is not finite. The
+    /// flag says whether the points are on the curve.
     fn sample_bspline(
         &self,
         degree: &str,
@@ -1086,22 +1135,24 @@ impl ParsedStep {
         knots: &str,
         weights: Option<&[f64]>,
         forward: bool,
-    ) -> Vec<Vec3> {
+    ) -> (Vec<Vec3>, bool) {
         let ctrl_pts: Vec<Vec3> =
             parse_ref_list(ctrl).into_iter().filter_map(|id| self.cartesian_point(id)).collect();
         if ctrl_pts.iter().any(|p| !p.is_finite()) {
-            return Vec::new();
+            return (Vec::new(), false);
         }
         // A degree-1 curve is its control polygon.
-        let curve = degree.trim().parse::<usize>().ok().filter(|&deg| deg >= 2).and_then(|deg| {
+        let degree = degree.trim().parse::<usize>().ok();
+        let curve = degree.filter(|&deg| deg >= 2).and_then(|deg| {
             let segs = (ctrl_pts.len() * 4).clamp(16, 48);
             eval_bspline_curve_step(deg, &parse_usize_list(mults), &parse_f64_list(knots), &ctrl_pts, weights, segs)
         });
+        let exact = curve.is_some() || degree == Some(1);
         let mut pts = curve.unwrap_or(ctrl_pts);
         if !forward {
             pts.reverse();
         }
-        pts
+        (pts, exact)
     }
 
     fn surface_kind_name(&self, surf_id: usize) -> String {

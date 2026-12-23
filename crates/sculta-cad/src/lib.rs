@@ -189,8 +189,14 @@ pub fn load_cad_conversion(
         "step" | "stp" => {
             let bytes = std::fs::read(input)?;
             let imported = import_step_bytes(&bytes)?;
-            sculta_core::convert::LoadedConversion::from_scene(imported.scene, "step", opts)
-                .map_err(|e| CadError::InvalidGeometry(e.to_string()))
+            let defects = imported.defect_summary();
+            let mut loaded =
+                sculta_core::convert::LoadedConversion::from_scene(imported.scene, "step", opts)
+                    .map_err(|e| CadError::InvalidGeometry(e.to_string()))?;
+            loaded
+                .warnings
+                .extend(defects.map(|d| format!("incomplete STEP import: {d}")));
+            Ok(loaded)
         }
         "sculta" => {
             let src = std::fs::read_to_string(input)?;
