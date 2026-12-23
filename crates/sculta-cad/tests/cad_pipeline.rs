@@ -953,3 +953,50 @@ fn step_import_takes_its_units_from_the_unit_context() {
     });
     assert!(angle.is_some_and(|a| (a - radians).abs() < 1e-9), "{angle:?}, not {radians}");
 }
+
+#[test]
+fn step_import_colours_only_the_styled_faces() {
+    let mut scene = Scene::new();
+    eval_script(&mut scene, Dialect::Pipe, "units(\"mm\")\nb = box(20, 30, 40)").expect("eval script");
+    let good = String::from_utf8(scene.export_scene_bytes("step").expect("export STEP")).unwrap();
+    let faces: Vec<&str> = good
+        .lines()
+        .filter_map(|line| line.split_once("=ADVANCED_FACE(").map(|(id, _)| id))
+        .collect();
+    assert_eq!(faces.len(), 6);
+    // Three faces share one style node; the third's plain red is overridden with blue.
+    let styled = good.replace(
+        "ENDSEC;\nEND-ISO-10303-21;",
+        &format!(
+            "#900001=DRAUGHTING_PRE_DEFINED_COLOUR('red');
+#900002=SURFACE_STYLE_USAGE(.BOTH.,#900001);
+#900003=STYLED_ITEM('',(#900002),{});
+#900004=STYLED_ITEM('',(#900002),{});
+#900005=STYLED_ITEM('',(#900002),{});
+#900006=COLOUR_RGB('sky',0.,0.,1.);
+#900007=PRESENTATION_STYLE_ASSIGNMENT((#900006));
+#900008=OVER_RIDING_STYLED_ITEM('',(#900007),{},#900005);
+ENDSEC;
+END-ISO-10303-21;",
+            faces[0], faces[1], faces[2], faces[2]
+        ),
+    );
+    let imported = import_step_bytes(styled.as_bytes()).expect("import STEP");
+    let mesh = imported.scene.get_part(&imported.scene.part_names()[0]).expect("part");
+    // Flat faces may be split into triangles, so compare the area of each colour.
+    let mut area = BTreeMap::new();
+    for face in &mesh.faces {
+        let p = |i: usize| mesh.verts[face.verts[i]];
+        let size: f64 = (1..face.verts.len() - 1)
+            .map(|i| (p(i) - p(0)).cross(p(i + 1) - p(0)).len() * 0.5)
+            .sum();
+        *area.entry(mesh.materials[face.mat_id as usize].name.clone()).or_insert(0.0) += size;
+    }
+    let total: f64 = area.values().sum();
+    assert!((total - 5200.0).abs() < 1e-3, "{area:?}");
+    assert_eq!(area.len(), 3, "red, sky and uncoloured: {area:?}");
+    // The box has two faces each of 600, 800 and 1200 mm2: three coloured faces leave at least 2000.
+    assert!((600.0 - 1e-3..=1200.0 + 1e-3).contains(&area["sky"]), "{area:?}");
+    assert!(area["red"] > 1200.0 - 1e-3, "{area:?}");
+    assert!(total - area["red"] - area["sky"] > 2000.0 - 1e-3, "{area:?}");
+}

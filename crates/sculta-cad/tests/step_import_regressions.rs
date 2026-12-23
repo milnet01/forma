@@ -475,7 +475,7 @@ fn issue_906_color_fanout_dag_completes_instantly() {
     );
     let layer0_refs: Vec<String> = (0..w).map(|j| format!("#{}", 100 + j)).collect();
     step.push_str(&format!(
-        "#1 = PRESENTATION_STYLE_ASSIGNMENT(({}));\n",
+        "#1 = PRESENTATION_STYLE_ASSIGNMENT(({}));\n#2 = STYLED_ITEM('',(#1),#3);\n",
         layer0_refs.join(",")
     ));
     for l in 0..layers {

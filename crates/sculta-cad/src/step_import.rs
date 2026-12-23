@@ -721,6 +721,16 @@ impl ParsedStep {
 
         if let Some(sc) = solid_color {
             let _ = get_mat(&mut mesh, Some(sc));
+        } else {
+            let coloured: Vec<bool> = shells
+                .iter()
+                .flat_map(|&(shell_id, _)| self.shell_faces(shell_id))
+                .map(|fid| item_colors.contains_key(&fid))
+                .collect();
+            // Uncoloured faces use material 0, which must not be the first coloured face's.
+            if coloured.contains(&true) && coloured.contains(&false) {
+                mesh.add_material(Material::default());
+            }
         }
 
         let mut fi_counter = 0u32;
@@ -887,7 +897,7 @@ impl ParsedStep {
     }
 
     fn extract_item_colors(&self) -> HashMap<usize, Rc<StepColor>> {
-        let mut colour_rgb: HashMap<usize, Rc<StepColor>> = HashMap::new();
+        let mut colours: HashMap<usize, Rc<StepColor>> = HashMap::new();
         for (&id, ent) in &self.entities {
             if ent.kind == "COLOUR_RGB" {
                 let parts = split_top_level(&ent.args);
@@ -897,7 +907,7 @@ impl ParsedStep {
                         parts[2].trim().parse::<f64>(),
                         parts[3].trim().parse::<f64>(),
                     ) {
-                        colour_rgb.insert(
+                        colours.insert(
                             id,
                             Rc::new(StepColor {
                                 name: unquote_step(parts[0]),
@@ -906,55 +916,56 @@ impl ParsedStep {
                         );
                     }
                 }
+            } else if matches!(
+                ent.kind.as_str(),
+                "DRAUGHTING_PRE_DEFINED_COLOUR" | "PRE_DEFINED_COLOUR"
+            ) {
+                let name = unquote_step(&ent.args);
+                // The names ISO 10303-202 defines.
+                let rgb = match name.to_ascii_lowercase().as_str() {
+                    "red" => [1.0, 0.0, 0.0],
+                    "green" => [0.0, 1.0, 0.0],
+                    "blue" => [0.0, 0.0, 1.0],
+                    "yellow" => [1.0, 1.0, 0.0],
+                    "magenta" => [1.0, 0.0, 1.0],
+                    "cyan" => [0.0, 1.0, 1.0],
+                    "black" => [0.0, 0.0, 0.0],
+                    "white" => [1.0, 1.0, 1.0],
+                    _ => continue,
+                };
+                colours.insert(id, Rc::new(StepColor { name, rgb }));
             }
         }
 
-        let mut psa_color: HashMap<usize, Rc<StepColor>> = HashMap::new();
         let mut dead_depth: HashMap<usize, usize> = HashMap::new();
-        for (&id, ent) in &self.entities {
-            if ent.kind == "PRESENTATION_STYLE_ASSIGNMENT" {
-                let mut visits = 0usize;
-                if let Some(col) =
-                    self.find_color_recursive(id, &colour_rgb, 0, &mut dead_depth, &mut visits)
-                {
-                    psa_color.insert(id, col);
-                }
-            }
-        }
-
         let mut out = HashMap::new();
-        for ent in self.entities.values() {
-            if ent.kind == "STYLED_ITEM" {
+        // An overriding style replaces the plain style of the same item, so it is read second.
+        for kind in ["STYLED_ITEM", "OVER_RIDING_STYLED_ITEM"] {
+            for ent in self.entities.values().filter(|ent| ent.kind == kind) {
                 let parts = split_top_level(&ent.args);
-                if parts.len() >= 3 {
-                    let style_refs = parse_ref_list(parts[1]);
-                    if let Some(target_id) = parse_ref(parts[2]) {
-                        for sr in style_refs {
-                            if let Some(col) = psa_color.get(&sr).cloned().or_else(|| {
-                                let mut visits = 0usize;
-                                self.find_color_recursive(
-                                    sr,
-                                    &colour_rgb,
-                                    0,
-                                    &mut dead_depth,
-                                    &mut visits,
-                                )
-                            }) {
-                                out.insert(target_id, col);
-                                break;
-                            }
-                        }
-                    }
+                if parts.len() < 3 {
+                    continue;
+                }
+                let Some(target_id) = parse_ref(parts[2]) else {
+                    continue;
+                };
+                let color = parse_ref_list(parts[1]).into_iter().find_map(|style| {
+                    self.find_color_recursive(style, &mut colours, 0, &mut dead_depth, &mut 0)
+                });
+                if let Some(color) = color {
+                    out.insert(target_id, color);
                 }
             }
         }
         out
     }
 
+    /// The first colour a style node leads to. It is kept in `colours` under every node on the way,
+    /// for the next item that shares the node.
     fn find_color_recursive(
         &self,
         id: usize,
-        colours: &HashMap<usize, Rc<StepColor>>,
+        colours: &mut HashMap<usize, Rc<StepColor>>,
         depth: usize,
         dead_depth: &mut HashMap<usize, usize>,
         visits: &mut usize,
@@ -977,6 +988,7 @@ impl ParsedStep {
             if let Some(c) =
                 self.find_color_recursive(child, colours, depth + 1, dead_depth, visits)
             {
+                colours.insert(id, c.clone());
                 return Some(c);
             }
         }
