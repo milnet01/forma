@@ -1,7 +1,8 @@
 //! Pure-Rust OpenUSD ASCII (`.usda`) and Apple USDZ (`.usdz`) importer & exporter.
 
 use super::{
-    ensure_outward_winding_if_closed, exact_position_key, fmt_coord, mat4_apply, mat4_det3,
+    check_face_corners, ensure_outward_winding_if_closed, exact_position_key, fmt_coord,
+    mat4_apply, mat4_det3,
     mat4_from_axis_angle, mat4_identity, mat4_mul, push_unique_name, representative_color,
     unit_from_meters, MAX_IMPORT_BYTES, MAX_IMPORT_FACES, MAX_IMPORT_VERTS,
 };
@@ -596,6 +597,7 @@ fn parse_usda_block(
                     if cnt > inums.len().saturating_sub(cursor) {
                         return Err("USDA faceVertexIndices truncated".into());
                     }
+                    check_face_corners(cnt, "USDA")?;
                     if ctx.total_faces >= MAX_IMPORT_FACES {
                         return Err(format!("USDA exceeds max face budget ({MAX_IMPORT_FACES})"));
                     }

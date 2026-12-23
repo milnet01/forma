@@ -14,6 +14,9 @@ use std::collections::HashSet;
 use std::f64::consts::PI;
 use std::fmt::Write;
 
+/// Loose DXF segments joined into outlines; joining compares every pair.
+const MAX_DXF_OPEN_SEGMENTS: usize = 50_000;
+
 // ===========================================================================
 // 1. ASCII STL writer
 // ===========================================================================
@@ -798,6 +801,11 @@ pub fn read_dxf_extruded(bytes: &[u8], depth: f64) -> Result<PolyMesh, String> {
         }
     }
 
+    if open_segs.len() > MAX_DXF_OPEN_SEGMENTS {
+        return Err(format!(
+            "DXF has more than {MAX_DXF_OPEN_SEGMENTS} loose segments to join"
+        ));
+    }
     loops.extend(chain_segments_into_loops(&open_segs));
     extrude_2d_loops(loops, depth)
 }

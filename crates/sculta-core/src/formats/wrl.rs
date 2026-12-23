@@ -1,7 +1,8 @@
 //! Pure-Rust VRML 2.0 / VRML97 (`.wrl`) importer & exporter.
 
 use super::{
-    ensure_outward_winding_if_closed, exact_position_key, fmt_coord, mat4_apply, mat4_det3,
+    check_face_corners, ensure_outward_winding_if_closed, exact_position_key, fmt_coord,
+    mat4_apply, mat4_det3,
     mat4_from_axis_angle, mat4_identity, mat4_mul, push_unique_name, representative_color,
     MAX_IMPORT_BYTES, MAX_IMPORT_FACES, MAX_IMPORT_VERTS,
 };
@@ -557,6 +558,7 @@ impl WrlParser {
         let mut ring: SmallVec<[usize; 4]> = SmallVec::new();
         for idx in coord_idx.into_iter().chain(std::iter::once(-1)) {
             if idx < 0 {
+                check_face_corners(ring.len(), "VRML")?;
                 if ring.len() >= 3 {
                     if self.total_faces >= MAX_IMPORT_FACES {
                         return Err(format!("VRML exceeds max face budget ({MAX_IMPORT_FACES})"));

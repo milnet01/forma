@@ -44,9 +44,21 @@ pub(crate) const MAX_IMPORT_FACES: usize = 200_000;
 pub(crate) const MAX_IMPORT_VERTS: usize = MAX_IMPORT_FACES * 3;
 /// Face corners read while placing geometry, over every copy of it.
 pub(crate) const MAX_PLACED_CORNERS: usize = MAX_IMPORT_FACES * 10;
+/// Corners in one face: triangulating it costs at least the square of this.
+pub(crate) const MAX_FACE_CORNERS: usize = 10_000;
 const MAX_3MF_DEPTH: usize = 32;
 /// Objects placed per 3MF import, counting every build item and component.
 const MAX_3MF_OBJECT_VISITS: usize = 16_384;
+
+/// Refuse a face with more corners than the importers triangulate.
+pub(crate) fn check_face_corners(corners: usize, format: &str) -> Result<(), String> {
+    if corners > MAX_FACE_CORNERS {
+        return Err(format!(
+            "{format} face has more than {MAX_FACE_CORNERS} corners"
+        ));
+    }
+    Ok(())
+}
 
 /// Named multi-part mesh list returned by scene-capable importers.
 pub type NamedParts = Vec<(String, PolyMesh)>;
@@ -375,7 +387,7 @@ pub fn read_obj_parts_with_opts(
                     let vi = if raw_idx > 0 {
                         (raw_idx - 1) as usize
                     } else if raw_idx < 0 {
-                        let back = (-raw_idx) as usize;
+                        let back = raw_idx.unsigned_abs();
                         raw_verts
                             .len()
                             .checked_sub(back)
@@ -391,6 +403,7 @@ pub fn read_obj_parts_with_opts(
                     }
                     ring.push(vi);
                 }
+                check_face_corners(ring.len(), "OBJ")?;
                 if ring.len() >= 3 {
                     current_faces.push(ring);
                     total_faces += 1;
@@ -1696,6 +1709,7 @@ pub fn read_ply_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
                                 }
                             }
                         }
+                        check_face_corners(ring.len(), "PLY")?;
                         if ring.len() >= 3 {
                             raw_faces.push((ring, face_has_color.then_some(fcol)));
                         }
@@ -1809,6 +1823,7 @@ pub fn read_ply_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
                                 }
                             }
                         }
+                        check_face_corners(ring.len(), "PLY")?;
                         if ring.len() >= 3 {
                             raw_faces.push((ring, face_has_color.then_some(fcol)));
                         }
@@ -2180,6 +2195,7 @@ pub fn read_off_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
         if k >= toks.len() {
             return Err("OFF face line missing vertex indices".into());
         }
+        check_face_corners(k, "OFF")?;
         let fcol = if toks.len() >= 1 + k + 3 {
             parse_off_color(&toks[1 + k..])
         } else {

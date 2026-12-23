@@ -3,6 +3,7 @@
 //! `.dxf`, `.svg`).
 //! Designed for fast, deterministic headless processing & CAD round-tripping.
 
+use crate::formats::check_face_corners;
 use crate::math::{Aabb, Vec3};
 use crate::mesh::{Material, PolyMesh, Texture};
 use crate::units::Unit;
@@ -197,6 +198,7 @@ pub fn read_obj_bytes_with_opts(bytes: &[u8], yup: Option<bool>) -> Result<PolyM
                 }
                 raw_face.push(vi);
             }
+            check_face_corners(raw_face.len(), "OBJ")?;
             if raw_face.len() < 3 {
                 continue;
             }
@@ -1829,6 +1831,12 @@ fn read_gltf_document(
                 if ch.is_empty() {
                     continue;
                 }
+                // Counted before they are queued: each queued node takes memory.
+                if visits + stack.len() + ch.len() > MAX_GLB_NODE_VISITS {
+                    return Err(format!(
+                        "GLB node hierarchy exceeds max traversal budget ({MAX_GLB_NODE_VISITS}; possible cycle or DAG blowup)"
+                    ));
+                }
                 if let Some(map) = frames.as_deref_mut() {
                     let segment = nodes[ni]["name"]
                         .as_str()
@@ -1900,6 +1908,7 @@ fn read_gltf_document(
     let mut names = HashSet::new();
     let mut face_count = 0;
     let mut vertex_count = 0;
+    let mut positions_read = 0;
     for (mesh_idx, world_m, name, group) in mesh_instances {
         if separate_parts && name.is_some_and(is_helper_node) {
             continue;
@@ -1913,6 +1922,8 @@ fn read_gltf_document(
         let flip_winding = mat4_det3(&world_m) < 0.0;
         let parsed_surfs = parse_glb_sculta_surfaces(mobj, &world_m, convert_yup);
         let mut surf_id_map: Vec<Option<u32>> = vec![None; parsed_surfs.len()];
+        // Position accessors of this instance already charged: primitives may share one.
+        let mut charged = HashSet::new();
         for prim in prims {
             // TRIANGLES (default) or TRIANGLE_STRIP.
             let mode = prim.get("mode").and_then(|v| v.as_u64()).unwrap_or(4);
@@ -1997,11 +2008,22 @@ fn read_gltf_document(
                 ));
             }
 
-            if separate_parts {
+            if charged.insert(pos_acc_i) {
                 vertex_count += pos_count;
                 if vertex_count > MAX_IMPORT_FACES * 3 {
-                    return Err("GLB scene exceeds total position budget".into());
+                    return Err(format!(
+                        "GLB scene exceeds total position budget ({})",
+                        MAX_IMPORT_FACES * 3
+                    ));
                 }
+            }
+            // Reading a shared accessor again adds no vertex, but still costs time.
+            positions_read += pos_count;
+            if positions_read > MAX_IMPORT_FACES * 48 {
+                return Err(format!(
+                    "GLB primitives read more than {} positions",
+                    MAX_IMPORT_FACES * 48
+                ));
             }
 
             let mut world_pts: Vec<Vec3> = Vec::with_capacity(pos_count);

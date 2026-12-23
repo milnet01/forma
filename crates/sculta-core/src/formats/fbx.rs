@@ -5,9 +5,10 @@
 //! and `GlobalSettings` (`UnitScaleFactor`, `UpAxis`) without external dependencies or Blender.
 
 use super::{
-    ensure_outward_winding_if_closed, exact_position_key, mat4_apply, mat4_det3,
+    check_face_corners, ensure_outward_winding_if_closed, exact_position_key, mat4_apply,
+    mat4_det3,
     mat4_from_axis_angle, mat4_identity, mat4_mul, push_unique_name, unit_from_meters,
-    MAX_IMPORT_BYTES, MAX_IMPORT_FACES, MAX_IMPORT_VERTS,
+    MAX_IMPORT_BYTES, MAX_IMPORT_FACES, MAX_IMPORT_VERTS, MAX_PLACED_CORNERS,
 };
 use crate::codecs::inflate_zlib;
 use crate::math::Vec3;
@@ -15,6 +16,9 @@ use crate::mesh::{Material, PolyMesh};
 use crate::units::Unit;
 use smallvec::SmallVec;
 use std::collections::{HashMap, HashSet};
+
+/// Decoded bytes of all the binary arrays one import keeps.
+const MAX_FBX_ARRAY_BYTES: usize = MAX_IMPORT_BYTES * 2;
 
 const FBX_BIN_MAGIC: &[u8; 21] = b"Kaydara FBX Binary  \0";
 
@@ -82,6 +86,8 @@ fn clean_fbx_name(raw: &str) -> String {
 struct BinCursor<'a> {
     data: &'a [u8],
     pos: usize,
+    /// What is left of `MAX_FBX_ARRAY_BYTES`.
+    array_budget: usize,
 }
 
 impl<'a> BinCursor<'a> {
@@ -155,11 +161,19 @@ fn read_bin_array_bytes<'a>(
         .filter(|&sz| sz <= max_bytes)
         .ok_or_else(|| "binary FBX array exceeds size budget".to_string())?;
     let raw = cur.take(comp_len)?;
+    let over_total =
+        || format!("binary FBX arrays exceed their total budget ({MAX_FBX_ARRAY_BYTES} bytes)");
+    let left = cur.array_budget;
+    if expected > left {
+        return Err(over_total());
+    }
     let decoded = match encoding {
+        0 if raw.len() > left => return Err(over_total()),
         0 => raw.to_vec(),
-        1 => inflate_zlib(raw, max_bytes)?,
+        1 => inflate_zlib(raw, left).map_err(|e| format!("{e}; {}", over_total()))?,
         other => return Err(format!("unsupported binary FBX array encoding {other}")),
     };
+    cur.array_budget = left - decoded.len();
     if decoded.len() < expected {
         return Err("truncated binary FBX array data".into());
     }
@@ -338,6 +352,7 @@ fn parse_fbx_binary(bytes: &[u8]) -> Result<Vec<FbxNode>, String> {
     let mut cur = BinCursor {
         data: bytes,
         pos: 27,
+        array_budget: MAX_FBX_ARRAY_BYTES,
     };
     let mut roots = Vec::new();
     while let Some(node) = read_bin_node(&mut cur, wide, 0, bytes.len())? {
@@ -790,11 +805,22 @@ pub fn read_fbx_parts(bytes: &[u8]) -> Result<(Unit, bool, super::NamedParts), S
     let mut parts = Vec::new();
     let mut used = HashSet::new();
     let mut total_faces = 0usize;
+    let mut placed = 0usize;
 
     for gid in geom_order {
         let Some((gname, verts, pvi)) = geom_map.get(&gid) else {
             continue;
         };
+        // Counted before any copy is built: faces too small to keep still cost work.
+        let copies = geom_to_models.get(&gid).map_or(1, |m| m.len().max(1));
+        placed = placed
+            .saturating_add(verts.len() / 3)
+            .saturating_add(copies.saturating_mul(pvi.len() + 1));
+        if placed > MAX_PLACED_CORNERS {
+            return Err(format!(
+                "FBX places too much geometry (more than {MAX_PLACED_CORNERS} corners over all copies)"
+            ));
+        }
         struct FbxPlacement {
             name: String,
             xf: [[f64; 4]; 4],
@@ -875,6 +901,7 @@ pub fn read_fbx_parts(bytes: &[u8]) -> Result<(Unit, bool, super::NamedParts), S
                     ring.push(vi);
                 }
                 if is_end {
+                    check_face_corners(ring.len(), "FBX")?;
                     if total_faces >= MAX_IMPORT_FACES {
                         return Err(format!("FBX exceeds max face budget ({MAX_IMPORT_FACES})"));
                     }

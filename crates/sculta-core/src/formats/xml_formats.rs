@@ -4,7 +4,8 @@
 //! - X3D (`.x3d`) XML import & export
 
 use super::{
-    ensure_outward_winding_if_closed, exact_position_key, fmt_coord, mat4_apply, mat4_det3,
+    check_face_corners, ensure_outward_winding_if_closed, exact_position_key, fmt_coord,
+    mat4_apply, mat4_det3,
     mat4_from_axis_angle, mat4_identity, mat4_mul, push_unique_name, representative_color,
     scan_xml_events, unit_from_meters, xml_escape, XmlEvent, MAX_IMPORT_BYTES, MAX_IMPORT_FACES,
     MAX_IMPORT_VERTS, MAX_PLACED_CORNERS,
@@ -364,6 +365,7 @@ pub fn read_dae_parts(bytes: &[u8]) -> Result<(Unit, bool, super::NamedParts), S
                                             if end > p_vals.len() {
                                                 break;
                                             }
+                                            check_face_corners(vc, "DAE")?;
                                             if vc >= 3 {
                                                 if total_faces >= MAX_IMPORT_FACES {
                                                     return Err(format!(
@@ -387,6 +389,7 @@ pub fn read_dae_parts(bytes: &[u8]) -> Result<(Unit, bool, super::NamedParts), S
                                     } else {
                                         // `<polygons>` has one `<p>` per polygon.
                                         let vc = p_vals.len() / stride;
+                                        check_face_corners(vc, "DAE")?;
                                         if vc >= 3 {
                                             if total_faces >= MAX_IMPORT_FACES {
                                                 return Err(format!(
@@ -1360,6 +1363,7 @@ pub fn read_x3d_parts(bytes: &[u8], convert_yup: bool) -> Result<Vec<(String, Po
         let mut weld: HashMap<(u64, u64, u64), usize> = HashMap::new();
         let imported_tag = [crate::mesh::Tag::from("imported")];
         for f in faces {
+            check_face_corners(f.len(), "X3D")?;
             if *total_faces >= MAX_IMPORT_FACES {
                 return Err(format!("X3D exceeds max face budget ({MAX_IMPORT_FACES})"));
             }

@@ -510,6 +510,7 @@ pub(crate) fn read_zip_entries(
 
     let mut entries = Vec::with_capacity(entry_count.min(256));
     let mut total_uncompressed = 0usize;
+    let mut total_compressed = 0usize;
     let mut cur = cd_off;
 
     for _ in 0..entry_count {
@@ -559,6 +560,14 @@ pub(crate) fn read_zip_entries(
             .filter(|&end| end <= bytes.len())
             .ok_or_else(|| format!("ZIP data slice out of bounds for '{name}'"))?;
         let comp_data = &bytes[data_start..data_end];
+        // Entries that overlap would be decoded again and again for free.
+        total_compressed = total_compressed.saturating_add(comp_size);
+        if total_compressed > bytes.len() {
+            return Err(format!(
+                "ZIP entries overlap: their data adds up to more than the archive ({} bytes)",
+                bytes.len()
+            ));
+        }
 
         let data = match method {
             0 => comp_data.to_vec(),

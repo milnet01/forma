@@ -320,3 +320,109 @@ fn out_of_range_numbers_are_errors_not_panics() {
     let err = import_error(usda.as_bytes(), "usda");
     assert!(err.contains("truncated"), "{err}");
 }
+
+#[test]
+fn faces_and_drawings_have_size_limits() {
+    let corners = 10_001;
+    let points = "v 0 0 0\n".repeat(3);
+    let obj = format!("{points}f{}\n", " 1 2 3".repeat(corners / 3 + 1));
+    let err = import_error(obj.as_bytes(), "obj");
+    assert!(err.contains("more than 10000 corners"), "{err}");
+    let off = format!("OFF\n3 1 0\n0 0 0\n1 0 0\n0 1 0\n{corners}{}\n", " 0".repeat(corners));
+    let err = import_error(off.as_bytes(), "off");
+    assert!(err.contains("more than 10000 corners"), "{err}");
+
+    let line = "0\nLINE\n10\n0\n20\n0\n11\n1\n21\n1\n".repeat(50_001);
+    let dxf = format!("0\nSECTION\n2\nENTITIES\n{line}0\nENDSEC\n0\nEOF\n");
+    let err = import_error(dxf.as_bytes(), "dxf");
+    assert!(err.contains("more than 50000 loose segments"), "{err}");
+}
+
+#[test]
+fn zip_entries_may_not_share_data() {
+    let data = [b' '; 600];
+    let zip = stored_zip(&[("a.model", &data)], &[(0, "a.model"), (0, "b.model")]);
+    let err = import_error(&zip, "3mf");
+    assert!(err.contains("entries overlap"), "{err}");
+}
+
+#[test]
+fn glb_repeats_are_limited() {
+    let glb = |nodes: String, bin_len: usize| {
+        let mut json = format!(
+            concat!(
+                r#"{{"asset":{{"version":"2.0"}},"buffers":[{{"byteLength":{len}}}],"#,
+                r#""bufferViews":[{{"buffer":0,"byteLength":{len}}}],"#,
+                r#""accessors":[{{"bufferView":0,"componentType":5121,"count":{count},"type":"VEC3"}}],"#,
+                r#""meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}}}}]}}],"#,
+                r#""nodes":[{nodes}],"scenes":[{{"nodes":[0]}}],"scene":0}}"#,
+            ),
+            len = bin_len,
+            count = bin_len / 3,
+            nodes = nodes
+        )
+        .into_bytes();
+        json.resize(json.len().next_multiple_of(4), b' ');
+        let mut out = b"glTF".to_vec();
+        let total = 12 + 8 + json.len() + 8 + bin_len;
+        for v in [2, total as u32, json.len() as u32, 0x4E4F_534A] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        out.extend_from_slice(&json);
+        out.extend_from_slice(&(bin_len as u32).to_le_bytes());
+        out.extend_from_slice(&0x004E_4942u32.to_le_bytes());
+        out.resize(total, 0);
+        out
+    };
+
+    let children = vec!["0"; 20_000].join(",");
+    let err = import_error(&glb(format!(r#"{{"children":[{children}]}}"#), 12), "glb");
+    assert!(err.contains("max traversal budget (16384"), "{err}");
+
+    // 100,008 positions placed by seven nodes.
+    let nodes = format!(r#"{{"children":[1,2,3,4,5,6,7]}}{}"#, r#",{"mesh":0}"#.repeat(7));
+    let err = import_error(&glb(nodes, 300_024), "glb");
+    assert!(err.contains("total position budget (600000)"), "{err}");
+}
+
+#[test]
+fn fbx_arrays_share_one_budget() {
+    let mut fbx = b"Kaydara FBX Binary  \0\x1a\0".to_vec();
+    fbx.extend_from_slice(&7400u32.to_le_bytes());
+    let name = b"PolygonVertexIndex";
+    // A one-element array, then one declaring the whole 64 MiB.
+    let mut props = Vec::new();
+    for (len, data) in [(1u32, &[0u8; 4][..]), (16 * 1024 * 1024, &[][..])] {
+        props.push(b'i');
+        for v in [len, 0, data.len() as u32] {
+            props.extend_from_slice(&v.to_le_bytes());
+        }
+        props.extend_from_slice(data);
+    }
+    let end = fbx.len() + 13 + name.len() + props.len();
+    for v in [end as u32, 2, props.len() as u32] {
+        fbx.extend_from_slice(&v.to_le_bytes());
+    }
+    fbx.push(name.len() as u8);
+    fbx.extend_from_slice(name);
+    fbx.extend_from_slice(&props);
+    let err = import_error(&fbx, "fbx");
+    assert!(err.contains("exceed their total budget (67108864 bytes)"), "{err}");
+}
+
+#[test]
+fn fbx_copies_of_one_geometry_are_limited() {
+    let indices = vec!["-1"; 10_000].join(",");
+    let mut models = String::new();
+    let mut links = String::new();
+    for id in 2..203 {
+        models.push_str(&format!("Model: {id}, \"Model::m\", \"Mesh\" {{\n}}\n"));
+        links.push_str(&format!("C: \"OO\", 1, {id}\n"));
+    }
+    let fbx = format!(
+        "Objects: {{\nGeometry: 1, \"Geometry::g\", \"Mesh\" {{\nVertices: *3 {{\na: 0,0,0\n}}\n\
+         PolygonVertexIndex: *10000 {{\na: {indices}\n}}\n}}\n{models}}}\nConnections: {{\n{links}}}\n"
+    );
+    let err = import_error(fbx.as_bytes(), "fbx");
+    assert!(err.contains("over all copies"), "{err}");
+}
