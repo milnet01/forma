@@ -471,6 +471,9 @@ impl ParsedStep {
         let mut fi_counter = 0u32;
         for &(shell_id, shell_orient) in shells {
             let face_ids = self.shell_faces(shell_id);
+            if face_ids.is_empty() {
+                *skipped_faces.entry("CLOSED_SHELL".to_string()).or_insert(0) += 1;
+            }
             for &fid in &face_ids {
                 fi_counter += 1;
                 let Some((bounds, surf_id, same_sense)) = self.parse_advanced_face(fid) else {
@@ -735,7 +738,8 @@ impl ParsedStep {
     }
 
     /// Collect the outer shell (and any void shells for `BREP_WITH_VOIDS`) with effective orientations.
-    /// A shell is listed once, however often the file names it.
+    /// A shell is listed once, however often the file names it. One the file lacks stays listed when
+    /// the solid has voids: it has no faces, so `tessellate_solid` reports it.
     fn solid_shells(&self, ent: &RawEntity) -> Vec<(usize, bool)> {
         let parts = split_top_level(&ent.args);
         let mut shells = Vec::new();
@@ -744,15 +748,17 @@ impl ParsedStep {
             if let Some(resolved) = self.resolve_shell_ref(outer_ref) {
                 seen.insert(resolved.0);
                 shells.push(resolved);
+            } else if ent.kind == "BREP_WITH_VOIDS" {
+                seen.insert(outer_ref);
+                shells.push((outer_ref, true));
             }
         }
         if ent.kind == "BREP_WITH_VOIDS" {
             if let Some(voids_str) = parts.get(2) {
                 for vref in parse_ref_list(voids_str) {
-                    if let Some(resolved) = self.resolve_shell_ref(vref) {
-                        if seen.insert(resolved.0) {
-                            shells.push(resolved);
-                        }
+                    let shell = self.resolve_shell_ref(vref).unwrap_or((vref, true));
+                    if seen.insert(shell.0) {
+                        shells.push(shell);
                     }
                 }
             }
@@ -1738,7 +1744,7 @@ fn tessellate_linear_extrusion_face(
 
     // Case 1: Closed extruded profile (2 loops at distinct extrusion stations, e.g. seam-split loop).
     if let [(a, _), (b, _)] = loops {
-        if a.len() >= 3 && b.len() >= 3 {
+        if a.len() >= 3 && b.len() >= 3 && are_profile_rims(a, b, ax) {
             // Keep `a` in original STEP loop order; reverse `b` so both traverse the cross-section
             // in the same direction, then align `b_rev[0]` to `a[0]` in the perpendicular plane.
             let mut b_rev = b.clone();
@@ -1873,7 +1879,7 @@ fn tessellate_linear_extrusion_face(
         }
     }
 
-    // Fallback: project loops into 2D (dominant transverse axis, extrusion axis) and ear-clip.
+    // Fallback: project loops into 2D (dominant transverse axis, extrusion axis) and triangulate.
     let all_pts: Vec<Vec3> = loops.iter().flat_map(|(l, _)| l.iter().copied()).collect();
     if all_pts.len() < 3 {
         return;
@@ -1907,36 +1913,85 @@ fn tessellate_linear_extrusion_face(
         let area = |pts: &[Vec3]| signed_area_2d(&pts.iter().map(|&p| proj(p)).collect::<Vec<_>>()).abs();
         largest_finite(loops.iter().map(|(pts, _)| area(pts)))
     });
-    let mut outer_2d: Vec<(f64, f64)> = loops[outer_idx].0.iter().map(|&p| proj(p)).collect();
-    let mut outer_3d = loops[outer_idx].0.clone();
-    let orig_area = signed_area_2d(&outer_2d);
-    if orig_area < 0.0 {
-        outer_2d.reverse();
-        outer_3d.reverse();
+    let (s0, s1) = if s_ax == u { span_u } else { span_v };
+    let (z0, z1) = all_pts
+        .iter()
+        .map(|p| p.dot(ax))
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(mn, mx), z| (mn.min(z), mx.max(z)));
+    if !(s1 - s0 > 1e-12 && z1 - z0 > 1e-12) {
+        return;
     }
-    let outer_vids: Vec<usize> = outer_3d.iter().map(|&p| mesh.add_vert(p)).collect();
+    // Make the wall one unit high and about one unit wide per profile step. Each step has points
+    // at both ends, so well-shaped triangles are at most a step or so wide and follow the curve.
+    let steps = loops[outer_idx].0.len() as f64 * 0.5;
+    let uv = |p: Vec3| {
+        let (s, z) = proj(p);
+        ((s - s0) / (s1 - s0) * steps, (z - z0) / (z1 - z0))
+    };
+    let mut all_uv: Vec<(f64, f64)> = Vec::with_capacity(points);
+    let mut all_vid: Vec<usize> = Vec::with_capacity(points);
+    let mut locked_edges: BTreeSet<(usize, usize)> = BTreeSet::new();
+    let mut outer: HoleLoop2D = (Vec::new(), Vec::new());
     let mut holes: Vec<HoleLoop2D> = Vec::new();
+    let mut flip_winding = false;
     for (li, (pts, _)) in loops.iter().enumerate() {
-        if li == outer_idx {
-            continue;
+        let mut ring: Vec<((f64, f64), Vec3)> = pts.iter().map(|&p| (uv(p), p)).collect();
+        let is_outer = li == outer_idx;
+        let clockwise = signed_area_2d(&ring.iter().map(|r| r.0).collect::<Vec<_>>()) < 0.0;
+        if is_outer {
+            flip_winding = clockwise;
         }
-        let mut h2: Vec<(f64, f64)> = pts.iter().map(|&p| proj(p)).collect();
-        let mut h3 = pts.clone();
-        if signed_area_2d(&h2) > 0.0 {
-            h2.reverse();
-            h3.reverse();
+        if clockwise == is_outer {
+            ring.reverse();
         }
-        let hv: Vec<usize> = h3.iter().map(|&p| mesh.add_vert(p)).collect();
-        holes.push((h2, hv));
-    }
-    let flip = orig_area < 0.0;
-    for [a, b, c] in triangulate_with_holes_2d(&outer_2d, &outer_vids, &holes) {
-        if flip {
-            emit_face(mesh, &[a, c, b]);
+        let first = all_uv.len();
+        let ids: Vec<usize> = (first..first + ring.len()).collect();
+        for (k, &(q, p)) in ring.iter().enumerate() {
+            all_uv.push(q);
+            all_vid.push(mesh.add_vert(p));
+            let (a, b) = (ids[k], ids[(k + 1) % ids.len()]);
+            locked_edges.insert((a.min(b), a.max(b)));
+        }
+        let ring_2d = (ring.iter().map(|r| r.0).collect(), ids);
+        if is_outer {
+            outer = ring_2d;
         } else {
-            emit_face(mesh, &[a, b, c]);
+            holes.push(ring_2d);
         }
     }
+    let _ = triangulate_uv_trimmed(
+        mesh,
+        TrimmedUvInput {
+            all_uv,
+            all_vid,
+            outer_uv: outer.0,
+            outer_lid: outer.1,
+            holes,
+            locked_edges,
+            interior_candidates: Vec::new(),
+            // Turning long triangles into short ones takes about a pass per profile step.
+            flip_passes: points.min(2_000_000 / points).max(24),
+            flip_winding,
+            sr: None,
+            mat_id,
+            op_id,
+            tag: "step_extrude",
+        },
+        |_, _| Vec3::ZERO,
+    );
+}
+
+/// Whether `a` and `b` are the two rims of a closed profile, not an outline and a window in it.
+/// One rim lies past the other all the way round, so both its ends along `ax` lie past the
+/// other's ends; a window's lie between those of its outline.
+fn are_profile_rims(a: &[Vec3], b: &[Vec3], ax: Vec3) -> bool {
+    let ends = |pts: &[Vec3]| {
+        pts.iter()
+            .map(|p| p.dot(ax))
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), z| (lo.min(z), hi.max(z)))
+    };
+    let ((a_lo, a_hi), (b_lo, b_hi)) = (ends(a), ends(b));
+    (a_lo <= b_lo && a_hi <= b_hi) || (a_lo >= b_lo && a_hi >= b_hi)
 }
 
 fn open_transverse_arc_params(pts: &[Vec3], ax: Vec3) -> Vec<f64> {
@@ -2189,6 +2244,7 @@ struct TrimmedUvInput {
     holes: Vec<HoleLoop2D>,
     locked_edges: BTreeSet<(usize, usize)>,
     interior_candidates: Vec<(f64, f64)>,
+    flip_passes: usize,
     flip_winding: bool,
     sr: Option<SurfaceRef>,
     mat_id: u16,
@@ -2291,7 +2347,7 @@ fn triangulate_uv_trimmed(
     }
 
     // Deterministic Lawson Delaunay edge flips on non-locked interior edges.
-    for _ in 0..24 {
+    for _ in 0..inp.flip_passes {
         let mut edge_map: BTreeMap<(usize, usize), Vec<(usize, usize)>> = BTreeMap::new();
         for (ti, &tri) in tris.iter().enumerate() {
             for k in 0..3 {
@@ -2733,6 +2789,7 @@ fn tessellate_revolved_trimmed(
                 holes,
                 locked_edges,
                 interior_candidates,
+                flip_passes: 24,
                 flip_winding: !band.sr.same_sense,
                 sr: Some(band.sr),
                 mat_id: band.mat_id,
@@ -2853,6 +2910,7 @@ fn tessellate_revolved_trimmed(
                 holes,
                 locked_edges,
                 interior_candidates,
+                flip_passes: 24,
                 flip_winding: orig_area < 0.0,
                 sr: Some(band.sr),
                 mat_id: band.mat_id,
@@ -3150,6 +3208,7 @@ fn tessellate_sphere_face(
             holes,
             locked_edges,
             interior_candidates,
+            flip_passes: 24,
             flip_winding: orig_area < 0.0,
             sr: Some(band.sr),
             mat_id: band.mat_id,
@@ -3915,5 +3974,101 @@ REPRESENTATION_ITEM('') SURFACE() );");
             .map(|f| (mesh.verts[f.verts[1]] - mesh.verts[f.verts[0]]).cross(mesh.verts[f.verts[2]] - mesh.verts[f.verts[0]]).len() / 2.0)
             .sum();
         assert!((area - 95.0).abs() < 1e-9, "expected 100 - 1 - 4, got {area}");
+    }
+
+    /// Area of a `curved_patch` mesh seen along y, its edges that only one face uses, and how far
+    /// the middle of any other edge lies off the curve.
+    fn area_open_edges_and_sag(mesh: &PolyMesh) -> (f64, usize, f64) {
+        let mut area = 0.0;
+        let mut uses: HashMap<(usize, usize), usize> = HashMap::new();
+        for f in &mesh.faces {
+            for (i, &p) in f.verts.iter().enumerate() {
+                let q = f.verts[(i + 1) % f.verts.len()];
+                *uses.entry((p.min(q), p.max(q))).or_insert(0) += 1;
+                if i > 0 && i + 1 < f.verts.len() {
+                    let (o, p, q) = (mesh.verts[f.verts[0]], mesh.verts[p], mesh.verts[q]);
+                    area += ((p - o).cross(q - o).y / 2.0).abs();
+                }
+            }
+        }
+        let sag = uses
+            .iter()
+            .filter(|(_, n)| **n > 1)
+            .map(|(&(p, q), _)| {
+                let mid = (mesh.verts[p] + mesh.verts[q]) * 0.5;
+                (mid.y - mid.x * (10.0 - mid.x) / 6.0).abs()
+            })
+            .fold(0.0, f64::max);
+        (area, uses.values().filter(|&&n| n == 1).count(), sag)
+    }
+
+    /// Up along the wall y = x(10 - x)/6 from x0 to x1 at height z0, and back at height z1.
+    fn curved_patch(x0: f64, x1: f64, z0: f64, z1: f64, n: usize) -> Vec<Vec3> {
+        let at = |i: usize, z: f64| {
+            let x = x0 + (x1 - x0) * i as f64 / n as f64;
+            Vec3::new(x, x * (10.0 - x) / 6.0, z)
+        };
+        (0..=n).map(|i| at(i, z0)).chain((0..=n).rev().map(|i| at(i, z1))).collect()
+    }
+
+    #[test]
+    fn a_window_in_an_extruded_wall_is_cut_as_a_hole() {
+        let start = curved_patch(0.0, 10.0, 0.0, 10.0, 10);
+        let mut window = curved_patch(4.0, 6.0, 3.0, 7.0, 4);
+        window.reverse();
+        // A file may start the outline at any corner: here at a bottom corner, and halfway along the top.
+        for first in [0, 16] {
+            let mut outline = start.clone();
+            outline.rotate_left(first);
+            for flagged in [true, false] {
+                let loops = [(outline.clone(), flagged), (window.clone(), false)];
+                let (area, open, sag) = area_open_edges_and_sag(&extrusion(&loops));
+                assert!((area - 92.0).abs() < 1e-9, "outline from corner {first}: expected 100 - 8, got {area}");
+                assert_eq!(open, outline.len() + window.len(), "only the outline and the window may be open edges");
+                // One step of the outline is itself 0.042 off the curve in its middle.
+                assert!(sag < 0.05, "an edge leaves the curved wall by {sag}");
+            }
+        }
+
+        // Many more steps than the long triangles first cut could be turned in a few passes.
+        let outline = curved_patch(0.0, 10.0, 0.0, 10.0, 100);
+        let mut window = curved_patch(4.0, 6.0, 3.0, 7.0, 31);
+        window.reverse();
+        let (area, _, sag) = area_open_edges_and_sag(&extrusion(&[(outline, true), (window, false)]));
+        assert!((area - 92.0).abs() < 1e-9, "expected 100 - 8, got {area}");
+        assert!(sag < 0.0006, "an edge leaves the curved wall by {sag}");
+    }
+
+    #[test]
+    fn a_window_nearly_as_wide_as_its_wall_is_not_a_rim() {
+        // Ten steps along the bottom and seven along the top, so the outline encloses a little
+        // area seen from its end.
+        let mut outline = curved_patch(0.0, 10.0, 0.0, 10.0, 10)[..11].to_vec();
+        outline.extend_from_slice(&curved_patch(0.0, 10.0, 0.0, 10.0, 7)[8..]);
+        outline.rotate_left(14);
+        let mut window = curved_patch(0.2, 9.8, 1.0, 9.0, 10);
+        window.reverse();
+        let edges = outline.len() + window.len();
+        let (area, open, _) = area_open_edges_and_sag(&extrusion(&[(outline, true), (window, false)]));
+        assert!((area - 23.2).abs() < 1e-9, "expected 100 - 76.8, got {area}");
+        assert_eq!(open, edges, "only the outline and the window may be open edges");
+    }
+
+    #[test]
+    fn a_closed_extruded_wall_still_joins_its_two_rims() {
+        // A profile that is not star-shaped, and a sheet 3000 times longer than it is thick.
+        let c_shape = [(0.0, 0.0), (10.0, 0.0), (10.0, 2.0), (2.0, 2.0), (2.0, 8.0), (10.0, 8.0), (10.0, 10.0), (0.0, 10.0)];
+        let sheet = [(0.0, 0.0), (1200.0, 0.0), (1200.0, 0.4), (0.0, 0.4)];
+        for (profile, side_area) in [(&c_shape[..], 168.0), (&sheet[..], 7202.4)] {
+            let rim = |z: f64| -> Vec<Vec3> { profile.iter().map(|&(x, y)| Vec3::new(x, y, z)).collect() };
+            let mut top = rim(3.0);
+            top.reverse();
+            let mesh = extrusion(&[(rim(0.0), false), (top, false)]);
+            let area: f64 = (0..mesh.faces.len())
+                .flat_map(|fi| mesh.triangulate_face(fi))
+                .map(|[a, b, c]| (mesh.verts[b] - mesh.verts[a]).cross(mesh.verts[c] - mesh.verts[a]).len() / 2.0)
+                .sum();
+            assert!((area - side_area).abs() < 1e-9, "expected {side_area}, got {area}");
+        }
     }
 }

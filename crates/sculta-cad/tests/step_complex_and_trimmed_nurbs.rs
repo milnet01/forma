@@ -260,6 +260,19 @@ fn a_hollow_part_keeps_its_cavity() {
     let name = imported.scene.part_names().into_iter().next().expect("part name");
     let volume = imported.scene.get_part(&name).expect("part mesh").signed_volume();
     assert!((volume - 936.0).abs() < 0.01, "a repeated void was cut twice: {volume}");
+
+    // A shell the file names but lacks is reported, whether it is the cavity or the outside.
+    let outer = start + text[start..].find('#').expect("outer shell reference");
+    let outer_end = outer + text[outer..].find(',').expect("end of the outer reference");
+    for (from, to, left) in [(open + 1, end, 1000.0), (outer, outer_end, 64.0)] {
+        let lacking = format!("{}#999999{}", &text[..from], &text[to..]);
+        let imported = import_step_bytes(lacking.as_bytes()).expect("import with a missing shell");
+        assert!(!imported.is_watertight(), "a missing shell passed for a complete import");
+        assert_eq!(imported.skipped_faces.get("CLOSED_SHELL"), Some(&1));
+        let name = imported.scene.part_names().into_iter().next().expect("part name");
+        let volume = imported.scene.get_part(&name).expect("part mesh").signed_volume();
+        assert!((volume.abs() - left).abs() < 0.01, "expected {left} mm^3 left, got {volume}");
+    }
 }
 
 #[test]
