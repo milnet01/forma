@@ -1609,9 +1609,14 @@ impl Scene {
         )))
     }
 
-    /// Faces held in memory: every part, plus each instance prototype once.
+    /// Faces held in memory: every part, plus each instance prototype once. A mesh that a part and
+    /// its copies share counts once.
     fn stored_faces(&self) -> usize {
-        stored_meshes(&self.parts, &self.instances).map(|m| m.faces.len()).sum()
+        let mut seen = BTreeSet::new();
+        stored_meshes(&self.parts, &self.instances)
+            .filter(|m| seen.insert(Arc::as_ptr(m)))
+            .map(|m| m.faces.len())
+            .sum()
     }
 
     /// Refuse to store `added` more faces for `name`, replacing `replaced`, past the scene budget.
@@ -2759,13 +2764,7 @@ impl Scene {
         let old_set = self.instances.get(&name).map_or(&[][..], Vec::as_slice);
         let replaced = old_set.first().map_or(0, |i| i.mesh.faces.len());
         self.check_stored_budget(&name, proto.faces.len(), replaced)?;
-        let total = self.total_instance_count() - old_set.len() + transforms.len();
-        if self.max_total_instances > 0 && total > self.max_total_instances {
-            return Err(SceneError::OpFailed(format!(
-                "inst '{name}' brings the scene to {total} instances, exceeding safety budget ({}). Use fewer copies or split them over several scenes",
-                self.max_total_instances
-            )));
-        }
+        self.check_instance_budget(&name, transforms.len())?;
         let mut inv = MeshInvariants::compute(&proto);
         if inv.boundary_edges == 0 && inv.signed_volume < 0.0 {
             proto.flip_winding();
@@ -2789,7 +2788,50 @@ impl Scene {
                 Some(s)
             }
         });
-        let arc_proto = Arc::new(proto);
+        self.insert_instance_set(name, Arc::new(proto), transforms, clean_group)
+    }
+
+    /// Place copies of the named part `part` as an instance set that shares its mesh. The
+    /// `transforms` move the part from where it stands.
+    pub fn add_part_copies(
+        &mut self,
+        name: impl Into<String>,
+        part: &str,
+        transforms: Vec<Trs>,
+    ) -> Result<usize, SceneError> {
+        self.require_unperturbed_session()?;
+        let name = name.into();
+        if transforms.is_empty() {
+            return Err(SceneError::OpFailed(format!(
+                "copies '{name}' require at least 1 transform"
+            )));
+        }
+        let mesh = Arc::clone(self.get_part(part)?);
+        self.check_instance_budget(&name, transforms.len())?;
+        self.insert_instance_set(name, mesh, transforms, None)
+    }
+
+    /// Error if replacing the instance set `name` with `count` copies would pass the scene budget.
+    fn check_instance_budget(&self, name: &str, count: usize) -> Result<(), SceneError> {
+        let replaced = self.instances.get(name).map_or(0, Vec::len);
+        let total = self.total_instance_count() - replaced + count;
+        if self.max_total_instances > 0 && total > self.max_total_instances {
+            return Err(SceneError::OpFailed(format!(
+                "inst '{name}' brings the scene to {total} instances, exceeding safety budget ({}). Use fewer copies or split them over several scenes",
+                self.max_total_instances
+            )));
+        }
+        Ok(())
+    }
+
+    /// Store an instance set whose mesh and size are already checked.
+    fn insert_instance_set(
+        &mut self,
+        name: String,
+        mesh: Arc<PolyMesh>,
+        transforms: Vec<Trs>,
+        group: Option<String>,
+    ) -> Result<usize, SceneError> {
         let count = transforms.len();
         let entries: Vec<SceneInstance> = transforms
             .into_iter()
@@ -2800,9 +2842,9 @@ impl Scene {
                 } else {
                     format!("{name}_{i}")
                 },
-                mesh: Arc::clone(&arc_proto),
+                mesh: Arc::clone(&mesh),
                 trs,
-                group: clean_group.clone(),
+                group: group.clone(),
             })
             .collect();
         // Check the actual generated names before replacing any existing set.

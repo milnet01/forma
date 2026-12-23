@@ -1072,21 +1072,34 @@ END-ISO-10303-21;"
     assert!(lost.defect_summary().is_some_and(|note| note.contains("unread placement")));
 }
 
-#[test]
-fn step_import_refuses_an_assembly_past_the_instance_limit() {
-    // Each level places the one below it twice, so the part would have 2^13 copies.
+/// An assembly of a part made of `balls` spheres, each level placing the one below it twice: the
+/// part stands in it 2^`levels` times.
+fn doubled_assembly(levels: usize, balls: usize) -> String {
     let mut step = String::from(
         "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;
 #1=CARTESIAN_POINT('',(0.,0.,0.));
 #2=AXIS2_PLACEMENT_3D('',#1,$,$);
-#3=SPHERICAL_SURFACE('',#2,1.);
-#4=ADVANCED_FACE('',(),#3,.T.);
-#5=CLOSED_SHELL('',(#4));
-#6=MANIFOLD_SOLID_BREP('ball',#5);
-#7=ITEM_DEFINED_TRANSFORMATION('','',#2,#2);
-#100=SHAPE_REPRESENTATION('',(#6,#2),#8);\n",
+#7=ITEM_DEFINED_TRANSFORMATION('','',#2,#2);\n",
     );
-    for level in 101..=113 {
+    let mut faces = Vec::new();
+    for ball in 0..balls {
+        let id = 10 + 4 * ball;
+        step.push_str(&format!(
+            "#{id}=CARTESIAN_POINT('',({}.,0.,0.));\n#{}=AXIS2_PLACEMENT_3D('',#{id},$,$);\n#{}=SPHERICAL_SURFACE('',#{},1.);\n#{}=ADVANCED_FACE('',(),#{},.T.);\n",
+            5 * ball,
+            id + 1,
+            id + 2,
+            id + 1,
+            id + 3,
+            id + 2
+        ));
+        faces.push(format!("#{}", id + 3));
+    }
+    step.push_str(&format!(
+        "#5=CLOSED_SHELL('',({}));\n#6=MANIFOLD_SOLID_BREP('ball',#5);\n#100=SHAPE_REPRESENTATION('',(#6,#2),#8);\n",
+        faces.join(",")
+    ));
+    for level in 101..=100 + levels {
         step.push_str(&format!("#{level}=SHAPE_REPRESENTATION('',(#2),#8);\n"));
         for copy in [1000, 2000] {
             step.push_str(&format!(
@@ -1097,6 +1110,98 @@ fn step_import_refuses_an_assembly_past_the_instance_limit() {
         }
     }
     step.push_str("ENDSEC;\nEND-ISO-10303-21;\n");
-    let err = import_step_bytes(step.as_bytes()).expect_err("too many copies").to_string();
-    assert!(err.contains("4096 copies"), "{err}");
+    step
+}
+
+#[test]
+fn step_import_keeps_the_copies_that_fit_the_scene() {
+    let import = |step: &str| import_step_bytes(step.as_bytes()).expect("import STEP");
+
+    // Within the limits nothing is left out.
+    let small = import(&doubled_assembly(4, 1));
+    assert_eq!(small.scene.total_instance_count(), 15);
+    assert_eq!(small.defect_summary(), None);
+
+    // 2^13 places: the instance limit allows 4,096 copies beside the part itself.
+    let deep = doubled_assembly(13, 1);
+    let many = import(&deep);
+    assert_eq!(many.scene.part_names(), ["ball"]);
+    assert_eq!(many.scene.total_instance_count(), 4096);
+    assert_eq!(many.omitted_copies, 8191 - 4096);
+    let note = many.defect_summary().expect("defect summary");
+    assert!(note.contains("4095 copies of repeated parts left out"), "{note}");
+    many.scene.check_placed_budget().expect("the kept copies can all be exported");
+
+    // More faces per copy: the face limit comes first.
+    let heavy = import(&doubled_assembly(13, 3));
+    let copies = heavy.scene.total_instance_count();
+    let faces = heavy.scene.get_part("ball").expect("part").faces.len();
+    assert!(copies < 4096 && (copies + 1) * faces <= 1_000_000, "{copies} copies of {faces} faces");
+    assert!((copies + 2) * faces > 1_000_000, "one more copy would have fitted");
+    assert_eq!(heavy.omitted_copies, 8191 - copies);
+    heavy.scene.check_placed_budget().expect("the kept copies can all be exported");
+
+    // 2^40 places are counted without being worked out one by one.
+    let endless = import(&doubled_assembly(40, 1));
+    assert_eq!(endless.scene.total_instance_count(), 4096);
+    assert_eq!(endless.omitted_copies, (1 << 40) - 4097);
+
+    // MCP reports the count, convert warns, and import-step is strict about it.
+    let req = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": "cad_import_step", "arguments": { "input": deep } } });
+    let resp = mcp::handle_request(&req).expect("cad_import_step response");
+    let text = resp["result"]["content"][0]["text"].as_str().expect("text result");
+    let body: serde_json::Value = serde_json::from_str(text).expect("JSON result");
+    assert_eq!(body["omitted_copies"], 4095);
+
+    let base = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("cad_omitted_copies_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    std::fs::write(base.join("deep.step"), &deep).unwrap();
+    let strict = std::process::Command::new(env!("CARGO_BIN_EXE_sculta-cad"))
+        .arg("import-step")
+        .arg(base.join("deep.step"))
+        .arg("--json")
+        .output()
+        .expect("run sculta-cad import-step");
+    assert_eq!(strict.status.code(), Some(3));
+    let payload: serde_json::Value = serde_json::from_slice(&strict.stdout).expect("valid JSON");
+    assert_eq!(payload["omitted_copies"], 4095);
+    let opts = sculta_core::ConvertOptions::new();
+    let loaded = sculta_cad::load_cad_conversion(&base.join("deep.step"), None, Dialect::Pipe, &opts)
+        .expect("load for convert");
+    assert!(
+        loaded.warnings.iter().any(|w| w.contains("4095 copies of repeated parts left out")),
+        "{:?}",
+        loaded.warnings
+    );
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn step_import_loads_a_part_with_many_repeats() {
+    let mut step = doubled_assembly(0, 1);
+    let mut links = String::from("#101=SHAPE_REPRESENTATION('',(#2),#8);\n");
+    for i in 0..2000 {
+        let id = 1000 + 4 * i;
+        links.push_str(&format!(
+            "#{id}=CARTESIAN_POINT('',({}.,0.,0.));\n#{}=AXIS2_PLACEMENT_3D('',#{id},$,$);\n#{}=ITEM_DEFINED_TRANSFORMATION('','',#2,#{});\n#{}=(REPRESENTATION_RELATIONSHIP('','',#100,#101)REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#{}));\n",
+            10 * (i + 1),
+            id + 1,
+            id + 2,
+            id + 1,
+            id + 3,
+            id + 2
+        ));
+    }
+    step = step.replace("ENDSEC;\nEND-ISO", &format!("{links}ENDSEC;\nEND-ISO"));
+    let imported = import_step_bytes(step.as_bytes()).expect("import STEP");
+    assert_eq!(imported.defect_summary(), None);
+    let centres: Vec<f64> =
+        imported.scene.placed_nodes().map(|node| node.world_mesh().aabb().center().x).collect();
+    assert_eq!(centres.len(), 2000);
+    for (i, x) in centres.iter().enumerate() {
+        assert!((x - 10.0 * (i + 1) as f64).abs() < 1e-6, "copy {i} stands at x={x}");
+    }
 }

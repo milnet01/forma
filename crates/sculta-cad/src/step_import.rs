@@ -81,6 +81,9 @@ pub struct StepImportedScene {
     /// Names of solids with a placement in the assembly that could not be read. That copy stands
     /// where the rest of its placements put it.
     pub unplaced_parts: Vec<String>,
+    /// Copies of repeated parts left out because the scene's instance or face limit was reached.
+    /// The first copy of every part is always kept.
+    pub omitted_copies: usize,
 }
 
 impl StepImportedScene {
@@ -89,8 +92,8 @@ impl StepImportedScene {
         self.skipped_faces.is_empty() && self.open_parts.is_empty()
     }
 
-    /// One-line description of skipped faces, approximated edges, open parts and unplaced parts,
-    /// `None` for a complete import.
+    /// One-line description of skipped faces, approximated edges, open parts, unplaced parts and
+    /// omitted copies, `None` for a complete import.
     pub fn defect_summary(&self) -> Option<String> {
         let mut notes = Vec::new();
         for (counts, what) in [
@@ -115,6 +118,12 @@ impl StepImportedScene {
                 notes.push(format!("{what}: {}", names.join(", ")));
             }
         }
+        if self.omitted_copies > 0 {
+            notes.push(format!(
+                "{} copies of repeated parts left out at the scene's instance or face limit",
+                self.omitted_copies
+            ));
+        }
         (!notes.is_empty()).then(|| notes.join("; "))
     }
 }
@@ -133,14 +142,13 @@ struct ConicFrame {
 /// Deepest nesting of assemblies that is followed.
 const MAX_ASSEMBLY_DEPTH: usize = 64;
 
-/// The most placements worked out for one import, sub-assemblies included.
-const MAX_PLACEMENTS: usize = 262_144;
+/// The most placements worked out for one representation: a part and as many copies as a scene
+/// holds by default. Further ones are only counted.
+const MAX_REP_PLACEMENTS: usize = 4_097;
 
-fn too_many_copies(limit: usize) -> CadError {
-    CadError::StepParse(format!(
-        "the assembly places more than {limit} copies, exceeding safety budget"
-    ))
-}
+/// The most placements worked out for one import, sub-assemblies included. Past it, each
+/// representation still gets its first one.
+const MAX_PLACEMENTS: usize = MAX_ASSEMBLY_DEPTH * MAX_REP_PLACEMENTS;
 
 /// An axis placement: its origin, z axis and x axis.
 type Frame = (Vec3, Vec3, Vec3);
@@ -162,6 +170,36 @@ fn placement_between(from: Frame, to: Frame) -> Option<Trs> {
     })
 }
 
+fn shift_of(t: &Trs) -> Vec3 {
+    Vec3::new(t.translation[0], t.translation[1], t.translation[2])
+}
+
+/// The move that undoes the rigid move `t`.
+fn undo(t: &Trs) -> Option<Trs> {
+    let turn = t.rotation_mat3();
+    let moved = (shift_of(t), Vec3::Z.mul_mat3(&turn), Vec3::X.mul_mat3(&turn));
+    placement_between(moved, (Vec3::ZERO, Vec3::Z, Vec3::X))
+}
+
+/// Where a representation stands in the model.
+struct Placements {
+    /// At least one; past the limits the rest are only counted.
+    places: Vec<Trs>,
+    count: usize,
+    /// Whether every step on the way could be read.
+    all_read: bool,
+}
+
+impl Placements {
+    fn at_origin(all_read: bool) -> Rc<Self> {
+        Rc::new(Self {
+            places: vec![Trs::IDENTITY],
+            count: 1,
+            all_read,
+        })
+    }
+}
+
 /// How the representations of a file are placed in each other.
 #[derive(Default)]
 struct Assembly {
@@ -169,8 +207,8 @@ struct Assembly {
     same: HashMap<usize, usize>,
     /// A representation → each one that holds it, with its place there if that could be read.
     parents: HashMap<usize, Vec<(usize, Option<Trs>)>>,
-    /// Finished placements in the model, and whether every step on the way could be read.
-    done: HashMap<usize, (Vec<Trs>, bool)>,
+    /// Representations whose placements are worked out.
+    done: HashMap<usize, Rc<Placements>>,
     placed: usize,
 }
 
@@ -194,57 +232,55 @@ impl Assembly {
         }
     }
 
-    /// Every place in the model of a solid that these representations list; at least one.
-    fn solid_placements(&mut self, reps: &[usize]) -> Result<(Vec<Trs>, bool)> {
+    /// Every place in the model of a solid that these representations list; at least one entry.
+    fn solid_placements(&mut self, reps: &[usize]) -> Vec<Rc<Placements>> {
         let mut roots: BTreeSet<usize> = reps.iter().map(|&rep| self.shared(rep)).collect();
         // A representation that nothing holds adds no copy when another one places the solid.
         let held = |rep: &usize| self.parents.contains_key(rep);
         if roots.iter().any(held) {
             roots.retain(held);
         }
-        let mut out = Vec::new();
-        let mut all_read = true;
-        for rep in roots {
-            let (placements, read) = self.placements(rep, 0)?;
-            all_read &= read;
-            out.extend(placements);
+        if roots.is_empty() {
+            return vec![Placements::at_origin(true)];
         }
-        if out.is_empty() {
-            out.push(Trs::IDENTITY);
-        }
-        Ok((out, all_read))
+        roots.into_iter().map(|rep| self.placements(rep, 0)).collect()
     }
 
-    fn placements(&mut self, rep: usize, depth: usize) -> Result<(Vec<Trs>, bool)> {
+    fn placements(&mut self, rep: usize, depth: usize) -> Rc<Placements> {
         let rep = self.shared(rep);
         if let Some(known) = self.done.get(&rep) {
-            return Ok(known.clone());
+            return Rc::clone(known);
         }
         let Some(parents) = self.parents.get(&rep).cloned() else {
-            return Ok((vec![Trs::IDENTITY], true));
+            return Placements::at_origin(true);
         };
         if depth >= MAX_ASSEMBLY_DEPTH {
-            return Ok((vec![Trs::IDENTITY], false));
+            return Placements::at_origin(false);
         }
         // A representation met again above itself ends there.
-        self.done.insert(rep, (vec![Trs::IDENTITY], false));
-        let mut out = Vec::new();
-        let mut all_read = true;
+        self.done.insert(rep, Placements::at_origin(false));
+        let mut out = Placements {
+            places: Vec::new(),
+            count: 0,
+            all_read: true,
+        };
         for (parent, step) in parents {
-            let (above, read) = self.placements(parent, depth + 1)?;
-            self.placed += above.len();
-            if self.placed > MAX_PLACEMENTS {
-                return Err(too_many_copies(MAX_PLACEMENTS));
-            }
-            all_read &= read && step.is_some();
-            for outer in above {
-                let whole = step.map_or(Some(outer), |step| outer.compose(&step));
-                all_read &= whole.is_some();
-                out.push(whole.unwrap_or(outer));
+            let above = self.placements(parent, depth + 1);
+            out.count = out.count.saturating_add(above.count);
+            out.all_read &= above.all_read && step.is_some();
+            let room = (MAX_REP_PLACEMENTS - out.places.len())
+                .min(MAX_PLACEMENTS.saturating_sub(self.placed))
+                .max(usize::from(out.places.is_empty()));
+            for outer in above.places.iter().take(room) {
+                let whole = step.map_or(Some(*outer), |step| outer.compose(&step));
+                out.all_read &= whole.is_some();
+                out.places.push(whole.unwrap_or(*outer));
+                self.placed += 1;
             }
         }
-        self.done.insert(rep, (out.clone(), all_read));
-        Ok((out, all_read))
+        let out = Rc::new(out);
+        self.done.insert(rep, Rc::clone(&out));
+        out
     }
 }
 
@@ -272,7 +308,13 @@ pub fn import_step_bytes(bytes: &[u8]) -> Result<StepImportedScene> {
     let mut skipped_faces = BTreeMap::new();
     let mut open_parts = Vec::new();
     let mut unplaced_parts = Vec::new();
-    let scene = doc.build_scene(&mut skipped_faces, &mut open_parts, &mut unplaced_parts)?;
+    let mut omitted_copies = 0;
+    let scene = doc.build_scene(
+        &mut skipped_faces,
+        &mut open_parts,
+        &mut unplaced_parts,
+        &mut omitted_copies,
+    )?;
     let mut approximated_edges = BTreeMap::new();
     for kind in doc.approximated.into_inner().into_values() {
         *approximated_edges.entry(kind).or_insert(0) += 1;
@@ -284,7 +326,54 @@ pub fn import_step_bytes(bytes: &[u8]) -> Result<StepImportedScene> {
         open_parts,
         approximated_edges,
         unplaced_parts,
+        omitted_copies,
     })
+}
+
+/// Place every further copy of the `repeated` parts as instances that share the part's mesh, as many
+/// as the scene's instance and face limits leave room for. Returns how many were left out.
+fn add_copies(scene: &mut Scene, repeated: &[(String, Vec<Rc<Placements>>)]) -> Result<usize> {
+    // Zero turns a scene limit off.
+    let room = |limit: usize, used: usize| if limit == 0 { usize::MAX } else { limit.saturating_sub(used) };
+    let mut names: BTreeSet<String> = scene.part_names().into_iter().collect();
+    let mut placed_faces: usize = scene.placed_nodes().map(|node| node.mesh.faces.len()).sum();
+    let mut added = 0usize;
+    let mut omitted = 0usize;
+    for (name, placements) in repeated {
+        let faces = scene.get_part(name)?.faces.len();
+        let keep = room(scene.max_total_instances, added)
+            .min(room(scene.max_total_faces, placed_faces) / faces.max(1));
+        // The part's mesh already stands at its first place, so its copies are placed from there.
+        let back = undo(&placements[0].places[0]);
+        let copies: Vec<Trs> = placements
+            .iter()
+            .flat_map(|p| &p.places)
+            .skip(1)
+            .take(keep)
+            .filter_map(|place| place.compose(&back?))
+            .collect();
+        let count = placements.iter().fold(0usize, |n, p| n.saturating_add(p.count));
+        omitted = omitted.saturating_add(count - 1 - copies.len());
+        if copies.is_empty() {
+            continue;
+        }
+        added += copies.len();
+        placed_faces += copies.len() * faces;
+
+        let mut set = format!("{name}_copy");
+        for n in 2.. {
+            // The set's own name and those its members get.
+            let mut new: Vec<String> = (0..copies.len()).map(|i| format!("{set}_{i}")).collect();
+            new.push(set.clone());
+            if new.iter().all(|node| !names.contains(node)) {
+                names.extend(new);
+                break;
+            }
+            set = format!("{name}_copy{n}");
+        }
+        scene.add_part_copies(set, name, copies)?;
+    }
+    Ok(omitted)
 }
 
 /// The most characters kept of a name in the file.
@@ -713,6 +802,7 @@ impl ParsedStep {
         skipped_faces: &mut BTreeMap<String, usize>,
         open_parts: &mut Vec<String>,
         unplaced_parts: &mut Vec<String>,
+        omitted_copies: &mut usize,
     ) -> Result<Scene> {
         let item_colors = self.extract_item_colors();
         let mut scene = Scene::new();
@@ -731,9 +821,7 @@ impl ParsedStep {
             }
         }
         let mut assembly = self.assembly(&reps, &contexts);
-        // Every copy of a solid after its first, as instances that share one mesh.
-        let mut copies: Vec<(String, PolyMesh, Vec<Trs>)> = Vec::new();
-        let mut copy_count = 0usize;
+        let mut repeated: Vec<(String, Vec<Rc<Placements>>)> = Vec::new();
         for (&msb_id, ent) in &self.entities {
             if ent.kind != "MANIFOLD_SOLID_BREP" && ent.kind != "BREP_WITH_VOIDS" {
                 continue;
@@ -755,13 +843,9 @@ impl ParsedStep {
             for &(shell_id, _) in &shells {
                 solid_faces.extend(self.shell_faces(shell_id));
             }
-            let (mut placements, all_read) =
-                assembly.solid_placements(solid_reps.get(&msb_id).map_or(&[][..], Vec::as_slice))?;
-            let first = placements.remove(0);
-            copy_count += placements.len();
-            if scene.max_total_instances > 0 && copy_count > scene.max_total_instances {
-                return Err(too_many_copies(scene.max_total_instances));
-            }
+            let placements =
+                assembly.solid_placements(solid_reps.get(&msb_id).map_or(&[][..], Vec::as_slice));
+            let first = placements[0].places[0];
             let units = solid_contexts
                 .get(&msb_id)
                 .and_then(|ctx| contexts.get(ctx))
@@ -782,38 +866,22 @@ impl ParsedStep {
                 open_parts.push(name);
                 continue;
             }
-            if !all_read {
+            if placements.iter().any(|p| !p.all_read) {
                 unplaced_parts.push(name.clone());
             }
-            if !placements.is_empty() {
-                copies.push((name.clone(), mesh.clone(), placements));
+            if placements.len() > 1 || placements[0].count > 1 {
+                repeated.push((name.clone(), placements));
             }
             if !first.is_identity() {
                 mesh.rotate_mat3(&first.rotation_mat3());
-                mesh.translate(Vec3::new(
-                    first.translation[0],
-                    first.translation[1],
-                    first.translation[2],
-                ));
+                mesh.translate(shift_of(&first));
             }
             if !scene.set_part(&name, mesh)?.is_valid_solid() {
                 open_parts.push(name);
             }
             added += 1;
         }
-        for (name, mesh, placements) in copies {
-            let mut set = format!("{name}_copy");
-            for n in 2.. {
-                // The names `add_instances` gives the copies.
-                let taken = scene.get_part(&set).is_ok()
-                    || (0..placements.len()).any(|i| scene.get_part(&format!("{set}_{i}")).is_ok());
-                if !taken {
-                    break;
-                }
-                set = format!("{name}_copy{n}");
-            }
-            scene.add_instances(set, mesh, placements, None)?;
-        }
+        *omitted_copies = add_copies(&mut scene, &repeated)?;
 
         if added == 0 {
             for (&id, ent) in &self.entities {

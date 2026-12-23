@@ -233,3 +233,15 @@ fn a_rollback_keeps_the_warning_of_a_dropped_checkpoint() {
     .expect("edit");
     assert!(s.eval_warnings.iter().any(|w| w.contains("checkpoint(s) c0:")), "{:?}", s.eval_warnings);
 }
+
+#[test]
+fn copies_of_a_part_share_its_mesh_in_the_budget() {
+    let mut s = Scene::new();
+    s.set_part("base", cube()).expect("part");
+    s.max_total_faces = cube().faces.len();
+    s.max_total_instances = 5;
+    s.add_part_copies("copy", "base", row(5, 3.0)).expect("the copies store no more faces");
+    assert_eq!(s.total_instance_count(), 5);
+    assert!(s.add_part_copies("more", "base", row(1, 3.0)).is_err(), "the instance limit still holds");
+    assert!(s.add_part_copies("copy", "none", row(1, 3.0)).is_err(), "an unknown part");
+}

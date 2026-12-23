@@ -261,6 +261,7 @@ fn cmd_import_step(args: &[String]) -> std::result::Result<ExitCode, CliErr> {
             "approximated_edges": imported.approximated_edges,
             "unplaced_parts": imported.unplaced_parts,
             "copies": copies,
+            "omitted_copies": imported.omitted_copies,
             "exported": exported.as_ref().map(|(p, b)| json!({ "out": p, "bytes": b }))
         });
         println!(
