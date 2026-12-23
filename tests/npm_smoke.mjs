@@ -1471,6 +1471,26 @@ section(flange, 0.0)
     Array.isArray(warnErrParsed.warnings) && warnErrParsed.warnings.some((w) => w.includes("holds a list of meshes")),
     warnErrJson.stdout
   );
+  // text3d() reads a font from disk in both npm tools. The file is no real font, so a font error
+  // proves that it was read.
+  writeFileSync(join(rootDir, "f.ttf"), "not a font");
+  writeFileSync(join(outsideDir, "f.ttf"), "not a font");
+  for (const code of ['t = text3d("Ab", font="f.ttf")', 't = text3d("A, b", 1, 0.1, "f.ttf")']) {
+    const run = spawnSync(process.execPath, [join(ROOT, "bin", "sculta.mjs"), "eval"], { cwd: rootDir, input: code, encoding: "utf-8" });
+    assert.equal(run.status, 1, run.stdout);
+    assert.match(run.stderr, /font/);
+    assert.doesNotMatch(run.stderr, /sandboxed mode/);
+  }
+  const fontReqs = ["f.ttf", "../outside/f.ttf"].map((font, i) => ({
+    jsonrpc: "2.0", id: i + 1, method: "tools/call", params: { name: "eval", arguments: { code: `t = text3d("Ab", font="${font}")` } },
+  }));
+  const fontRun = spawnSync(process.execPath, [join(ROOT, "bin", "sculta-mcp.mjs"), "--root", rootDir], {
+    cwd: rootDir, input: fontReqs.map((r) => JSON.stringify(r)).join("\n") + "\n", encoding: "utf-8",
+    env: { ...process.env, SCULTA_MCP_ROOT: "", SCULTA_MCP_LOG: "" },
+  });
+  const fontTexts = fontRun.stdout.trim().split("\n").map((l) => JSON.parse(l).result.content[0].text);
+  assert.doesNotMatch(fontTexts[0], /sandboxed mode/);
+  assert.match(fontTexts[1], /outside the allowed --root/);
   console.log("PASS 7/7: MCP --root refuses blank and missing roots (exit 2), '..' after a missing folder or a symlink, a .blend written outside the root, and relative paths from outside the root");
 } finally {
   rmSync(tmp, { recursive: true, force: true });

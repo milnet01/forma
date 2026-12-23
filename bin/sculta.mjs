@@ -47,6 +47,12 @@ function unescapePipeString(raw) {
   });
 }
 
+// The font of text3d(): font="…", or the fourth argument after a quoted text, a size and a depth.
+const FONT_ARGS = [
+  /\bfont\s*=\s*(["'])(?<path>(?:\\.|(?!\1)[^\\\r\n])+)\1/g,
+  /\btext(?:3d)?\s*\(\s*(["'])(?:\\.|(?!\1)[^\\])*\1\s*,[^,"'()=]*,[^,"'()=]*,\s*(["'])(?<path>(?:\\.|(?!\2)[^\\\r\n])+)\2/g,
+];
+
 async function preloadLocalAssets(session, code, seen = new Set(), depth = 0) {
   if (depth > 8) return;
   const cleaned = stripPipeComments(code);
@@ -67,6 +73,17 @@ async function preloadLocalAssets(session, code, seen = new Set(), depth = 0) {
       }
     } catch {
       // Let Sculta's own load()/include() report missing/invalid files cleanly
+    }
+  }
+  for (const m of FONT_ARGS.flatMap((re) => [...cleaned.matchAll(re)])) {
+    const key = unescapePipeString(m.groups.path).trim();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    try {
+      const info = await stat(key);
+      if (info.isFile() && info.size <= MAX_IMPORT_BYTES) session.insertAsset(key, await readFile(key));
+    } catch {
+      // Let text3d() report a missing or invalid font
     }
   }
 }
