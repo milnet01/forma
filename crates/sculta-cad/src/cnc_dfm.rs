@@ -13,10 +13,13 @@ use crate::{CadError, Result};
 use sculta_core::analytic::AnalyticSurface;
 use sculta_core::bvh4::Bvh4;
 use sculta_core::features::extract_features;
+use sculta_core::instancing::Trs;
 use sculta_core::invariants::MeshInvariants;
 use sculta_core::math::{Aabb, Vec3};
 use sculta_core::{PolyMesh, Scene, Unit};
 use serde::Serialize;
+use std::collections::BTreeSet;
+use std::sync::Arc;
 
 /// Supported CNC machine classes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -553,18 +556,29 @@ pub fn audit_cnc_mesh(part_name: &str, mesh: &PolyMesh, opts: CncOptions) -> Res
     })
 }
 
-/// Audit all non-empty parts of a [`Scene`], scaling from `scene.unit` to millimetres automatically
-/// unless overridden via `opts.scale_to_mm`.
+/// Audit all non-empty parts and instances of a [`Scene`], scaling from `scene.unit` to millimetres automatically
+/// unless overridden via `opts.scale_to_mm`. Copies that share a mesh and a size are one job to
+/// machine, so they are audited once, under the name of the first.
 pub fn audit_cnc_scene(scene: &Scene, mut opts: CncOptions) -> Result<Vec<CncReport>> {
     if (opts.scale_to_mm - 1.0).abs() <= 1e-12 && scene.unit != Unit::Millimeter {
         opts.scale_to_mm = scene.unit.meters_per_unit() * 1000.0;
     }
     let mut reports = Vec::new();
-    for name in scene.part_names() {
-        if let Ok(part) = scene.get_part(&name) {
-            if !part.verts.is_empty() && !part.faces.is_empty() {
-                reports.push(audit_cnc_mesh(&name, part, opts)?);
-            }
+    let mut audited = BTreeSet::new();
+    for node in scene.placed_nodes() {
+        if node.mesh.verts.is_empty() || node.mesh.faces.is_empty() {
+            continue;
+        }
+        let scale = node.trs.scale;
+        if !audited.insert((Arc::as_ptr(node.mesh), scale.map(f64::to_bits))) {
+            continue;
+        }
+        if scale == Trs::IDENTITY.scale {
+            reports.push(audit_cnc_mesh(node.name, node.mesh, opts)?);
+        } else {
+            let mut mesh = PolyMesh::clone(node.mesh);
+            mesh.scale(Vec3::new(scale[0], scale[1], scale[2]));
+            reports.push(audit_cnc_mesh(node.name, &mesh, opts)?);
         }
     }
     if reports.is_empty() {

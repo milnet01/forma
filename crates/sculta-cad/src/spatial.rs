@@ -8,9 +8,12 @@
 
 use crate::{CadError, Result};
 use sculta_core::analytic::AnalyticSurface;
-use sculta_core::math::Vec3;
+use sculta_core::instancing::{SceneExportNode, Trs};
+use sculta_core::math::{Aabb, Vec3};
 use sculta_core::{PolyMesh, Scene};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
+use std::sync::Arc;
 
 /// Classified geometric surface at a probed point.
 #[derive(Debug, Clone, Serialize)]
@@ -103,23 +106,60 @@ pub struct AnchorCheckResult {
     pub message: String,
 }
 
-/// Probe the closest surface across an entire [`Scene`] to `query_point`.
+/// A node's mesh where it stands, with its analytic surfaces moved along (unlike
+/// [`SceneExportNode::world_mesh`], which leaves them).
+fn placed_mesh<'a>(node: &SceneExportNode<'a>) -> Cow<'a, PolyMesh> {
+    if node.trs.is_identity() {
+        return Cow::Borrowed(node.mesh.as_ref());
+    }
+    let mut mesh = PolyMesh::clone(node.mesh);
+    let Trs { translation: [x, y, z], scale, .. } = node.trs;
+    if scale != Trs::IDENTITY.scale {
+        mesh.scale(Vec3::new(scale[0], scale[1], scale[2]));
+    }
+    mesh.rotate_mat3(&node.trs.rotation_mat3());
+    mesh.translate(Vec3::new(x, y, z));
+    Cow::Owned(mesh)
+}
+
+/// Distance from `q` to the box, 0 inside it.
+fn distance_to_box(bounds: &Aabb, q: Vec3) -> f64 {
+    let gap = |lo: f64, hi: f64, v: f64| (lo - v).max(v - hi).max(0.0);
+    Vec3::new(
+        gap(bounds.min.x, bounds.max.x, q.x),
+        gap(bounds.min.y, bounds.max.y, q.y),
+        gap(bounds.min.z, bounds.max.z, q.z),
+    )
+    .len()
+}
+
+/// Probe the closest surface across an entire [`Scene`], instances included, to `query_point`.
 pub fn probe_scene_surface(
     scene: &Scene,
     query_point: [f64; 3],
     part_filter: Option<&str>,
 ) -> Result<SurfaceProbeResult> {
     let mut best: Option<SurfaceProbeResult> = None;
-    for name in scene.part_names() {
-        if let Some(filter) = part_filter {
-            if name != filter {
-                continue;
-            }
-        }
-        let Ok(mesh) = scene.get_part(&name) else {
+    let q = Vec3::new(query_point[0], query_point[1], query_point[2]);
+    // The members of an instance set follow each other and share one mesh.
+    let mut last_bounds: Option<(&Arc<PolyMesh>, Aabb)> = None;
+    for node in scene.placed_nodes() {
+        if part_filter.is_some_and(|filter| filter != node.name) {
             continue;
+        }
+        let local = match last_bounds {
+            Some((mesh, bounds)) if Arc::ptr_eq(mesh, node.mesh) => bounds,
+            _ => node.mesh.aabb(),
         };
-        if let Ok(hit) = probe_mesh_surface(&name, mesh, query_point) {
+        last_bounds = Some((node.mesh, local));
+        // Copying a mesh to its place costs far more than ruling its box out.
+        let too_far = best.as_ref().is_some_and(|prev| {
+            distance_to_box(&node.trs.transform_aabb(local), q) > prev.distance
+        });
+        if too_far {
+            continue;
+        }
+        if let Ok(hit) = probe_mesh_surface(node.name, &placed_mesh(&node), query_point) {
             let replace = match &best {
                 None => true,
                 Some(prev) => hit.distance < prev.distance,

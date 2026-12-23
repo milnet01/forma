@@ -1223,3 +1223,77 @@ fn step_import_loads_a_part_with_many_repeats() {
         assert!((x - 10.0 * (i + 1) as f64).abs() < 1e-6, "copy {i} stands at x={x}");
     }
 }
+
+/// STEP text for a ball of radius 0.5 around (1, 2, 3) in the component representation #10, plus
+/// `links`. Offered to place it: #30, an axis of the component at (1, 0, 0); #31 at (10, 0, 0) in
+/// the assembly #11, turned so that x points along y; and #32 at (0, 0, 100) in the outer assembly
+/// #12, turned so that z points along x and x along y.
+fn placed_ball(links: &str) -> sculta_cad::StepImportedScene {
+    let step = format!(
+        "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;
+#1=CARTESIAN_POINT('',(0.,0.,0.));
+#2=AXIS2_PLACEMENT_3D('',#1,$,$);
+#3=CARTESIAN_POINT('',(1.,2.,3.));
+#4=AXIS2_PLACEMENT_3D('',#3,$,$);
+#5=SPHERICAL_SURFACE('',#4,0.5);
+#6=ADVANCED_FACE('',(),#5,.T.);
+#7=CLOSED_SHELL('',(#6));
+#8=MANIFOLD_SOLID_BREP('ball',#7);
+#10=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#8,#30),#9);
+#11=SHAPE_REPRESENTATION('',(#2,#31),#9);
+#12=SHAPE_REPRESENTATION('',(#32),#9);
+#20=DIRECTION('',(0.,0.,1.));
+#21=DIRECTION('',(0.,1.,0.));
+#22=DIRECTION('',(1.,0.,0.));
+#23=CARTESIAN_POINT('',(1.,0.,0.));
+#24=CARTESIAN_POINT('',(10.,0.,0.));
+#25=CARTESIAN_POINT('',(0.,0.,100.));
+#30=AXIS2_PLACEMENT_3D('',#23,#20,#22);
+#31=AXIS2_PLACEMENT_3D('',#24,#20,#21);
+#32=AXIS2_PLACEMENT_3D('',#25,#22,#21);
+{links}
+ENDSEC;\nEND-ISO-10303-21;\n"
+    );
+    import_step_bytes(step.as_bytes()).expect("import STEP")
+}
+
+/// A relationship `#id` that places one representation in another by two axes.
+fn placing(id: usize, reps: &str, axes: &str) -> String {
+    format!(
+        "#{id}=(REPRESENTATION_RELATIONSHIP('','',{reps})REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#{0})SHAPE_REPRESENTATION_RELATIONSHIP());
+#{0}=ITEM_DEFINED_TRANSFORMATION('','',{axes});\n",
+        id + 1
+    )
+}
+
+fn assert_centre(imported: &sculta_cad::StepImportedScene, expected: Vec3, what: &str) {
+    assert_eq!(imported.defect_summary(), None, "{what}");
+    let centre = imported.scene.get_part("ball").expect("part").aabb().center();
+    assert!((centre - expected).len() < 1e-6, "{what}: {centre:?}, not {expected:?}");
+}
+
+#[test]
+fn probe_and_cnc_check_cover_the_copies() {
+    // One ball at home and one placed at (8, 0, 3).
+    let links = [placing(40, "#10,#11", "#2,#2"), placing(50, "#10,#11", "#30,#31")].concat();
+    let mut scene = placed_ball(&links).scene;
+    assert_eq!(scene.total_instance_count(), 1);
+    let near = |v: [f64; 3], x: f64, y: f64, z: f64| (Vec3::new(v[0], v[1], v[2]) - Vec3::new(x, y, z)).len() < 1e-6;
+    for (query, part, x, y) in [([1.0, 2.0, 9.0], "ball", 1.0, 2.0), ([8.0, 0.0, 9.0], "ball_copy", 8.0, 0.0)] {
+        let hit = probe_scene_surface(&scene, query, None).expect("probe");
+        assert_eq!(hit.part, part);
+        assert!(near(hit.closest_point, x, y, 3.5), "{:?}", hit.closest_point);
+        match hit.surface {
+            ProbedSurfaceKind::Sphere { center, .. } => assert!(near(center, x, y, 3.0), "{center:?}"),
+            other => panic!("not a sphere: {other:?}"),
+        }
+    }
+
+    // The copy is the same job as the part. A set with a mesh of its own is one more.
+    let audit = |scene: &Scene| audit_cnc_scene(scene, CncOptions::default()).expect("audit").len();
+    assert_eq!(audit(&scene), 1);
+    let pin = sculta_core::primitives::make_box(1.0, 1.0, 5.0, 1);
+    let places = [20.0, 30.0, 40.0].map(|x| sculta_core::instancing::Trs::from_translation(Vec3::new(x, 0.0, 0.0)));
+    scene.add_instances("pin", pin, places.to_vec(), None).expect("instances");
+    assert_eq!(audit(&scene), 2);
+}
