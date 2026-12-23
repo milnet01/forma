@@ -378,7 +378,7 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: fix.
   Source: fork-survey-2026-12-08.
 
-- 📋 [FORMA-0026] **Take the scene part and face caps from upstream PR #270 when upstream decides.**
+- ✅ [FORMA-0026] **Take the scene part and face caps from upstream PR #270 when upstream decides.**
   Caps on parts and faces per scene stop a script from using all the
   memory. The Blender bridge part of #270 is FORMA-0009; the rest
   clashes with our --root work.
@@ -386,6 +386,10 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   cannot "merge"; the PR head is still fetchable (refs/pull/N/head).
   Port only the scene part and face caps from #270 now; upstream will
   not decide on a PR.
+  Done on the fork (265454e6): 1,000,000 faces and 4,096 instances per
+  scene, half that on the HTTP server. Shared copies count only where they
+  are unpacked. Not covered: a cap on the number of tiny parts, and undo
+  snapshots.
   **Layman:** Stops one runaway model script from freezing the computer.
   Kind: security.
   Source: fork-survey-2026-12-08.
