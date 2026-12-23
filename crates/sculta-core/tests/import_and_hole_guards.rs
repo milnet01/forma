@@ -2,7 +2,7 @@
 //! imported file is size-capped and reads side files only from its own folder.
 
 use sculta_core::curves::make_extrude_2d_with_holes;
-use sculta_core::import::import_mesh_bytes;
+use sculta_core::import::{import_mesh_bytes, read_wrl_parts};
 use sculta_core::invariants::MeshInvariants;
 use sculta_core::ops::shell_solid;
 use sculta_core::primitives::make_gear;
@@ -107,4 +107,181 @@ fn gltf_side_files_are_read_only_from_the_model_folder() {
     let err = load("away.bin").expect_err("the file is outside the model's folder");
     assert!(err.contains("must stay in the model's folder"), "{err}");
     let _ = std::fs::remove_dir_all(&base);
+}
+
+/// A ZIP of stored entries; the central directory lists each of `listed` as (entry, name).
+fn stored_zip(entries: &[(&str, &[u8])], listed: &[(usize, &str)]) -> Vec<u8> {
+    let crc32 = |data: &[u8]| {
+        let mut crc = 0xFFFF_FFFFu32;
+        for &b in data {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                crc = (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg());
+            }
+        }
+        !crc
+    };
+    let u16le = |out: &mut Vec<u8>, v: u16| out.extend_from_slice(&v.to_le_bytes());
+    let u32le = |out: &mut Vec<u8>, v: u32| out.extend_from_slice(&v.to_le_bytes());
+    let mut zip = Vec::new();
+    let mut offsets = Vec::new();
+    for &(name, data) in entries {
+        offsets.push(zip.len() as u32);
+        u32le(&mut zip, 0x0403_4B50);
+        for v in [20u16, 0, 0, 0, 0] {
+            u16le(&mut zip, v);
+        }
+        for v in [crc32(data), data.len() as u32, data.len() as u32] {
+            u32le(&mut zip, v);
+        }
+        u16le(&mut zip, name.len() as u16);
+        u16le(&mut zip, 0);
+        zip.extend_from_slice(name.as_bytes());
+        zip.extend_from_slice(data);
+    }
+    let mut dir = Vec::new();
+    for &(i, name) in listed {
+        let data = entries[i].1;
+        u32le(&mut dir, 0x0201_4B50);
+        for v in [20u16, 20, 0, 0, 0, 0] {
+            u16le(&mut dir, v);
+        }
+        for v in [crc32(data), data.len() as u32, data.len() as u32] {
+            u32le(&mut dir, v);
+        }
+        for v in [name.len() as u16, 0, 0, 0, 0] {
+            u16le(&mut dir, v);
+        }
+        u32le(&mut dir, 0);
+        u32le(&mut dir, offsets[i]);
+        dir.extend_from_slice(name.as_bytes());
+    }
+    let (dir_off, dir_len) = (zip.len() as u32, dir.len() as u32);
+    zip.extend_from_slice(&dir);
+    u32le(&mut zip, 0x0605_4B50);
+    for v in [0u16, 0, listed.len() as u16, listed.len() as u16] {
+        u16le(&mut zip, v);
+    }
+    u32le(&mut zip, dir_len);
+    u32le(&mut zip, dir_off);
+    u16le(&mut zip, 0);
+    zip
+}
+
+fn three_mf(resources: &str, build: &str) -> Vec<u8> {
+    let model = format!(
+        r#"<model unit="millimeter"><resources>{resources}</resources><build>{build}</build></model>"#
+    );
+    let name = "3D/3dmodel.model";
+    stored_zip(&[(name, model.as_bytes())], &[(0, name)])
+}
+
+/// Object 1: a tetrahedron, its four triangles written `repeat` times.
+fn tetrahedron_object(repeat: usize) -> String {
+    let tris = concat!(
+        r#"<triangle v1="0" v2="2" v3="1"/><triangle v1="0" v2="1" v3="3"/>"#,
+        r#"<triangle v1="1" v2="2" v3="3"/><triangle v1="0" v2="3" v3="2"/>"#,
+    )
+    .repeat(repeat);
+    format!(
+        concat!(
+            r#"<object id="1"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/>"#,
+            r#"<vertex x="0" y="1" z="0"/><vertex x="0" y="0" z="1"/></vertices>"#,
+            r#"<triangles>{}</triangles></mesh></object>"#,
+        ),
+        tris
+    )
+}
+
+fn import_error(bytes: &[u8], ext: &str) -> String {
+    import_mesh_bytes(bytes, ext).expect_err("the file is refused")
+}
+
+#[test]
+fn svg_numbers_after_a_close_command_are_skipped() {
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0H4V4Z5 6"/></svg>"#;
+    import_mesh_bytes(svg.as_bytes(), "svg").expect("the closed outline still loads");
+}
+
+#[test]
+fn threemf_placements_are_limited() {
+    let mut nested = tetrahedron_object(1);
+    for id in 2..10 {
+        let one = format!(r#"<component objectid="{}"/>"#, id - 1).repeat(4);
+        nested.push_str(&format!(r#"<object id="{id}"><components>{one}</components></object>"#));
+    }
+    let err = import_error(&three_mf(&nested, r#"<item objectid="9"/>"#), "3mf");
+    assert!(err.contains("16384"), "{err}");
+
+    let items = r#"<item objectid="1"/>"#.repeat(201);
+    let err = import_error(&three_mf(&tetrahedron_object(250), &items), "3mf");
+    assert!(err.contains("max face budget (200000)"), "{err}");
+}
+
+#[test]
+fn ply_element_counts_are_limited() {
+    let head = "ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\n\
+                property float z\nelement face 1\nproperty list uchar int vertex_indices\n";
+    let body = "end_header\n0 0 0\n1 0 0\n0 1 0\n3 0 1 2\n";
+    let huge = format!("{head}element junk 18446744073709551615\nproperty uchar q\n{body}");
+    import_mesh_bytes(huge.as_bytes(), "ply").expect("the listed lines are all there is");
+
+    let twice = format!("{head}element vertex 3\n{body}");
+    let err = import_error(twice.as_bytes(), "ply");
+    assert!(err.contains("more than one 'vertex'"), "{err}");
+
+    let mut binary = head.replace("ascii", "binary_little_endian").into_bytes();
+    binary.extend_from_slice(b"element junk 18446744073709551615\nend_header\n");
+    for v in [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] {
+        binary.extend_from_slice(&v.to_le_bytes());
+    }
+    binary.push(3);
+    for i in [0i32, 1, 2] {
+        binary.extend_from_slice(&i.to_le_bytes());
+    }
+    import_mesh_bytes(&binary, "ply").expect("an element with no properties takes no bytes");
+}
+
+#[test]
+fn dae_instances_share_one_face_budget() {
+    let triangles = "0 1 2 ".repeat(1000);
+    let instances = r##"<instance_geometry url="#g"/>"##.repeat(201);
+    let dae = format!(
+        concat!(
+            r##"<COLLADA><library_geometries><geometry id="g"><mesh>"##,
+            r##"<source id="p"><float_array count="9">0 0 0 1 0 0 0 1 0</float_array></source>"##,
+            r##"<vertices id="v"><input semantic="POSITION" source="#p"/></vertices>"##,
+            r##"<triangles><input semantic="VERTEX" source="#v" offset="0"/><p>{}</p></triangles>"##,
+            r##"</mesh></geometry></library_geometries><library_visual_scenes><visual_scene>"##,
+            r##"<node>{}</node></visual_scene></library_visual_scenes></COLLADA>"##,
+        ),
+        triangles, instances
+    );
+    let err = import_error(dae.as_bytes(), "dae");
+    assert!(err.contains("max face budget (200000)"), "{err}");
+}
+
+#[test]
+fn fbx_child_nodes_stay_inside_their_parent() {
+    let mut fbx = b"Kaydara FBX Binary  \0\x1a\0".to_vec();
+    fbx.extend_from_slice(&7400u32.to_le_bytes());
+    // A parent ending at byte 55 holding a child that claims to end at byte 68.
+    for end in [55u32, 68] {
+        for v in [end, 0, 0] {
+            fbx.extend_from_slice(&v.to_le_bytes());
+        }
+        fbx.extend_from_slice(&[1, b'A']);
+    }
+    fbx.resize(80, 0);
+    let err = import_error(&fbx, "fbx");
+    assert!(err.contains("end offset out of bounds"), "{err}");
+}
+
+#[test]
+fn wrl_unbracketed_child_is_read_once() {
+    let shape = "children Shape { geometry IndexedFaceSet { \
+                 coord Coordinate { point [ 0 0 0, 1 0 0, 0 1 0 ] } coordIndex [ 0 1 2 -1 ] } }";
+    let wrl = format!("#VRML V2.0 utf8\nTransform {{ {shape} {shape} }}");
+    let parts = read_wrl_parts(wrl.as_bytes(), true).expect("two shapes");
+    assert_eq!(parts.len(), 2);
 }

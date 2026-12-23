@@ -1310,6 +1310,8 @@ fn parse_svg_path(d: &str, xf: SvgXf) -> Vec<Vec<(f64, f64)>> {
             }
             b'Z' | b'z' => {
                 cur = start_pt;
+                // Z takes no numbers: forget it, so anything that follows is skipped over.
+                cmd = 0;
                 prev_cubic_ctrl = None;
                 prev_quad_ctrl = None;
                 if cur_loop.len() >= 3 {

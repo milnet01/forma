@@ -269,7 +269,13 @@ impl WrlParser {
         out
     }
 
-    fn parse_nodes(&mut self, xf: [[f64; 4]; 4], depth: usize) -> Result<(), String> {
+    /// Parse nodes up to the closing bracket, or only the first one when `single`.
+    fn parse_nodes(
+        &mut self,
+        xf: [[f64; 4]; 4],
+        depth: usize,
+        single: bool,
+    ) -> Result<(), String> {
         if depth > 64 {
             return Err("VRML scene exceeds max nesting depth".into());
         }
@@ -285,40 +291,45 @@ impl WrlParser {
                     self.pos -= 1;
                     self.skip_balanced(WrlTok::LBracket, WrlTok::RBracket);
                 }
-                WrlTok::Word(w) => match w.as_str() {
-                    "DEF" => {
-                        if let Some(WrlTok::Word(name)) = self.next() {
-                            pending_def = Some(name);
+                WrlTok::Word(w) => {
+                    match w.as_str() {
+                        "DEF" => {
+                            if let Some(WrlTok::Word(name)) = self.next() {
+                                pending_def = Some(name);
+                            }
+                        }
+                        "Transform" => {
+                            let _ = pending_def.take();
+                            if self.peek() == Some(&WrlTok::LBrace) {
+                                self.parse_transform(xf, depth + 1)?;
+                            }
+                        }
+                        "Group" => {
+                            let _ = pending_def.take();
+                            if self.peek() == Some(&WrlTok::LBrace) {
+                                self.parse_transform(xf, depth + 1)?;
+                            }
+                        }
+                        "Shape" => {
+                            let name = pending_def.take().unwrap_or_else(|| "shape".into());
+                            if self.peek() == Some(&WrlTok::LBrace) {
+                                self.parse_shape(&name, xf)?;
+                            }
+                        }
+                        "IndexedFaceSet" => {
+                            let name = pending_def.take().unwrap_or_else(|| "mesh".into());
+                            if self.peek() == Some(&WrlTok::LBrace) {
+                                self.parse_ifs(&name, xf, None)?;
+                            }
+                        }
+                        _ => {
+                            pending_def = None;
                         }
                     }
-                    "Transform" => {
-                        let _ = pending_def.take();
-                        if self.peek() == Some(&WrlTok::LBrace) {
-                            self.parse_transform(xf, depth + 1)?;
-                        }
+                    if single && w != "DEF" {
+                        break;
                     }
-                    "Group" => {
-                        let _ = pending_def.take();
-                        if self.peek() == Some(&WrlTok::LBrace) {
-                            self.parse_transform(xf, depth + 1)?;
-                        }
-                    }
-                    "Shape" => {
-                        let name = pending_def.take().unwrap_or_else(|| "shape".into());
-                        if self.peek() == Some(&WrlTok::LBrace) {
-                            self.parse_shape(&name, xf)?;
-                        }
-                    }
-                    "IndexedFaceSet" => {
-                        let name = pending_def.take().unwrap_or_else(|| "mesh".into());
-                        if self.peek() == Some(&WrlTok::LBrace) {
-                            self.parse_ifs(&name, xf, None)?;
-                        }
-                    }
-                    _ => {
-                        pending_def = None;
-                    }
-                },
+                }
             }
         }
         Ok(())
@@ -329,7 +340,8 @@ impl WrlParser {
         let mut trans = [0.0f64; 3];
         let mut rot = [0.0f64, 0.0, 1.0, 0.0];
         let mut scale = [1.0f64; 3];
-        let mut child_starts: Vec<usize> = Vec::new();
+        // Where each `children` field starts, and whether it is one unbracketed node.
+        let mut child_starts: Vec<(usize, bool)> = Vec::new();
 
         while let Some(tok) = self.next() {
             match tok {
@@ -361,11 +373,11 @@ impl WrlParser {
                     }
                     "children" => {
                         if self.peek() == Some(&WrlTok::LBracket) {
-                            child_starts.push(self.pos + 1);
+                            child_starts.push((self.pos + 1, false));
                             self.skip_balanced(WrlTok::LBracket, WrlTok::RBracket);
                         } else if matches!(self.peek(), Some(WrlTok::Word(_))) {
                             // Single unbracketed child node: `children Shape { ... }` or `children DEF X Shape { ... }`
-                            child_starts.push(self.pos);
+                            child_starts.push((self.pos, true));
                             // Advance past optional `DEF <name>` + node type + `{ ... }`
                             if matches!(self.peek(), Some(WrlTok::Word(s)) if s == "DEF") {
                                 self.pos += 2;
@@ -404,9 +416,9 @@ impl WrlParser {
         sc[2][2] = scale[2];
         let world_xf = mat4_mul(parent_xf, mat4_mul(tr, mat4_mul(rmat, sc)));
 
-        for start in child_starts {
+        for (start, single) in child_starts {
             self.pos = start;
-            self.parse_nodes(world_xf, depth + 1)?;
+            self.parse_nodes(world_xf, depth + 1, single)?;
         }
         self.pos = end_pos;
         Ok(())
@@ -602,7 +614,7 @@ pub fn read_wrl_parts(bytes: &[u8], convert_yup: bool) -> Result<Vec<(String, Po
         used: HashSet::new(),
         total_faces: 0,
     };
-    parser.parse_nodes(mat4_identity(), 0)?;
+    parser.parse_nodes(mat4_identity(), 0, false)?;
     if parser.parts.is_empty() {
         return Err("VRML contained no valid IndexedFaceSet geometry".into());
     }

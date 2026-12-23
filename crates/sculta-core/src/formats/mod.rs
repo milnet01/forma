@@ -42,7 +42,11 @@ use std::io::Write;
 pub(crate) const MAX_IMPORT_BYTES: usize = 32 * 1024 * 1024;
 pub(crate) const MAX_IMPORT_FACES: usize = 200_000;
 pub(crate) const MAX_IMPORT_VERTS: usize = MAX_IMPORT_FACES * 3;
+/// Face corners read while placing geometry, over every copy of it.
+pub(crate) const MAX_PLACED_CORNERS: usize = MAX_IMPORT_FACES * 10;
 const MAX_3MF_DEPTH: usize = 32;
+/// Objects placed per 3MF import, counting every build item and component.
+const MAX_3MF_OBJECT_VISITS: usize = 16_384;
 
 /// Named multi-part mesh list returned by scene-capable importers.
 pub type NamedParts = Vec<(String, PolyMesh)>;
@@ -1013,12 +1017,20 @@ fn parse_3mf_model_xml(xml: &str) -> Result<ThreeMfModel, String> {
     })
 }
 
+/// What one 3MF import has placed so far, over all its build items.
+#[derive(Clone, Copy, Default)]
+struct ThreeMfTotals {
+    faces: usize,
+    verts: usize,
+    visits: usize,
+}
+
 struct ThreeMfEmitter<'a> {
     models: &'a HashMap<String, ThreeMfModel>,
     out: PolyMesh,
     weld: HashMap<(u64, u64, u64), usize>,
     mat_slots: HashMap<(String, u32, usize), u16>,
-    face_count: usize,
+    totals: ThreeMfTotals,
     imported_tag: [crate::mesh::Tag; 1],
 }
 
@@ -1029,7 +1041,7 @@ impl<'a> ThreeMfEmitter<'a> {
             out: PolyMesh::new(),
             weld: HashMap::new(),
             mat_slots: HashMap::new(),
-            face_count: 0,
+            totals: ThreeMfTotals::default(),
             imported_tag: [crate::mesh::Tag::from("imported")],
         }
     }
@@ -1083,6 +1095,19 @@ impl<'a> ThreeMfEmitter<'a> {
             ));
         };
 
+        self.totals.visits += 1;
+        if self.totals.visits > MAX_3MF_OBJECT_VISITS {
+            return Err(format!(
+                "3MF places too many objects (more than {MAX_3MF_OBJECT_VISITS})"
+            ));
+        }
+        self.totals.verts = self.totals.verts.saturating_add(obj.verts.len());
+        if self.totals.verts > MAX_IMPORT_VERTS {
+            return Err(format!(
+                "3MF exceeds max vertex budget ({MAX_IMPORT_VERTS}) across placed objects"
+            ));
+        }
+
         let flip = xf.det3() < 0.0;
         let mut local_v: Vec<usize> = Vec::with_capacity(obj.verts.len());
         for &v in &obj.verts {
@@ -1094,7 +1119,7 @@ impl<'a> ThreeMfEmitter<'a> {
             local_v.push(vi);
         }
         for tri in &obj.tris {
-            if self.face_count >= MAX_IMPORT_FACES {
+            if self.totals.faces >= MAX_IMPORT_FACES {
                 return Err(format!("3MF exceeds max face budget ({MAX_IMPORT_FACES})"));
             }
             let [i0, i1, i2] = tri.verts;
@@ -1115,7 +1140,7 @@ impl<'a> ThreeMfEmitter<'a> {
                 None,
                 &self.imported_tag,
             );
-            self.face_count += 1;
+            self.totals.faces += 1;
             let pid = tri.pid.or(obj.pid);
             let pindex = tri.p1.or(obj.pindex);
             if let Some(slot) = self.resolve_mat_slot(model_key, model, pid, pindex) {
@@ -1211,11 +1236,14 @@ pub fn read_3mf_parts(bytes: &[u8]) -> Result<(Unit, Vec<(String, PolyMesh)>), S
 
     let mut parts = Vec::new();
     let mut used_names = HashSet::new();
+    let mut totals = ThreeMfTotals::default();
 
     if !primary.build_items.is_empty() {
         for (idx, item) in primary.build_items.iter().enumerate() {
             let mut emitter = ThreeMfEmitter::new(&models);
+            emitter.totals = totals;
             emitter.emit_object(&primary_key, item.object_id, item.transform, 0)?;
+            totals = emitter.totals;
             let mesh = emitter.finish();
             if !mesh.faces.is_empty() {
                 let raw_name = item
@@ -1243,7 +1271,9 @@ pub fn read_3mf_parts(bytes: &[u8]) -> Result<(Unit, Vec<(String, PolyMesh)>), S
                 continue;
             }
             let mut emitter = ThreeMfEmitter::new(&models);
+            emitter.totals = totals;
             emitter.emit_object(&primary_key, oid, ThreeMfTransform::IDENTITY, 0)?;
+            totals = emitter.totals;
             let mesh = emitter.finish();
             if !mesh.faces.is_empty() {
                 let raw_name = obj
@@ -1528,6 +1558,12 @@ pub fn read_ply_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
     }
 
     let fmt = format.ok_or("PLY missing format declaration")?;
+    // Each budget below is checked against one element, so each may be declared only once.
+    for name in ["vertex", "face"] {
+        if elements.iter().filter(|e| e.name == name).count() > 1 {
+            return Err(format!("PLY declares more than one '{name}' element"));
+        }
+    }
     let mut raw_verts: Vec<Vec3> = Vec::new();
     let mut vert_colors: Vec<[f32; 4]> = Vec::new();
     let mut has_vert_colors = false;
@@ -1662,7 +1698,10 @@ pub fn read_ply_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
                     }
                 } else {
                     for _ in 0..elem.count {
-                        body_lines.next();
+                        // The declared count may exceed the lines there are.
+                        if body_lines.next().is_none() {
+                            break;
+                        }
                     }
                 }
             }
@@ -1770,7 +1809,8 @@ pub fn read_ply_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
                             raw_faces.push((ring, face_has_color.then_some(fcol)));
                         }
                     }
-                } else {
+                } else if !elem.props.is_empty() {
+                    // With no properties there are no bytes to skip, whatever the count.
                     for _ in 0..elem.count {
                         for prop in &elem.props {
                             match prop.kind {

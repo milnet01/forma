@@ -270,6 +270,7 @@ fn read_bin_node(
     cur: &mut BinCursor<'_>,
     wide: bool,
     depth: usize,
+    limit: usize,
 ) -> Result<Option<FbxNode>, String> {
     if depth > 64 {
         return Err("binary FBX node hierarchy exceeds max nesting depth".into());
@@ -295,7 +296,8 @@ fn read_bin_node(
     if end_offset == 0 && num_props == 0 && name_len == 0 {
         return Ok(None);
     }
-    if end_offset > cur.data.len() || end_offset < cur.pos + name_len {
+    // A node ends inside its parent, or the same bytes would be read again.
+    if end_offset > limit || end_offset < cur.pos + name_len {
         return Err("binary FBX node end offset out of bounds".into());
     }
     let name = String::from_utf8_lossy(cur.take(name_len)?).into_owned();
@@ -308,10 +310,13 @@ fn read_bin_node(
     for _ in 0..num_props {
         props.push(read_bin_prop(cur, keep_arrays)?);
     }
+    if cur.pos > end_offset {
+        return Err("binary FBX node properties run past its end offset".into());
+    }
 
     let mut children = Vec::new();
     while cur.pos + sentinel_len <= end_offset {
-        let Some(child) = read_bin_node(cur, wide, depth + 1)? else {
+        let Some(child) = read_bin_node(cur, wide, depth + 1, end_offset)? else {
             break;
         };
         children.push(child);
@@ -335,7 +340,7 @@ fn parse_fbx_binary(bytes: &[u8]) -> Result<Vec<FbxNode>, String> {
         pos: 27,
     };
     let mut roots = Vec::new();
-    while let Some(node) = read_bin_node(&mut cur, wide, 0)? {
+    while let Some(node) = read_bin_node(&mut cur, wide, 0, bytes.len())? {
         roots.push(node);
     }
     Ok(roots)

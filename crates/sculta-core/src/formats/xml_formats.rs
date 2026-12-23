@@ -7,7 +7,7 @@ use super::{
     ensure_outward_winding_if_closed, exact_position_key, fmt_coord, mat4_apply, mat4_det3,
     mat4_from_axis_angle, mat4_identity, mat4_mul, push_unique_name, representative_color,
     scan_xml_events, unit_from_meters, xml_escape, XmlEvent, MAX_IMPORT_BYTES, MAX_IMPORT_FACES,
-    MAX_IMPORT_VERTS,
+    MAX_IMPORT_VERTS, MAX_PLACED_CORNERS,
 };
 use crate::codecs::read_zip_entries;
 use crate::math::Vec3;
@@ -670,6 +670,8 @@ pub fn read_dae_parts(bytes: &[u8]) -> Result<(Unit, bool, super::NamedParts), S
             .collect()
     };
 
+    let mut placed_faces = 0usize;
+    let mut placed_corners = 0usize;
     for DaeInstance {
         name,
         gid,
@@ -680,6 +682,19 @@ pub fn read_dae_parts(bytes: &[u8]) -> Result<(Unit, bool, super::NamedParts), S
         let Some(geo) = geometries.get(&gid) else {
             continue;
         };
+        placed_faces = placed_faces.saturating_add(geo.faces.len());
+        if placed_faces > MAX_IMPORT_FACES {
+            return Err(format!(
+                "DAE exceeds max face budget ({MAX_IMPORT_FACES}) across instances"
+            ));
+        }
+        let corners: usize = geo.faces.iter().map(|f| f.len()).sum();
+        placed_corners = placed_corners.saturating_add(corners);
+        if placed_corners > MAX_PLACED_CORNERS {
+            return Err(format!(
+                "DAE exceeds max face corner budget ({MAX_PLACED_CORNERS}) across instances"
+            ));
+        }
         let flip = mat4_det3(&xf) < 0.0;
         let mut mesh = PolyMesh::new();
         let mat_key = bound_mat.as_deref().or(geo.material_symbol.as_deref());
