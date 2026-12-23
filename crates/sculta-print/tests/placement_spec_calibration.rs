@@ -439,3 +439,209 @@ fn cli_and_mcp_parity_for_placement_spec_and_calibration() {
     assert_eq!(fit_json["target_finished_bore_diameter_mm"], 10.3);
     assert_eq!(fit_json["compensated_cutter_diameter_mm"], 10.3);
 }
+
+/// Runs `script`, saves its `part` as STL and reads that back, as `sculta-print check` would see it.
+fn stl_part(script: &str) -> sculta_core::PolyMesh {
+    let mut s = Scene::new();
+    eval_script(&mut s, Dialect::Pipe, &format!("units(\"mm\")\n{script}")).expect("eval");
+    let stl = write_stl_binary_bytes(s.get_part("part").expect("part")).expect("stl");
+    import_mesh_bytes(&stl, "stl").expect("reload stl")
+}
+
+/// Checks `mesh` against a spec holding only `bores` (JSON objects, comma-separated).
+fn check_bores(mesh: &sculta_core::PolyMesh, bores: &str) -> sculta_print::SpecReport {
+    let spec = SpecContract::from_json_str(&format!("{{\"bores\": [{bores}]}}")).expect("valid spec");
+    verify_spec_on_mesh(mesh, &spec, None)
+}
+
+#[test]
+fn blind_depth_is_measured_from_the_mouth_of_the_hole() {
+    let at_depth = |mesh: &sculta_core::PolyMesh, depth: f64| {
+        check_bores(mesh, &format!(
+            r#"{{"id": "h", "center_mm": [5, 4], "diameter_mm": 6, "kind": "blind", "depth_mm": {depth}, "depth_tol_mm": 0.05}}"#
+        ))
+    };
+    // A 2 mm deep hole in a face that lies 3 mm below the top of the part.
+    let stepped = stl_part("part = box(40,30,6,z0=0) | add(box(10,30,6,at=(-15,0,6))) | cut(cyl(3,4,at=(5,4,6)))");
+    let r = at_depth(&stepped, 2.0);
+    assert!(r.passed, "{r:?}");
+    assert!(!at_depth(&stepped, 5.0).passed, "a 2 mm deep hole passed as 5 mm");
+    // The chamfer of a mouth and the drill point of a floor belong to the depth.
+    let drilled = stl_part(
+        "part = box(40,30,10,z0=0) | cut(cyl(3,4,z0=5.5,at=(5,4,0))) \
+         | cut(cone(3,3.5,0.5,z0=9.5,at=(5,4,0))) | cut(cone(0.01,3,1.5,z0=4,at=(5,4,0)))",
+    );
+    let r = at_depth(&drilled, 6.0);
+    assert!(r.passed, "{r:?}");
+}
+
+#[test]
+fn a_through_hole_stays_through_when_the_part_goes_on_beyond_it() {
+    // A U-shaped bracket: the hole is in the lower arm, the upper arm is solid.
+    let bracket = stl_part(
+        "part = box(40,30,4,z0=0) | add(box(4,30,24,z0=0,at=(-18,0,0))) | add(box(40,30,4,z0=20)) \
+         | cut(cyl(3,10,at=(5,4,2)))",
+    );
+    let r = check_bores(&bracket, r#"{"id": "h", "center_mm": [5, 4], "diameter_mm": 6}"#);
+    assert!(r.passed, "{r:?}");
+}
+
+#[test]
+fn holes_are_matched_by_size_and_required_entries_come_first() {
+    let counterbored = stl_part("part = box(40,30,10,z0=0) | cut(cyl(3,30,at=(5,4,0))) | cut(cyl(5,8,at=(5,4,10)))");
+    let small = r#"{"id": "small", "center_mm": [5, 4], "diameter_mm": 6}"#;
+    let large = r#"{"id": "large", "center_mm": [5, 4], "diameter_mm": 10, "kind": "blind", "depth_mm": 4}"#;
+    for bores in [format!("{small},{large}"), format!("{large},{small}")] {
+        let r = check_bores(&counterbored, &bores);
+        assert!(r.passed, "{r:?}");
+    }
+}
+
+#[test]
+fn an_optional_entry_does_not_take_the_hole_of_a_required_one() {
+    let small = r#"{"id": "small", "center_mm": [5, 4], "diameter_mm": 6}"#;
+    let plate = stl_part("part = box(40,30,6,z0=0) | cut(cyl(3,20,at=(5,4,0)))");
+    let optional = r#"{"id": "spare", "center_mm": [5, 4], "diameter_mm": 6, "required": false}"#;
+    let r = check_bores(&plate, &format!("{optional},{small}"));
+    assert!(r.passed, "{r:?}");
+}
+
+#[test]
+fn a_notch_an_oval_and_a_tilted_hole_fail_a_round_hole_requirement() {
+    let notched = stl_part("part = box(40,30,6,z0=0) | cut(cyl(3,20,at=(20,4,0)))");
+    let notch = r#""id": "h", "center_mm": [20, 4], "diameter_mm": 6"#;
+    let r = check_bores(&notched, &format!("{{{notch}}}"));
+    assert!(!r.passed, "a half-round notch passed as a hole: {r:?}");
+    let r = check_bores(&notched, &format!("{{{notch}, \"min_arc_deg\": 170}}"));
+    assert!(r.passed, "a spec can ask for a notch: {r:?}");
+
+    let ten = r#"{"id": "h", "center_mm": [0, 0], "diameter_mm": 10}"#;
+    let mut plate = stl_part("part = box(40,30,6,z0=0) | cut(cyl(5,20))");
+    assert!(check_bores(&plate, ten).passed);
+    for v in &mut plate.verts {
+        if v.x.hypot(v.y) < 6.0 {
+            (v.x, v.y) = (v.x * 1.02, v.y * 0.98);
+        }
+    }
+    let r = check_bores(&plate, ten);
+    assert!(!r.passed, "a 10.2 x 9.8 mm oval passed as 10 +-0.05 mm: {r:?}");
+
+    let six = r#"{"id": "h", "center_mm": [0, 0], "diameter_mm": 6}"#;
+    let tilted = |deg: f64| stl_part(&format!("part = box(40,30,6) | cut(cyl(3,30) | rot(0,{deg},0))"));
+    let r = check_bores(&tilted(0.5), six);
+    assert!(r.passed, "{r:?}");
+    let r = check_bores(&tilted(7.0), six);
+    assert!(!r.passed, "a hole tilted by 7 degrees passed: {r:?}");
+}
+
+#[test]
+fn a_misspelt_spec_key_is_an_error() {
+    let hole = r#""id": "h", "center_mm": [0, 0], "diameter_mm": 6"#;
+    for spec in [
+        format!(r#"{{"bores": [{{{hole}}}], "bbox": {{"size_mm": [1, 1, 1]}}}}"#),
+        format!(r#"{{"bores": [{{{hole}, "kind": "blind", "depth": 4}}]}}"#),
+        r#"{"bbox_mm": {"size_mm": [1, 1, 1], "tol": 0.1}}"#.to_string(),
+    ] {
+        assert!(SpecContract::from_json_str(&spec).is_err(), "accepted {spec}");
+        let value = serde_json::from_str(&spec).expect("json");
+        assert!(SpecContract::from_value(&value).is_err(), "accepted {spec} as an object");
+    }
+}
+
+#[test]
+fn every_hole_of_a_plate_with_many_holes_is_seen() {
+    let big: Vec<String> = (0..40).map(|i| format!("({},{},0)", (i % 10) * 10 - 45, (i / 10) * 10 - 15)).collect();
+    let plate = stl_part(&format!(
+        "part = box(120,60,4,z0=0) | cut(cyl(3,20), at=[{}]) | cut(cyl(1,20,at=(55,25,0)))",
+        big.join(",")
+    ));
+    let r = check_bores(&plate, r#"{"id": "smallest", "center_mm": [55, 25], "diameter_mm": 2}"#);
+    assert!(r.passed, "{r:?}");
+    assert_eq!(r.detected_bore_count, 41);
+}
+
+#[test]
+fn an_oversized_spec_or_calibration_file_is_refused() {
+    // Valid JSON followed by 2 MB of blanks: only the size is wrong.
+    let dir = std::env::temp_dir().join(format!("sculta-print-size-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("scratch folder");
+    let path = dir.join("big.json");
+    let blanks = " ".repeat(2_000_000);
+    let spec = r#"{"bbox_mm": {"size_mm": [1, 1, 1]}}"#;
+    std::fs::write(&path, format!("{spec}{blanks}")).expect("spec");
+    let spec_err = SpecContract::from_path(&path).expect_err("oversized spec");
+    std::fs::write(&path, format!(r#"{{"units": "mm", "entries": []}}{blanks}"#)).expect("calibration");
+    let cal_err = FitCalibrationProfile::from_path(&path).expect_err("oversized calibration");
+    std::fs::remove_dir_all(&dir).expect("clean up");
+    assert!(spec_err.contains("exceeds"), "{spec_err}");
+    assert!(cal_err.contains("exceeds"), "{cal_err}");
+}
+
+#[test]
+fn the_floor_of_a_hole_ends_where_another_hole_starts() {
+    let depth_of = |cuts: &str, diameter: f64| {
+        let part = stl_part(&format!("part = box(40,30,20,z0=0) {cuts}"));
+        let spec = format!(r#"{{"id": "h", "center_mm": [5, 4], "diameter_mm": {diameter}, "kind": "blind", "depth_mm": 4, "depth_tol_mm": 0.05}}"#);
+        let r = check_bores(&part, &spec);
+        assert!(r.passed, "{cuts}: {r:?}");
+    };
+    // A step of 0.2 mm around a through hole.
+    depth_of("| cut(cyl(5,8,z0=16,at=(5,4,0),segs=64)) | cut(cyl(4.8,40,at=(5,4,0),segs=64))", 10.0);
+    // A chamfered floor, 0.4 mm; a pilot hole 5 mm below a counterbore's floor; a narrow step
+    // around a through hole; a round (ball) end.
+    depth_of("| cut(cyl(3,4,z0=16.4,at=(5,4,0))) | cut(cone(2.6,3,0.4,z0=16,at=(5,4,0)))", 6.0);
+    depth_of("| cut(cyl(5,8,z0=16,at=(5,4,0))) | cut(cyl(2,8,z0=11,at=(5,4,0)))", 10.0);
+    depth_of("| cut(cyl(6,8,z0=16,at=(5,4,0))) | cut(cyl(5,40,at=(5,4,0)))", 12.0);
+    depth_of("| cut(cyl(2,8,z0=18,at=(5,4,0))) | cut(sphere(2,segs=32,rings=16,at=(5,4,18)))", 4.0);
+}
+
+#[test]
+fn a_failed_entry_reports_the_hole_of_its_own_size() {
+    let counterbored = stl_part("part = box(40,30,10,z0=0) | cut(cyl(3,30,at=(5,4,0))) | cut(cyl(5,8,at=(5,4,10)))");
+    let r = check_bores(&counterbored, r#"{"id": "h", "center_mm": [5, 4], "diameter_mm": 10, "kind": "blind", "depth_mm": 5}"#);
+    let measured = r.features[0].measured.as_ref().expect("a measured hole");
+    assert!((measured.diameter_mm - 10.0).abs() < 0.05 && (measured.depth_mm - 4.0).abs() < 0.05, "{r:?}");
+}
+
+#[test]
+fn a_part_just_behind_a_through_hole_does_not_close_it() {
+    let mesh = stl_part("part = box(40,30,4,z0=0) | cut(cyl(5,20,at=(5,4,0))) | add(box(40,30,4,z0=-4.2))");
+    let r = check_bores(&mesh, r#"{"id": "h", "center_mm": [5, 4], "diameter_mm": 10}"#);
+    assert!(r.passed, "{r:?}");
+}
+
+#[test]
+fn a_sloped_floor_closes_a_hole() {
+    // The floor rises by 5 degrees across a 10 mm hole.
+    let mesh = stl_part("part = box(40,30,20,z0=0) | cut(cyl(5,10,z0=13,at=(5,4,0)) | cut(box(30,30,10) | rot(0,5,0) | move(5,4,9.5)))");
+    let r = check_bores(&mesh, r#"{"id": "h", "center_mm": [5, 4], "diameter_mm": 10}"#);
+    assert!(!r.passed, "a blind hole passed as through: {r:?}");
+}
+
+#[test]
+fn a_missing_hole_does_not_take_the_report_of_another() {
+    let mesh = stl_part("part = box(60,30,6,z0=0) | cut(cyl(3.25,20))");
+    let r = check_bores(&mesh, r#"{"id": "gone", "center_mm": [20, 0], "diameter_mm": 6}, {"id": "wide", "center_mm": [0, 0], "diameter_mm": 6}"#);
+    assert!(r.features[0].measured.is_none(), "{r:?}");
+    assert!((r.features[1].measured.as_ref().expect("the 6.5 mm hole").diameter_mm - 6.5).abs() < 0.05, "{r:?}");
+}
+
+#[test]
+fn a_hole_that_is_blocked_or_sealed_fails_both_kinds() {
+    let hole = |d: u32, rest: &str| format!(r#"{{"id": "h", "center_mm": [5, 4], "diameter_mm": {d}{rest}}}"#);
+    for (d, depth, script) in [
+        // Two pockets drilled towards each other, with 1 mm left between them.
+        (6, 9.0, "part = box(40,30,10) | cut(cyl(3,5,at=(5,4,3))) | cut(cyl(3,5,at=(5,4,-3)))"),
+        // Half the exit covered by a plate.
+        (10, 10.0, "part = box(40,30,10) | cut(cyl(5,12,at=(5,4,0))) | add(box(15,30,2,at=(12.5,0,-5.9)))"),
+        // No opening at all.
+        (6, 6.0, "part = box(40,30,10) | cut(cyl(3,6,at=(5,4,0)))"),
+    ] {
+        let mut scene = Scene::new();
+        eval_script(&mut scene, Dialect::Pipe, &format!("units(\"mm\")\n{script}")).expect(script);
+        let mesh = scene.get_part("part").expect(script);
+        for rest in [String::new(), format!(r#", "kind": "blind", "depth_mm": {depth}"#)] {
+            assert!(!check_bores(mesh, &hole(d, &rest)).passed, "{script} {rest}");
+        }
+    }
+}

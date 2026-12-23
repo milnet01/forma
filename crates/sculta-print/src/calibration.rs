@@ -147,7 +147,7 @@ impl FitCalibrationProfile {
     }
 
     pub fn from_path(path: &Path) -> Result<Self, String> {
-        let raw = std::fs::read_to_string(path)
+        let raw = crate::read_text_file(path, crate::MAX_JSON_BYTES)
             .map_err(|e| format!("failed reading calibration '{}': {e}", path.display()))?;
         Self::from_json_str(&raw)
     }

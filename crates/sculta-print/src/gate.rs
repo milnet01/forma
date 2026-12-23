@@ -8,7 +8,7 @@ use crate::bvh::TriBvh;
 use crate::calibration::{
     resolve_bore_fit, BoreOrientation, FitCalibrationProfile, FitResolution,
 };
-use sculta_core::features::extract_features;
+use sculta_core::features::extract_all_features;
 use sculta_core::math::Vec3;
 use sculta_core::PolyMesh;
 use serde::{Deserialize, Serialize};
@@ -21,6 +21,14 @@ fn default_units_mm() -> String {
 fn default_tol_mm() -> f64 {
     0.05
 }
+
+/// Least arc a hole must cover: a keyway or a cross-drilling may break the wall, a notch may not pass.
+fn default_min_arc_deg() -> f64 {
+    300.0
+}
+
+/// Largest angle between a hole and its required axis.
+const AXIS_TOL_DEG: f64 = 1.0;
 
 fn default_true() -> bool {
     true
@@ -82,6 +90,7 @@ impl BoreKind {
 
 /// Declarative bore verification requirement in the exported coordinate frame (mm).
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BoreRequirement {
     pub id: String,
     #[serde(default = "default_axis")]
@@ -108,12 +117,16 @@ pub struct BoreRequirement {
     pub depth_mm: Option<f64>,
     #[serde(default)]
     pub depth_tol_mm: Option<f64>,
+    /// Least part of the full circle the wall must cover, in degrees; lower it to accept a notch.
+    #[serde(default = "default_min_arc_deg")]
+    pub min_arc_deg: f64,
     #[serde(default = "default_true")]
     pub required: bool,
 }
 
 /// Optional overall bounding-box size requirement in mm.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BboxRequirement {
     pub size_mm: [f64; 3],
     #[serde(default = "default_tol_mm")]
@@ -124,6 +137,7 @@ pub struct BboxRequirement {
 
 /// Declarative JSON spec contract passed via `--spec` or MCP `print_check`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SpecContract {
     #[serde(default = "default_units_mm")]
     pub units: String,
@@ -149,7 +163,7 @@ impl SpecContract {
     }
 
     pub fn from_path(path: &Path) -> Result<Self, String> {
-        let raw = std::fs::read_to_string(path)
+        let raw = crate::read_text_file(path, crate::MAX_JSON_BYTES)
             .map_err(|e| format!("failed reading spec '{}': {e}", path.display()))?;
         Self::from_json_str(&raw)
     }
@@ -204,6 +218,9 @@ impl SpecContract {
                     ));
                 }
             }
+            if !(0.0..=360.0).contains(&b.min_arc_deg) {
+                return Err(format!("spec bore '{}' min_arc_deg must be 0..360", b.id));
+            }
             if let Some(dep) = b.depth_mm {
                 if !dep.is_finite() || dep <= 0.0 {
                     return Err(format!("spec bore '{}' depth_mm must be > 0", b.id));
@@ -249,6 +266,8 @@ pub struct MeasuredBoreValues {
     pub axis: [f64; 3],
     pub center_mm: [f64; 3],
     pub diameter_mm: f64,
+    /// Narrowest and widest diameter of the hole, which differ when it is not round.
+    pub diameter_range_mm: [f64; 2],
     pub kind: BoreKind,
     pub through: bool,
     pub depth_mm: f64,
@@ -317,9 +336,58 @@ struct DetectedBore {
     axis: Vec3,
     center: Vec3,
     diameter: f64,
+    diameter_range: [f64; 2],
     through: bool,
+    /// Partly covered at an end, or closed at both: neither a through nor a blind hole.
+    covered: bool,
     depth: f64,
     arc_deg: f64,
+}
+
+impl DetectedBore {
+    fn kind(&self) -> BoreKind {
+        if self.through { BoreKind::Through } else { BoreKind::Blind }
+    }
+}
+
+/// Gives as many requirements as possible a hole of their own that meets them, those earlier in
+/// `order` first. `meeting[r]` lists the holes that meet requirement `r`, best first.
+/// Returns the hole of each requirement and the requirement of each hole.
+fn match_holes(
+    meeting: &[Vec<usize>],
+    order: &[usize],
+    hole_count: usize,
+) -> (Vec<Option<usize>>, Vec<Option<usize>>) {
+    let mut hole_of: Vec<Option<usize>> = vec![None; meeting.len()];
+    let mut owner: Vec<Option<usize>> = vec![None; hole_count];
+    for &start in order {
+        // Breadth-first search for a free hole, moving earlier requirements to other holes that
+        // meet them. `wanted_by[h]` is the requirement that asked for hole `h`.
+        let mut wanted_by: Vec<Option<usize>> = vec![None; hole_count];
+        let mut queue = std::collections::VecDeque::from([start]);
+        let mut free = None;
+        'search: while let Some(r) = queue.pop_front() {
+            for &h in &meeting[r] {
+                if wanted_by[h].is_some() {
+                    continue;
+                }
+                wanted_by[h] = Some(r);
+                match owner[h] {
+                    Some(o) => queue.push_back(o),
+                    None => {
+                        free = Some(h);
+                        break 'search;
+                    }
+                }
+            }
+        }
+        while let Some(h) = free {
+            let Some(r) = wanted_by[h] else { break };
+            owner[h] = Some(r);
+            free = hole_of[r].replace(h);
+        }
+    }
+    (hole_of, owner)
 }
 
 /// Build an orthonormal basis `(u, v)` perpendicular to unit `axis`.
@@ -330,10 +398,156 @@ fn perp_basis(axis: Vec3) -> (Vec3, Vec3) {
     (u, v)
 }
 
+/// Direction `k` of `n` evenly spread across `(u, v)`, turned a little so that rays miss the seams
+/// between facets.
+fn ring_dir(u: Vec3, v: Vec3, k: u32, n: u32) -> Vec3 {
+    let (s, c) = (std::f64::consts::TAU * (f64::from(k) + 0.13) / f64::from(n)).sin_cos();
+    u * c + v * s
+}
+
+/// What is at one end of a hole's cylindrical wall.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum HoleEnd {
+    Open,
+    /// A floor, reaching this far past the end of the wall.
+    Floor(f64),
+    /// Something covers part of the end.
+    Partly,
+}
+
+/// What closes the hole at the end of its cylindrical wall, which lies `half_h` from `center`
+/// along `out`.
+///
+/// Only a floor that starts at the wall's end counts, so geometry further away does not. It is
+/// followed inwards while it is one surface: a drill point adds to the depth, a smaller hole
+/// through the floor does not.
+fn floor_reach(bvh: &TriBvh, center: Vec3, out: Vec3, half_h: f64, radius: f64) -> HoleEnd {
+    let (u, v) = perp_basis(out);
+    let noise = 1e-3 * radius;
+    // Two holes drilled towards each other share one wall, with the material between them inside it.
+    // Just off the axis, a ray misses the shared corner of a fan of facets.
+    let beside = center + ring_dir(u, v, 0, 8) * (0.05 * radius);
+    if bvh.raycast(beside, out, None).is_some_and(|hit| hit.t < half_h - noise.max(0.01 * half_h)) {
+        return HoleEnd::Floor(0.0);
+    }
+    // How far past the wall's end the ray at `from` lands, and the slope of the face it meets.
+    let probe = |from: Vec3| {
+        let hit = bvh.raycast(from, out, None)?;
+        let level = hit.normal.dot(out).abs().clamp(1e-3, 1.0);
+        Some((hit.t - half_h, (1.0 - level * level).sqrt() / level))
+    };
+    let (mut walls, mut closed, mut reach) = (0, 0, 0.0_f64);
+    for k in 0..8 {
+        let dir = ring_dir(u, v, k, 8);
+        let Some(wall) = bvh.raycast(center, dir, None).filter(|h| h.t <= 1.1 * radius) else { continue };
+        walls += 1;
+        let Some((mut past, mut slope)) = probe(center + dir * (0.98 * wall.t)) else { continue };
+        // A floor past the wall's end is joined to it by a chamfer or a curve, which stands in the
+        // way sideways too. Between the hole and another part behind it there is a gap.
+        let joined = past <= noise
+            || bvh
+                .raycast(center + out * (half_h + 0.5 * past), dir, None)
+                .is_some_and(|side| side.t <= 1.02 * wall.t);
+        if !joined || past > radius {
+            continue;
+        }
+        closed += 1;
+        reach = reach.max(past);
+        let mut at = 0.98;
+        for i in (0..=9).rev() {
+            let (next_at, step) = (f64::from(i) * 0.1, at - f64::from(i) * 0.1);
+            at = next_at;
+            let Some((next, next_slope)) = probe(center + dir * (at * wall.t)) else { break };
+            // Further than the slope allows is the wall of another hole, or a boss. Half as much
+            // again leaves room for a curve, which steepens within a step.
+            if (next - past).abs() > 1.5 * step * radius * slope.max(next_slope) + 0.02 * radius {
+                break;
+            }
+            (past, slope) = (next, next_slope);
+            reach = reach.max(past);
+        }
+    }
+    // A quarter may miss, where another hole breaks into the floor's edge.
+    if walls > 0 && 4 * closed >= 3 * walls {
+        HoleEnd::Floor(reach)
+    } else if 4 * closed >= walls.max(1) {
+        HoleEnd::Partly
+    } else {
+        HoleEnd::Open
+    }
+}
+
+/// How far a chamfer or a rounded edge carries the mouth past the end of the cylindrical wall at
+/// `half_h`, looking along `out`.
+fn mouth_reach(bvh: &TriBvh, center: Vec3, out: Vec3, half_h: f64, radius: f64) -> f64 {
+    let (u, v) = perp_basis(out);
+    let (mut mouth, mut rim) = (half_h, radius);
+    // One turn per facet ring of a rounded edge.
+    for _ in 0..64 {
+        let station = center + out * (mouth + 1e-3 * radius);
+        let (mut slopes, mut next, mut dist) = (0, mouth, 0.0_f64);
+        for k in 0..8 {
+            let Some(hit) = bvh.raycast(station, ring_dir(u, v, k, 8), None) else { continue };
+            let tilt = hit.normal.dot(out).abs();
+            if !(0.05..0.999).contains(&tilt) || !(0.85 * rim..=1.15 * rim).contains(&hit.t) {
+                continue;
+            }
+            slopes += 1;
+            dist = dist.max(hit.t);
+            let tri = &bvh.tris()[hit.tri_idx];
+            for p in [tri.v0, tri.v1, tri.v2] {
+                next = next.max((p - center).dot(out));
+                dist = dist.max((p - center - out * (p - center).dot(out)).len());
+            }
+        }
+        if slopes < 6 || next <= mouth + 1e-6 * radius {
+            break;
+        }
+        (mouth, rim) = (next, dist);
+    }
+    mouth - half_h
+}
+
+/// Narrowest and widest diameter of the hole, from the wall facets around it.
+///
+/// A corner lies on the true outline, but one left where a facet was split lies inside it, and a
+/// facet's distance from the axis depends on its width. A hole is narrower than its widest only
+/// as far as both say so.
+fn diameter_range(bvh: &TriBvh, center: Vec3, axis: Vec3, half_h: f64, radius: f64) -> [f64; 2] {
+    let (u, v) = perp_basis(axis);
+    let near_wall = 0.05 * radius + 0.02;
+    let (mut corner, mut facet) = ([f64::INFINITY, 0.0_f64], [f64::INFINITY, 0.0_f64]);
+    let widen = |range: &mut [f64; 2], r: f64| *range = [range[0].min(r), range[1].max(r)];
+    for dz in [-0.6 * half_h, 0.0, 0.6 * half_h] {
+        for k in 0..16 {
+            let Some(hit) = bvh.raycast(center + axis * dz, ring_dir(u, v, k, 16), None) else { continue };
+            if hit.normal.dot(axis).abs() > 0.05 {
+                continue;
+            }
+            let tri = &bvh.tris()[hit.tri_idx];
+            let radii = [tri.v0, tri.v1, tri.v2].map(|p| {
+                let d = p - center;
+                (d - axis * d.dot(axis)).len()
+            });
+            if radii.iter().any(|r| (r - radius).abs() > near_wall) {
+                continue;
+            }
+            for r in radii {
+                widen(&mut corner, r);
+            }
+            widen(&mut facet, (tri.v0 - center).dot(hit.normal).abs());
+        }
+    }
+    if corner[1] == 0.0 {
+        return [2.0 * radius; 2];
+    }
+    let out_of_round = (corner[1] - corner[0]).min(facet[1] - facet[0]);
+    [2.0 * (corner[1] - out_of_round), 2.0 * corner[1]]
+}
+
 /// Probe a candidate cylindrical bore with active BVH axial & radial rays to determine
 /// exact through-vs-blind status, measured depth, and median radial diameter.
 fn probe_detected_bore(
-    mesh: &PolyMesh,
     bvh: &TriBvh,
     center: Vec3,
     axis: Vec3,
@@ -344,60 +558,21 @@ fn probe_detected_bore(
     let ax = axis.normalized();
     let (u, v) = perp_basis(ax);
 
-    // Project all mesh vertices onto `ax` so ray reach adapts to actual part extent (never a fixed cap).
-    let (mut t_min, mut t_max) = (f64::INFINITY, f64::NEG_INFINITY);
-    for &p in &mesh.verts {
-        let t = p.dot(ax);
-        t_min = t_min.min(t);
-        t_max = t_max.max(t);
-    }
-    let part_span = (t_max - t_min).max(est_height).max(1.0);
-    let ray_reach = part_span + 2.0;
-
-    // 1. Axial through-vs-blind probe: cast rays from `center` and 4 small jitter offsets along +ax and -ax.
-    let jitter = (est_radius * 0.15).min(0.25);
-    let offsets = [
-        Vec3::ZERO,
-        u * jitter,
-        -u * jitter,
-        v * jitter,
-        -v * jitter,
-    ];
-    let mut pos_hits = Vec::new();
-    let mut neg_hits = Vec::new();
-    for off in offsets {
-        let orig = center + off;
-        if let Some(hit) = bvh.raycast(orig, ax, None) {
-            if hit.t >= 1e-4 && hit.t <= ray_reach {
-                pos_hits.push(hit.t);
-            }
-        }
-        if let Some(hit) = bvh.raycast(orig, -ax, None) {
-            if hit.t >= 1e-4 && hit.t <= ray_reach {
-                neg_hits.push(hit.t);
-            }
-        }
-    }
-
-    let pos_blocked = pos_hits.len() >= 3;
-    let neg_blocked = neg_hits.len() >= 3;
-    let through = !pos_blocked && !neg_blocked;
+    // 1. Through or blind, and the depth from the mouth to the deepest point of the floor.
+    let half = 0.5 * est_height;
+    let ends = [ax, -ax].map(|out| floor_reach(bvh, center, out, half, est_radius));
+    let through = ends == [HoleEnd::Open; 2];
+    let covered = !ends.contains(&HoleEnd::Open) || ends.contains(&HoleEnd::Partly);
+    let depth = est_height
+        + match ends {
+            [HoleEnd::Floor(floor), HoleEnd::Open] => floor + mouth_reach(bvh, center, -ax, half, est_radius),
+            [HoleEnd::Open, HoleEnd::Floor(floor)] => floor + mouth_reach(bvh, center, ax, half, est_radius),
+            _ => 0.0,
+        };
 
     let median = |vals: &mut Vec<f64>| -> f64 {
         vals.sort_by(|a, b| a.total_cmp(b));
         vals[vals.len() / 2]
-    };
-
-    let depth = if through {
-        est_height.max(1e-6)
-    } else if pos_blocked && !neg_blocked {
-        let floor_t = center.dot(ax) + median(&mut pos_hits);
-        (floor_t - t_min).max(est_height)
-    } else if neg_blocked && !pos_blocked {
-        let floor_t = center.dot(ax) - median(&mut neg_hits);
-        (t_max - floor_t).max(est_height)
-    } else {
-        est_height
     };
 
     // 2. Median-of-3-station radial ring probe to cross-check bore diameter immune to tessellation seams.
@@ -407,10 +582,7 @@ fn probe_detected_bore(
     for &dz in &[-half_h, 0.0, half_h] {
         let station = center + ax * dz;
         for k in 0..16 {
-            let ang = std::f64::consts::TAU * (k as f64 + 0.13) / 16.0;
-            let (s, c) = ang.sin_cos();
-            let dir = u * c + v * s;
-            if let Some(hit) = bvh.raycast(station, dir, None) {
+            if let Some(hit) = bvh.raycast(station, ring_dir(u, v, k, 16), None) {
                 if hit.t >= 1e-4
                     && hit.t <= probe_max
                     && (hit.t - est_radius).abs() <= est_radius * 0.25 + 0.2
@@ -438,7 +610,9 @@ fn probe_detected_bore(
         axis: ax,
         center,
         diameter: measured_diameter,
+        diameter_range: diameter_range(bvh, center, ax, half, est_radius),
         through,
+        covered,
         depth,
         arc_deg,
     }
@@ -527,7 +701,7 @@ pub fn verify_spec_on_mesh(
     }
 
     // Extract cylindrical bores from the mesh (works on raw STL / OBJ / 3MF / GLB / Sculta).
-    let features = extract_features(mesh);
+    let features = extract_all_features(mesh);
     let bvh = TriBvh::build(mesh);
     let detected: Vec<DetectedBore> = features
         .cylinders
@@ -535,7 +709,6 @@ pub fn verify_spec_on_mesh(
         .filter(|c| c.kind == "bore")
         .map(|c| {
             probe_detected_bore(
-                mesh,
                 &bvh,
                 Vec3::from_array(c.center),
                 Vec3::from_array(c.axis),
@@ -571,9 +744,6 @@ pub fn verify_spec_on_mesh(
         }
     };
 
-    // Strict 1-to-1 matching: evaluate all compatible (req_idx, det_idx) pairs ordered by
-    // (pos_error, diameter_error) so closest valid pairs claim their holes first, guaranteeing
-    // two requirements can never share the same measured bore.
     struct ResolvedReq {
         axis: Vec3,
         expected_diameter: f64,
@@ -630,29 +800,112 @@ pub fn verify_spec_on_mesh(
         });
     }
 
-    let mut pairs: Vec<(usize, usize, f64, f64)> = Vec::new();
-    for (ri, req) in contract.bores.iter().enumerate() {
-        let r = &resolved_reqs[ri];
-        if r.unchecked_reason.is_some() {
-            continue;
+    // Every way `det` misses `req`; empty when it meets it.
+    let bore_failures = |req: &BoreRequirement, r: &ResolvedReq, det: &DetectedBore| -> Vec<String> {
+        let (delta_vec, pos_err) = perp_delta(r.axis, &req.center_mm, det.center);
+        let diam_err = det.diameter - r.expected_diameter;
+        let measured_kind = det.kind();
+        let depth_err = req.depth_mm.map(|exp_d| det.depth - exp_d);
+        let mut fail_reasons = Vec::new();
+        let tilt_deg = det.axis.dot(r.axis).abs().min(1.0).acos().to_degrees();
+        if tilt_deg > AXIS_TOL_DEG {
+            fail_reasons.push(format!("axis is tilted by {tilt_deg:.2} deg, more than {AXIS_TOL_DEG} deg"));
         }
-        for (di, det) in detected.iter().enumerate() {
-            if det.axis.dot(r.axis).abs() < 0.99 {
-                continue;
+        if det.arc_deg < req.min_arc_deg {
+            fail_reasons.push(format!(
+                "wall covers {:.0} deg of the circle, less than {:.0} deg",
+                det.arc_deg, req.min_arc_deg
+            ));
+        }
+        if pos_err > req.pos_tol_mm + 1e-9 {
+            fail_reasons.push(format!(
+                "center offset {:.4} mm (delta [{:.4}, {:.4}, {:.4}] mm) exceeds ±{:.4} mm",
+                pos_err, delta_vec.x, delta_vec.y, delta_vec.z, req.pos_tol_mm
+            ));
+        }
+        if diam_err.abs() > req.diameter_tol_mm + 1e-9 {
+            fail_reasons.push(format!(
+                "diameter {:.4} mm deviates by {:+.4} mm from {:.4} ±{:.4} mm",
+                det.diameter, diam_err, r.expected_diameter, req.diameter_tol_mm
+            ));
+        }
+        if det.covered {
+            fail_reasons.push("hole is partly covered at an end, or closed at both".into());
+        } else if measured_kind != req.kind {
+            fail_reasons.push(format!(
+                "bore is {} (depth {:.3} mm), expected {}",
+                measured_kind.as_str(),
+                det.depth,
+                req.kind.as_str()
+            ));
+        }
+        if req.kind == BoreKind::Blind {
+            if let (Some(exp_depth), Some(d_err)) = (req.depth_mm, depth_err) {
+                let dtol = req.depth_tol_mm.unwrap_or(req.diameter_tol_mm);
+                if d_err.abs() > dtol + 1e-9 {
+                    fail_reasons.push(format!(
+                        "blind depth {:.4} mm deviates by {:+.4} mm from {:.4} ±{:.4} mm",
+                        det.depth, d_err, exp_depth, dtol
+                    ));
+                }
             }
-            let (_, pos_err) = perp_delta(r.axis, &req.center_mm, det.center);
-            let diam_err = (det.diameter - r.expected_diameter).abs();
-            pairs.push((ri, di, pos_err, diam_err));
         }
-    }
-    pairs.sort_by(|a, b| a.2.total_cmp(&b.2).then_with(|| a.3.total_cmp(&b.3)));
+        // Reported apart from the diameter, which is right on average for an oval.
+        let [narrow, wide] = det.diameter_range;
+        let off = (wide - r.expected_diameter).max(r.expected_diameter - narrow);
+        if diam_err.abs() <= req.diameter_tol_mm + 1e-9
+            && off > req.diameter_tol_mm + 1e-9
+        {
+            fail_reasons.push(format!(
+                "hole is not round: {narrow:.4} to {wide:.4} mm across, expected {:.4} ±{:.4} mm",
+                r.expected_diameter, req.diameter_tol_mm
+            ));
+        }
+        fail_reasons
+    };
 
-    let mut req_match: Vec<Option<usize>> = vec![None; contract.bores.len()];
-    let mut det_used = vec![false; detected.len()];
-    for (ri, di, _, _) in pairs {
-        if req_match[ri].is_none() && !det_used[di] {
+    // How far hole `di` is from what requirement `ri` asks: position to the micrometre, then the
+    // diameter error, which decides between holes on one axis.
+    let distance = |ri: usize, di: usize| {
+        let (r, det) = (&resolved_reqs[ri], &detected[di]);
+        let (_, pos_err) = perp_delta(r.axis, &contract.bores[ri].center_mm, det.center);
+        ((pos_err * 1e3).round(), (det.diameter - r.expected_diameter).abs(), pos_err)
+    };
+    let closer = |a: &(f64, f64, f64), b: &(f64, f64, f64)| {
+        a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)).then_with(|| a.2.total_cmp(&b.2))
+    };
+    let checkable = |ri: usize| resolved_reqs[ri].unchecked_reason.is_none();
+    let meeting: Vec<Vec<usize>> = (0..contract.bores.len())
+        .map(|ri| {
+            let mut holes: Vec<usize> = (0..detected.len())
+                .filter(|&di| {
+                    let req = &contract.bores[ri];
+                    // Most holes are ruled out by position or size, without wording why.
+                    let (_, diam_err, pos_err) = distance(ri, di);
+                    checkable(ri)
+                        && pos_err <= req.pos_tol_mm + 1e-9
+                        && diam_err <= req.diameter_tol_mm + 1e-9
+                        && bore_failures(req, &resolved_reqs[ri], &detected[di]).is_empty()
+                })
+                .collect();
+            holes.sort_by(|&a, &b| closer(&distance(ri, a), &distance(ri, b)));
+            holes
+        })
+        .collect();
+    let mut order: Vec<usize> = (0..contract.bores.len()).collect();
+    order.sort_by_key(|&ri| !contract.bores[ri].required);
+    let (mut req_match, mut owner) = match_holes(&meeting, &order, detected.len());
+    // Requirements nothing meets take the holes left, closest pair first, to report what is wrong.
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    for &ri in order.iter().filter(|&&ri| req_match[ri].is_none() && checkable(ri)) {
+        let parallel = |di: &usize| detected[*di].axis.dot(resolved_reqs[ri].axis).abs() >= 0.99;
+        pairs.extend((0..detected.len()).filter(|&di| owner[di].is_none()).filter(parallel).map(|di| (ri, di)));
+    }
+    pairs.sort_by(|&(ra, da), &(rb, db)| closer(&distance(ra, da), &distance(rb, db)));
+    for (ri, di) in pairs {
+        if req_match[ri].is_none() && owner[di].is_none() {
+            owner[di] = Some(ri);
             req_match[ri] = Some(di);
-            det_used[di] = true;
         }
     }
 
@@ -715,45 +968,10 @@ pub fn verify_spec_on_mesh(
         let det = &detected[di];
         let (delta_vec, pos_err) = perp_delta(r.axis, &req.center_mm, det.center);
         let diam_err = det.diameter - r.expected_diameter;
-        let measured_kind = if det.through {
-            BoreKind::Through
-        } else {
-            BoreKind::Blind
-        };
+        let measured_kind = det.kind();
         let depth_err = req.depth_mm.map(|exp_d| det.depth - exp_d);
 
-        let mut fail_reasons = Vec::new();
-        if pos_err > req.pos_tol_mm + 1e-9 {
-            fail_reasons.push(format!(
-                "center offset {:.4} mm (delta [{:.4}, {:.4}, {:.4}] mm) exceeds ±{:.4} mm",
-                pos_err, delta_vec.x, delta_vec.y, delta_vec.z, req.pos_tol_mm
-            ));
-        }
-        if diam_err.abs() > req.diameter_tol_mm + 1e-9 {
-            fail_reasons.push(format!(
-                "diameter {:.4} mm deviates by {:+.4} mm from {:.4} ±{:.4} mm",
-                det.diameter, diam_err, r.expected_diameter, req.diameter_tol_mm
-            ));
-        }
-        if measured_kind != req.kind {
-            fail_reasons.push(format!(
-                "bore is {} (depth {:.3} mm), expected {}",
-                measured_kind.as_str(),
-                det.depth,
-                req.kind.as_str()
-            ));
-        }
-        if req.kind == BoreKind::Blind {
-            if let (Some(exp_depth), Some(d_err)) = (req.depth_mm, depth_err) {
-                let dtol = req.depth_tol_mm.unwrap_or(req.diameter_tol_mm);
-                if d_err.abs() > dtol + 1e-9 {
-                    fail_reasons.push(format!(
-                        "blind depth {:.4} mm deviates by {:+.4} mm from {:.4} ±{:.4} mm",
-                        det.depth, d_err, exp_depth, dtol
-                    ));
-                }
-            }
-        }
+        let fail_reasons = bore_failures(req, r, det);
 
         let status = if fail_reasons.is_empty() {
             FeatureCheckStatus::Pass
@@ -772,6 +990,7 @@ pub fn verify_spec_on_mesh(
                 axis: det.axis.to_array(),
                 center_mm: det.center.to_array(),
                 diameter_mm: det.diameter,
+                diameter_range_mm: det.diameter_range,
                 kind: measured_kind,
                 through: det.through,
                 depth_mm: det.depth,

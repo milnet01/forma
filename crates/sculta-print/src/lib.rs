@@ -66,6 +66,21 @@ pub fn export_format_output_unit(ext: &str) -> &'static str {
     }
 }
 
+/// Most bytes read from a `.sculta` script.
+const MAX_SCRIPT_BYTES: usize = 32 * 1024 * 1024;
+/// Most bytes read from a spec or calibration file, room for thousands of entries.
+pub(crate) const MAX_JSON_BYTES: usize = 1024 * 1024;
+
+/// Reads a text file of at most `max` bytes.
+pub(crate) fn read_text_file(path: &Path, max: usize) -> std::io::Result<String> {
+    let mut text = String::new();
+    std::fs::File::open(path)?.take(max as u64 + 1).read_to_string(&mut text)?;
+    if text.len() > max {
+        return Err(std::io::Error::other(format!("file exceeds {max} bytes")));
+    }
+    Ok(text)
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum PrintError {
     #[error("unknown printer profile '{0}'")]
@@ -863,7 +878,7 @@ pub fn load_input_path_with_roots(path_or_stdin: &str, roots: &[PathBuf]) -> Res
 
     match ext.as_str() {
         "sculta" => {
-            let src = std::fs::read_to_string(path)?;
+            let src = read_text_file(path, MAX_SCRIPT_BYTES)?;
             load_sculta_script_with_roots(&src, stem, roots)
         }
         "stl" | "obj" | "glb" => {

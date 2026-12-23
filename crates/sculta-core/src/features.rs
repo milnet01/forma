@@ -957,7 +957,6 @@ fn detect_cylinders(
             .then_with(|| a.center[1].total_cmp(&b.center[1]))
             .then_with(|| a.center[2].total_cmp(&b.center[2]))
     });
-    cylinders.truncate(32);
 
     (cylinders, claimed)
 }
@@ -1324,8 +1323,18 @@ fn estimate_wall_thickness(
     })
 }
 
+/// Cylinders kept in a [`MeshFeatures`] report, bores and larger radii first.
+const MAX_REPORTED_CYLINDERS: usize = 32;
+
 /// Compile compact, deterministic geometric facts from `mesh`.
 pub fn extract_features(mesh: &PolyMesh) -> MeshFeatures {
+    let mut features = extract_all_features(mesh);
+    features.cylinders.truncate(MAX_REPORTED_CYLINDERS);
+    features
+}
+
+/// [`extract_features`] with every cylinder kept, for a check that must not miss a small hole.
+pub fn extract_all_features(mesh: &PolyMesh) -> MeshFeatures {
     let empty = || MeshFeatures {
         bbox_min: [0.0; 3],
         bbox_max: [0.0; 3],
