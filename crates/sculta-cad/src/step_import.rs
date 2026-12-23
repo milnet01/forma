@@ -386,8 +386,9 @@ const MAX_NAME_CHARS: usize = 256;
 const MAX_READS_PER_BYTE: u64 = 64;
 
 /// The outline work one import may do: each face costs the square of its boundary points, as ear
-/// clipping does. This allows 32 faces at `MAX_FACE_POINTS`, or a million of 90 points.
-const MAX_OUTLINE_WORK: u64 = 32 * (MAX_FACE_POINTS * MAX_FACE_POINTS) as u64;
+/// clipping does. This allows 64 faces at `MAX_FACE_POINTS`: about as many triangles as a scene
+/// holds, so an import that fits the scene does not reach it.
+const MAX_OUTLINE_WORK: u64 = 64 * (MAX_FACE_POINTS * MAX_FACE_POINTS) as u64;
 
 /// A limit that shared references can draw on; `None` once more was asked than was left.
 struct Budget(Cell<Option<u64>>);
@@ -1134,9 +1135,13 @@ impl ParsedStep {
                     continue;
                 };
                 let faces_before = mesh.faces.len();
+                let surface = self.parse_analytic_surface(surf_id, radians);
+                // Many curved faces need no clipping, so theirs is counted where it happens.
+                let curved = surface.is_some_and(|s| !matches!(s, AnalyticSurface::Plane { .. }));
+                let cap = if curved { MAX_CURVED_FACE_POINTS } else { MAX_FACE_POINTS };
                 let Some(loops) = self
-                    .collect_face_loops(&bounds)
-                    .filter(|loops| self.take_outline_work(loops))
+                    .collect_face_loops(&bounds, cap)
+                    .filter(|loops| curved || self.take_outline_work(loops))
                 else {
                     self.check_read_limit()?;
                     *skipped_faces
@@ -1147,7 +1152,7 @@ impl ParsedStep {
                 let mat_id = get_mat(&mut mesh, item_colors.get(&fid).or(solid_color));
                 let op_id = fi_counter;
 
-                if let Some(surf) = self.parse_analytic_surface(surf_id, radians) {
+                if let Some(surf) = surface {
                     let s_id = mesh.add_surface(surf);
                     let sr = SurfaceRef::new(s_id, same_sense);
                     let band = |tag| StepBand {
@@ -1155,6 +1160,7 @@ impl ParsedStep {
                         mat_id,
                         op_id,
                         tag,
+                        outline_left: &self.outline_left,
                     };
                     match surf {
                         AnalyticSurface::Plane { origin, normal, .. } => {
@@ -1541,8 +1547,8 @@ impl ParsedStep {
         self.entity(cid)
     }
 
-    /// The boundary loops of a face as points, or `None` past `MAX_FACE_POINTS`.
-    fn collect_face_loops(&self, bounds: &[(usize, bool)]) -> Option<Vec<(Vec<Vec3>, bool)>> {
+    /// The boundary loops of a face as points, or `None` past `cap` points.
+    fn collect_face_loops(&self, bounds: &[(usize, bool)], cap: usize) -> Option<Vec<(Vec<Vec3>, bool)>> {
         let mut out = Vec::new();
         let mut kept = 0usize;
         for &(bid, is_outer) in bounds {
@@ -1559,7 +1565,7 @@ impl ParsedStep {
                         }
                     }
                     // One more than the cap: a closed loop ends on a copy of its first point.
-                    if kept + pts.len() > MAX_FACE_POINTS + 1 {
+                    if kept + pts.len() > cap + 1 {
                         return None;
                     }
                 }
@@ -2092,10 +2098,14 @@ fn sample_conic_arc(
         .collect()
 }
 
-/// The most points one face may hold across its loops. The ear clipper's budget is
-/// 8n^2, so a crafted face at this cap can still take seconds (measured 2026-12-16: 28 s at
+/// The most points a face that needs clipping may hold across its loops. That is every planar,
+/// extruded and b-spline face, and a curved face with holes. The ear clipper's budget is 8n^2, so a crafted face at this cap can still take seconds (measured 2026-12-16: 28 s at
 /// 32,000 points); a face past it is left untriangulated and counted as skipped.
 const MAX_FACE_POINTS: usize = 16_384;
+
+/// The most boundary points read for a cylinder, cone, sphere or torus face. A band between two rims
+/// has at most two points per mesh face, and a scene part holds 200,000 faces by default.
+const MAX_CURVED_FACE_POINTS: usize = 400_000;
 
 /// Tessellate a whole b-spline surface, ignoring the face's edges.
 fn add_untrimmed_patch(
@@ -2801,14 +2811,20 @@ fn rim_center(points: &[Vec3]) -> Vec3 {
     sum / length
 }
 
-struct StepBand {
+struct StepBand<'a> {
     sr: SurfaceRef,
     mat_id: u16,
     op_id: u32,
     tag: &'static str,
+    outline_left: &'a Budget,
 }
 
-impl StepBand {
+impl StepBand<'_> {
+    /// Whether the import may still clip an outline of `points` points on this face.
+    fn take_outline(&self, points: usize) -> bool {
+        points <= MAX_FACE_POINTS && self.outline_left.take((points * points) as u64)
+    }
+
     fn face(&self, mesh: &mut PolyMesh, indices: &[usize]) {
         let mut verts = SmallVec::<[usize; 4]>::from_slice(indices);
         if !self.sr.same_sense {
@@ -3477,6 +3493,9 @@ fn tessellate_revolved_trimmed(
             }
         }
 
+        if !band.take_outline(all_uv.len()) {
+            return false;
+        }
         return triangulate_uv_trimmed(
             mesh,
             TrimmedUvInput {
@@ -3597,6 +3616,9 @@ fn tessellate_revolved_trimmed(
                 let z = z_min + (z_max - z_min) * (j as f64 / v_steps as f64);
                 interior_candidates.push((s, z));
             }
+        }
+        if !band.take_outline(all_uv.len()) {
+            return false;
         }
         return triangulate_uv_trimmed(
             mesh,
@@ -3896,6 +3918,9 @@ fn tessellate_sphere_face(
         }
     }
 
+    if !band.take_outline(all_uv.len()) {
+        return;
+    }
     let _ = triangulate_uv_trimmed(
         mesh,
         TrimmedUvInput {
@@ -4625,7 +4650,7 @@ REPRESENTATION_ITEM('') SURFACE() );");
             loop_refs += &format!(",#{id}");
         }
         data += &format!("#50=EDGE_LOOP('',({loop_refs})); #51=FACE_OUTER_BOUND('',#50,.T.);");
-        let loops = doc(&data).collect_face_loops(&[(51, true)]).expect("under the point cap");
+        let loops = doc(&data).collect_face_loops(&[(51, true)], MAX_FACE_POINTS).expect("under the point cap");
         assert_eq!(loops.iter().map(|(pts, outer)| (pts.len(), *outer)).collect::<Vec<_>>(), [(4, false), (4, false)]);
         let mut mesh = PolyMesh::new();
         tessellate_planar_face(&mut mesh, Vec3::ZERO, Vec3::Z, &loops, SurfaceRef::new(0, true), 0, 0);
@@ -4815,7 +4840,7 @@ mod limit_tests {
 #4=B_SPLINE_CURVE_WITH_KNOTS('',1,({ctrl}),.UNSPECIFIED.,.T.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);
 #5=EDGE_CURVE('',#3,#3,#4,.T.); #6=ORIENTED_EDGE('',*,*,#5,.T.); #7=EDGE_LOOP('',(#6)); #8=FACE_OUTER_BOUND('',#7,.T.);"
             ))
-            .collect_face_loops(&[(8, true)])
+            .collect_face_loops(&[(8, true)], MAX_FACE_POINTS)
         };
         // An odd count ends on the first point, which the closed loop does not repeat.
         let at_cap = loops(MAX_FACE_POINTS + 1).expect("a face at the cap is kept");
@@ -4846,5 +4871,48 @@ mod limit_tests {
         let triangle = [(vec![Vec3::ZERO, Vec3::X, Vec3::Y], true)];
         assert!(doc.take_outline_work(&triangle) && doc.take_outline_work(&triangle));
         assert!(!doc.take_outline_work(&triangle));
+    }
+
+    /// A cylinder face between two rims of `n` points each.
+    fn cylinder_between_rims(n: usize) -> String {
+        let mut data = String::from(
+            "#1=CARTESIAN_POINT('',(0.,0.,0.)); #2=AXIS2_PLACEMENT_3D('',#1,$,$); #3=CYLINDRICAL_SURFACE('',#2,1.);
+#4=ADVANCED_FACE('',(#17,#27),#3,.T.); #5=CLOSED_SHELL('',(#4));",
+        );
+        for (rim, z) in [(10, 0.0), (20, 1.0)] {
+            let first = 100 + rim * n;
+            let mut ctrl = String::new();
+            for i in 0..n {
+                let (y, x) = (std::f64::consts::TAU * i as f64 / n as f64).sin_cos();
+                data += &format!("#{}=CARTESIAN_POINT('',({x:?},{y:?},{z:?}));", first + i);
+                ctrl += &format!("#{},", first + i);
+            }
+            data += &format!(
+                "#{0}=VERTEX_POINT('',#{first});
+#{1}=B_SPLINE_CURVE_WITH_KNOTS('',1,({ctrl}#{first}),.UNSPECIFIED.,.T.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);
+#{2}=EDGE_CURVE('',#{0},#{0},#{1},.T.); #{3}=ORIENTED_EDGE('',*,*,#{2},.T.); #{4}=EDGE_LOOP('',(#{3})); #{5}=FACE_BOUND('',#{4},.T.);",
+                rim + 2,
+                rim + 3,
+                rim + 4,
+                rim + 5,
+                rim + 6,
+                rim + 7
+            );
+        }
+        data
+    }
+
+    #[test]
+    fn a_curved_face_that_needs_no_clipping_has_no_outline_limit() {
+        // More points than a clipped face may hold.
+        let n = MAX_FACE_POINTS / 2 + 100;
+        let mut doc = doc(&cylinder_between_rims(n));
+        doc.outline_left = Budget::new(0);
+        let mut skipped = BTreeMap::new();
+        let mesh = doc
+            .tessellate_solid(6, &[(5, true)], &HashMap::new(), 1.0, &mut skipped, 200_000)
+            .expect("within the limits");
+        assert!(skipped.is_empty(), "{skipped:?}");
+        assert!(mesh.faces.len() >= n, "{} faces for {n} points a rim", mesh.faces.len());
     }
 }
