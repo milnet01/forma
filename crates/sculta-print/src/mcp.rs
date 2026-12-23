@@ -2,10 +2,10 @@
 
 use crate::calibration::{resolve_bore_fit, BoreOrientation, FitCalibrationProfile};
 use crate::dfm::{
-    compute_checked_pose, CheckedPose, CompactDfmIssue, DfmCheckStatus, DfmOptions, DfmReport,
-    PlacementMode, PrintStats,
+    check_nozzle_mm, compute_checked_pose, CheckedPose, CompactDfmIssue, DfmCheckStatus,
+    DfmOptions, DfmReport, PlacementMode, PrintStats,
 };
-use crate::export_3mf::Export3mfOptions;
+use crate::export_3mf::{export_placed_bytes, Export3mfOptions};
 use crate::gate::{verify_spec_on_mesh, SpecContract, SpecEvalContext, SpecReport};
 use crate::orient::OrientCandidate;
 use crate::profiles::{
@@ -222,6 +222,12 @@ fn opt_f64_arg(args: &Value, key: &str) -> std::result::Result<Option<f64>, Stri
     }
 }
 
+fn opt_nozzle_arg(args: &Value) -> std::result::Result<Option<f64>, String> {
+    opt_f64_arg(args, "nozzle")?
+        .map(|n| check_nozzle_mm(n, "'nozzle'"))
+        .transpose()
+}
+
 fn opt_bool_arg(args: &Value, key: &str, default: bool) -> std::result::Result<bool, String> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(default),
@@ -332,7 +338,7 @@ fn handle_print_check(
         Some(p) => PlacementMode::parse(p)?,
         None => PlacementMode::Auto,
     };
-    let nozzle = opt_f64_arg(args, "nozzle")?;
+    let nozzle = opt_nozzle_arg(args)?;
     let spec_contract = load_spec_arg(args, roots)?;
     let calibration = load_calibration_arg(args, roots)?;
     let resolved = resolve_common(args, roots)?;
@@ -450,7 +456,7 @@ fn handle_print_export(args: &Value, roots: &[PathBuf]) -> std::result::Result<S
         Some(p) => PlacementMode::parse(p)?,
         None => PlacementMode::Fixed,
     };
-    let nozzle = opt_f64_arg(args, "nozzle")?;
+    let nozzle = opt_nozzle_arg(args)?;
     let resolved = resolve_common(args, roots)?;
 
     let dfm_opts = DfmOptions {
@@ -502,8 +508,7 @@ fn handle_print_export(args: &Value, roots: &[PathBuf]) -> std::result::Result<S
         ..Default::default()
     };
 
-    let bytes = target
-        .export_to_format_bytes(&ext, resolved.printer, resolved.material, &opts_3mf)
+    let bytes = export_placed_bytes(&target, &ext, resolved.printer, resolved.material, &opts_3mf)
         .map_err(|e| e.to_string())?;
     std::fs::write(p, &bytes).map_err(|e| format!("failed writing '{out_path}': {e}"))?;
 
@@ -518,21 +523,33 @@ fn handle_print_export(args: &Value, roots: &[PathBuf]) -> std::result::Result<S
         printer_id: resolved.printer.id.to_string(),
         material_id: resolved.material.id.to_string(),
         oriented: orient,
+        bbox_min_mm: checked_pose.checked_bbox_min_mm,
+        bbox_max_mm: checked_pose.checked_bbox_max_mm,
         checked_pose,
         unit_scale: resolved.unit_scale,
         parts: target.part_count(),
-        bbox_min_mm: bb.min.to_array(),
-        bbox_max_mm: bb.max.to_array(),
         size_mm: sz.to_array(),
     };
     serde_json::to_string(&out).map_err(|e| format!("json serialization failed: {e}"))
 }
+
+/// Every key `print_profiles` reads from its `fit` object.
+const FIT_KEYS: [&str; 5] = [
+    "nominal_shaft_diameter_mm",
+    "shaft_mm",
+    "radial_clearance_mm",
+    "clearance_mm",
+    "orientation",
+];
 
 fn handle_print_profiles(args: &Value, roots: &[PathBuf]) -> std::result::Result<String, String> {
     if let Some(fit_obj) = args.get("fit").filter(|v| !v.is_null()) {
         let fit_map = fit_obj
             .as_object()
             .ok_or_else(|| "'fit' must be an object".to_string())?;
+        if let Some(key) = fit_map.keys().find(|k| !FIT_KEYS.contains(&k.as_str())) {
+            return Err(format!("unknown key '{key}' in 'fit' (use {})", FIT_KEYS.join(", ")));
+        }
         let printer_id =
             opt_str_arg(args, &["printer", "printer_id"])?.unwrap_or(DEFAULT_PRINTER_ID);
         let printer = get_printer(printer_id)
@@ -542,7 +559,7 @@ fn handle_print_profiles(args: &Value, roots: &[PathBuf]) -> std::result::Result
                 .ok_or_else(|| PrintError::UnknownMaterial(mid.to_string()).to_string())?,
             None => default_material_for_printer(printer),
         };
-        let nozzle_mm = opt_f64_arg(args, "nozzle")?.unwrap_or(printer.default_nozzle_mm);
+        let nozzle_mm = opt_nozzle_arg(args)?.unwrap_or(printer.default_nozzle_mm);
         let shaft = fit_map
             .get("nominal_shaft_diameter_mm")
             .or_else(|| fit_map.get("shaft_mm"))
@@ -553,10 +570,7 @@ fn handle_print_profiles(args: &Value, roots: &[PathBuf]) -> std::result::Result
             .or_else(|| fit_map.get("clearance_mm"))
             .and_then(Value::as_f64)
             .ok_or_else(|| "'fit.radial_clearance_mm' (or 'clearance_mm') is required".to_string())?;
-        let orient_str = fit_map
-            .get("orientation")
-            .and_then(Value::as_str)
-            .unwrap_or("vertical");
+        let orient_str = opt_str_arg(fit_obj, &["orientation"])?.unwrap_or("vertical");
         let orientation = BoreOrientation::parse(orient_str)?;
         let cal = load_calibration_arg(args, roots)?;
         let res = resolve_bore_fit(

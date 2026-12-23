@@ -1,6 +1,8 @@
 //! sculta-print: CLI and opt-in MCP binary for 3D printing DFM audit,
 //! orientation, diagnostic heatmaps, and slicer-ready .3mf / .step export.
 
+use sculta_print::dfm::check_nozzle_mm;
+use sculta_print::export_3mf::export_placed_bytes;
 use sculta_print::{
     compute_checked_pose, default_material_for_printer, get_material, get_printer,
     list_heat_inserts, list_materials, list_printers, load_input_path, mcp, parse_tech,
@@ -67,7 +69,7 @@ fn print_help() {
            sculta-print check <input|-> [--printer <id>] [--material <id>] [--unit m|mm|auto] [--scale <f64>] [--placement auto|fixed] [--spec <path.json>] [--calibration <path.json>] [--heatmap <path.png>] [--skip-wall-thickness] [--layer-height <f64>] [--nozzle <f64>] [--json] [--detail summary|compact|full] [--include-faces]\n\
            sculta-print orient <input|-> [--printer <id>] [--material <id>] [--unit m|mm|auto] [--scale <f64>] [--layer-height <f64>] [--nozzle <f64>] [--out <path>] [--json] [--detail summary|compact|full] [--include-faces]\n\
            sculta-print export <input|-> --out <path.(3mf|step|stl|obj|glb)> [--printer <id>] [--material <id>] [--unit m|mm|auto] [--scale <f64>] [--placement fixed|auto] [--layer-height <f64>] [--nozzle <f64>] [--orient] [--no-thumbnail] [--modifier <part>] [--json]\n\
-           sculta-print fit --shaft <mm> --clearance <mm> --orientation vertical|horizontal|angled [--printer <id>] [--material <id>] [--nozzle <mm>] [--calibration <path.json>] [--json]\n\
+           sculta-print fit --shaft <mm> --clearance <mm> [--orientation vertical|horizontal|angled (default: vertical)] [--printer <id>] [--material <id>] [--nozzle <mm>] [--calibration <path.json>] [--json]\n\
            sculta-print profiles [--tech fdm|sla|msla|sls] [--json]\n\
            sculta-print --mcp [--root DIR]... [--log FILE]  limit MCP file access / write JSONL session journal\n\
            sculta-print --version\n\
@@ -221,6 +223,10 @@ fn parse_bounded_f64(raw: &str, flag: &str, min: f64, max: f64) -> Result<f64, C
     Ok(val)
 }
 
+fn parse_nozzle_mm(raw: &str, flag: &str) -> Result<f64, CliErr> {
+    check_nozzle_mm(parse_pos_f64(raw, flag)?, flag).map_err(CliErr::usage)
+}
+
 fn parse_common_flag(
     flag: &str,
     inline: Option<&str>,
@@ -254,7 +260,7 @@ fn parse_common_flag(
         }
         "--nozzle" => {
             let v = next_value(args, idx, inline, flag)?;
-            common.nozzle = Some(parse_bounded_f64(v, flag, 0.05, 5.0)?);
+            common.nozzle = Some(parse_nozzle_mm(v, flag)?);
             Ok(true)
         }
         "--json" => {
@@ -753,7 +759,7 @@ fn run_export(args: &[String]) -> Result<ExitCode, CliErr> {
         build_transform_mm,
     };
 
-    let bytes = target.export_to_format_bytes(&ext, printer, material, &opts_3mf)?;
+    let bytes = export_placed_bytes(&target, &ext, printer, material, &opts_3mf)?;
     std::fs::write(p, &bytes).map_err(PrintError::Io)?;
 
     let sz = bb.size();
@@ -770,8 +776,8 @@ fn run_export(args: &[String]) -> Result<ExitCode, CliErr> {
             checked_pose: &checked_pose,
             unit: &unit,
             parts: target.part_count(),
-            bbox_min_mm: bb.min.to_array(),
-            bbox_max_mm: bb.max.to_array(),
+            bbox_min_mm: checked_pose.checked_bbox_min_mm,
+            bbox_max_mm: checked_pose.checked_bbox_max_mm,
             size_mm: sz.to_array(),
         };
         let s = serde_json::to_string_pretty(&payload)
@@ -814,7 +820,7 @@ fn run_fit(args: &[String]) -> Result<ExitCode, CliErr> {
             "--material" => material_id = Some(next_value(args, &mut i, inline, flag)?.to_string()),
             "--nozzle" => {
                 let v = next_value(args, &mut i, inline, flag)?;
-                nozzle = Some(parse_bounded_f64(v, flag, 0.05, 5.0)?);
+                nozzle = Some(parse_nozzle_mm(v, flag)?);
             }
             "--shaft" | "--nominal-shaft" => {
                 let v = next_value(args, &mut i, inline, flag)?;

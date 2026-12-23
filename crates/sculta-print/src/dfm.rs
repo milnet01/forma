@@ -121,6 +121,18 @@ pub fn compute_checked_pose(
     }
 }
 
+/// Nozzle diameters in mm that the CLI and MCP server accept.
+pub const NOZZLE_RANGE_MM: [f64; 2] = [0.05, 5.0];
+
+/// Check a nozzle diameter given as the argument `name`.
+pub fn check_nozzle_mm(nozzle_mm: f64, name: &str) -> Result<f64, String> {
+    let [min, max] = NOZZLE_RANGE_MM;
+    if !(min..=max).contains(&nozzle_mm) {
+        return Err(format!("{name} must be in [{min}, {max}] mm, got {nozzle_mm}"));
+    }
+    Ok(nozzle_mm)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DfmOptions {
     pub layer_height_mm: Option<f64>,
@@ -576,18 +588,38 @@ pub fn audit_mesh(
             ""
         };
         let affected: Vec<usize> = oob_faces.into_iter().collect();
+        let (message, measured, threshold) = if dims_fit {
+            let lo = checked_pose.checked_bbox_min_mm;
+            let hi = checked_pose.checked_bbox_max_mm;
+            let area_lo = [usable_ox, usable_oy, 0.0];
+            let area_hi = [usable_ox + bx, usable_oy + by, bz];
+            let overshoot = (0..3)
+                .map(|k| (area_lo[k] - lo[k]).max(hi[k] - area_hi[k]))
+                .fold(0.0_f64, f64::max);
+            let message = format!(
+                "part fits the build volume but its position is outside the usable area by {:.3} mm: part spans [{:.2}, {:.2}, {:.2}] to [{:.2}, {:.2}, {:.2}] mm, usable area spans [{:.2}, {:.2}, {:.2}] to [{:.2}, {:.2}, {:.2}] mm on {}; move the part or use auto placement",
+                overshoot,
+                lo[0], lo[1], lo[2], hi[0], hi[1], hi[2],
+                area_lo[0], area_lo[1], area_lo[2], area_hi[0], area_hi[1], area_hi[2],
+                printer.id
+            );
+            (message, overshoot, 0.0)
+        } else {
+            let message = format!(
+                "part dimensions [{:.2} x {:.2} x {:.2}] mm exceed usable build volume [{:.2} x {:.2} x {:.2}] mm on {}{}",
+                sx, sy, sz, bx, by, bz, printer.id, rot_hint
+            );
+            (message, sx.max(sy).max(sz), bx.min(by).min(bz))
+        };
         issues.push(DfmIssue {
             check: "build_volume".into(),
             severity: FaceSeverity::Critical,
-            message: format!(
-                "part dimensions [{:.2} x {:.2} x {:.2}] mm exceed usable build volume [{:.2} x {:.2} x {:.2}] mm on {}{}",
-                sx, sy, sz, bx, by, bz, printer.id, rot_hint
-            ),
+            message,
             count: affected.len().max(1),
             affected_faces: affected,
             location_mm: None,
-            measured_value: Some(sx.max(sy).max(sz)),
-            threshold_value: Some(bx.min(by).min(bz)),
+            measured_value: Some(measured),
+            threshold_value: Some(threshold),
         });
     }
 
@@ -695,6 +727,31 @@ pub fn audit_mesh(
     stats.height_to_width_ratio = finite_or_zero(h_to_w);
 
     let mut bed_status = DfmCheckStatus::Pass;
+
+    // Fixed placement prints the part where it is, so it must reach the bed at Z = 0.
+    // SLS powder holds a part up at any height; resin parts are often raised to stand on supports.
+    if options.placement == PlacementMode::Fixed && printer.tech != Tech::Sls && z_min > bed_tol {
+        let (status, severity, advice) = if printer.tech == Tech::Fdm {
+            (DfmCheckStatus::Fail, FaceSeverity::Critical, "move it down to Z = 0 or use auto placement")
+        } else {
+            (DfmCheckStatus::Warn, FaceSeverity::Warning, "it needs supports down to the bed")
+        };
+        bed_status = status;
+        let bed_faces: Vec<usize> = (0..n_faces).filter(|&fi| is_bed_face[fi]).collect();
+        for &fi in &bed_faces {
+            bump(&mut face_severities, fi, severity);
+        }
+        issues.push(DfmIssue {
+            check: "bed_adhesion".into(),
+            severity,
+            message: format!("part floats {z_min:.2} mm above the bed; {advice}"),
+            count: bed_faces.len().max(1),
+            affected_faces: bed_faces,
+            location_mm: Some([com.x, com.y, z_min]),
+            measured_value: Some(z_min),
+            threshold_value: Some(bed_tol),
+        });
+    }
 
     if printer.tech == Tech::Fdm && !com_inside {
         bed_status = DfmCheckStatus::Fail;

@@ -3,10 +3,11 @@
 
 use crate::profiles::{MaterialProfile, PrinterProfile};
 use crate::units::scale_mesh_to_mm;
-use crate::PrintError;
+use crate::{LoadedGeometry, LoadedInput, PrintError};
+use sculta_core::export::write_scene_glb_bytes_with_options;
 use sculta_core::math::{Aabb, Vec3};
 use sculta_core::render::render_quad_png_bytes;
-use sculta_core::{Material, PolyMesh, Scene};
+use sculta_core::{Material, PolyMesh, Scene, Unit};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::cmp::Reverse;
@@ -1191,10 +1192,10 @@ fn export_3mf_parts(
                 "id": asm.asm_obj_id,
                 "name": asm.part_name,
                 "bbox": [
-                    asm.bbox.min.x,
-                    asm.bbox.min.y,
-                    asm.bbox.max.x,
-                    asm.bbox.max.y
+                    asm.bbox.min.x + shift_vec.x,
+                    asm.bbox.min.y + shift_vec.y,
+                    asm.bbox.max.x + shift_vec.x,
+                    asm.bbox.max.y + shift_vec.y
                 ],
                 "layer_height": layer_h,
                 "area": asm.area_mm2
@@ -1330,6 +1331,48 @@ pub fn export_step_scaled_mm_bytes(mesh: &PolyMesh, scale_to_mm: f64) -> crate::
     }
     sculta_core::export::write_step_bytes_with_unit(&scaled, sculta_core::Unit::Millimeter)
         .map_err(PrintError::Export)
+}
+
+/// Export already-mm geometry to `ext` at the bed placement in `opts.build_transform_mm`.
+/// A `.3mf` stores the placement beside the mesh; the other formats have no such field, so
+/// their geometry is moved.
+pub fn export_placed_bytes(
+    input: &LoadedInput,
+    ext: &str,
+    printer: &PrinterProfile,
+    material: &MaterialProfile,
+    opts: &Export3mfOptions,
+) -> crate::Result<Vec<u8>> {
+    let ext_low = ext.trim_start_matches('.').to_ascii_lowercase();
+    let Some(shift) = opts.build_transform_mm.filter(|_| ext_low != "3mf") else {
+        return input.export_to_format_bytes(ext, printer, material, opts);
+    };
+    if let ("glb", LoadedGeometry::Scene(scene)) = (ext_low.as_str(), &input.geometry) {
+        if scene.placed_nodes().nth(1).is_some() {
+            // Moving the nodes keeps the parts separate and the instances shared.
+            let nodes: Vec<_> = scene
+                .placed_nodes()
+                .map(|mut node| {
+                    for (t, d) in node.trs.translation.iter_mut().zip(shift) {
+                        *t += d;
+                    }
+                    node
+                })
+                .collect();
+            return write_scene_glb_bytes_with_options(&nodes, Unit::Millimeter, Default::default())
+                .map_err(PrintError::Export);
+        }
+    }
+    // `translate` also moves the analytic surfaces that STEP export writes.
+    let mut mesh = input.to_merged_mesh();
+    mesh.translate(Vec3::from_array(shift));
+    let placed = LoadedInput {
+        source_label: input.source_label.clone(),
+        is_sculta_source: input.is_sculta_source,
+        mesh_unit: Some(Unit::Millimeter),
+        geometry: LoadedGeometry::Mesh(mesh),
+    };
+    placed.export_to_format_bytes(ext, printer, material, opts)
 }
 
 #[cfg(test)]
@@ -1770,6 +1813,32 @@ pub(crate) mod tests {
             serde_json::from_slice(&entries["Metadata/plate_1.json"].data).unwrap();
         assert_eq!(plate["plate_id"], 1);
         assert_eq!(plate["printer_id"], "bambu_p1s");
+    }
+
+    #[test]
+    fn plate_json_object_boxes_include_the_placement() {
+        let printer = get_printer("bambu_p1s").unwrap();
+        let mat = get_material("PLA").unwrap();
+        let mut scene = Scene::new();
+        let mut a = make_box(20.0, 10.0, 10.0, 1);
+        a.translate(Vec3::new(0.0, 0.0, 5.0));
+        let mut b = make_box(20.0, 10.0, 10.0, 1);
+        b.translate(Vec3::new(30.0, 0.0, 5.0));
+        scene.set_part("a", a).unwrap();
+        scene.set_part("b", b).unwrap();
+        let opts = Export3mfOptions {
+            include_thumbnail: false,
+            build_transform_mm: Some([100.0, 50.0, 0.0]),
+            ..Default::default()
+        };
+        let bytes = export_3mf_scene_bytes(&scene, printer, mat, &opts).unwrap();
+        let entries = parse_and_verify_zip(&bytes);
+        let plate: serde_json::Value =
+            serde_json::from_slice(&entries["Metadata/plate_1.json"].data).unwrap();
+        assert_eq!(plate["bbox_min_mm"], json!([90.0, 45.0, 0.0]));
+        assert_eq!(plate["bbox_max_mm"], json!([140.0, 55.0, 10.0]));
+        assert_eq!(plate["bbox_objects"][0]["bbox"], json!([90.0, 45.0, 110.0, 55.0]));
+        assert_eq!(plate["bbox_objects"][1]["bbox"], json!([120.0, 45.0, 140.0, 55.0]));
     }
 
     #[test]
