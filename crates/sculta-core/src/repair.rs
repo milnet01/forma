@@ -9,9 +9,13 @@
 //! 5. Connected-component BFS winding propagation & outward orientation
 //! 6. Newell-plane ear-clipping boundary hole filling
 
-use crate::curves::{cross2d, ear_clip_2d, pt_in_tri_2d};
+use crate::bvh4::Bvh4;
+use crate::curves::{
+    cross2d, ear_clip_2d, poly_area_2d, pt_in_poly_2d, pt_in_tri_2d,
+    triangulate_polygon_with_holes_2d, HoleLoop2d, BRIDGE_SEARCH_BUDGET,
+};
 use crate::invariants::MeshInvariants;
-use crate::math::Vec3;
+use crate::math::{Aabb, Vec3};
 use crate::mesh::PolyMesh;
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
@@ -482,8 +486,11 @@ pub fn repair_mesh(mesh: &PolyMesh, opts: &RepairOptions) -> (PolyMesh, RepairRe
         }
 
         let mut used_he: HashSet<(usize, usize)> = HashSet::new();
+        // Hash order differs from run to run; the patches must not.
+        cap_next.values_mut().for_each(|outs| outs.sort_unstable());
         let mut start_keys: Vec<usize> = cap_next.keys().copied().collect();
         start_keys.sort_unstable();
+        let mut rings: Vec<Vec<usize>> = Vec::new();
 
         for start in start_keys {
             let Some(outs) = cap_next.get(&start).cloned() else {
@@ -521,18 +528,25 @@ pub fn repair_mesh(mesh: &PolyMesh, opts: &RepairOptions) -> (PolyMesh, RepairRe
                 if !closed {
                     continue;
                 }
-                for ring in split_at_repeats(&loop_vs) {
-                    let tris = ear_clip_hole_3d(&out.verts, &ring, &blocked_edges);
-                    if !tris.is_empty() {
-                        rep.holes_filled += 1;
-                        rep.fill_triangles += tris.len();
-                        for [a, b, c] in tris {
-                            blocked_edges.insert(undir_edge(a, b));
-                            blocked_edges.insert(undir_edge(b, c));
-                            blocked_edges.insert(undir_edge(c, a));
-                            out.add_face(SmallVec::from_slice(&[a, b, c]), 0, Some("repaired"));
-                        }
-                    }
+                rings.extend(split_at_repeats(&loop_vs));
+            }
+        }
+
+        let mut budget = FillBudget::default();
+        for (ring, islands) in group_islands(&out.verts, rings, &mut budget.pair_steps) {
+            let tris = if islands.is_empty() {
+                ear_clip_hole_3d(&out.verts, &ring, &blocked_edges)
+            } else {
+                fill_around_islands(&out.verts, &ring, &islands, &blocked_edges, &mut budget)
+            };
+            if !tris.is_empty() {
+                rep.holes_filled += 1;
+                rep.fill_triangles += tris.len();
+                for [a, b, c] in tris {
+                    blocked_edges.insert(undir_edge(a, b));
+                    blocked_edges.insert(undir_edge(b, c));
+                    blocked_edges.insert(undir_edge(c, a));
+                    out.add_face(SmallVec::from_slice(&[a, b, c]), 0, Some("repaired"));
                 }
             }
         }
@@ -572,6 +586,24 @@ pub fn repair_mesh(mesh: &PolyMesh, opts: &RepairOptions) -> (PolyMesh, RepairRe
 /// The same share as the automatic weld tolerance.
 const HOLE_SLACK: f64 = 1e-6;
 
+/// The work one repair may spend on islands, so that a crafted mesh cannot stall it.
+struct FillBudget {
+    /// Loops and corners looked at to find what lies inside what. Past it, the loops left
+    /// are capped each on its own.
+    pair_steps: u64,
+    /// Corners squared, summed over the openings filled around islands, as clipping costs
+    /// about that. An opening past it stays open.
+    clip_steps: u64,
+    /// See `BRIDGE_SEARCH_BUDGET`.
+    bridge_steps: u64,
+}
+
+impl Default for FillBudget {
+    fn default() -> Self {
+        Self { pair_steps: 200_000_000, clip_steps: 1_000_000_000, bridge_steps: BRIDGE_SEARCH_BUDGET }
+    }
+}
+
 /// Split a boundary loop that passes a vertex more than once into loops that do not, so
 /// openings that meet at a corner are filled one by one, as they are when the trace starts
 /// at that corner and finds them separately.
@@ -592,6 +624,257 @@ fn split_at_repeats(loop_vs: &[usize]) -> Vec<Vec<usize>> {
     }
     rings.push(path);
     rings
+}
+
+/// The plane an opening lies in, for working on it in 2D: an outline that turns
+/// counter-clockwise about the plane's normal does so in the 2D view too.
+struct FlatView {
+    origin: Vec3,
+    u: Vec3,
+    v: Vec3,
+    scale: f64,
+}
+
+impl FlatView {
+    /// `size` is how far the opening reaches from `origin`. The clippers' tolerances are
+    /// absolute, so every opening is scaled to the size that suits them.
+    fn new(origin: Vec3, n_unit: Vec3, size: f64) -> Self {
+        let ref_ax = if n_unit.x.abs() < 0.9 { Vec3::X } else { Vec3::Y };
+        let u = n_unit.cross(ref_ax).normalized();
+        Self { origin, u, v: n_unit.cross(u), scale: 100.0 / size }
+    }
+
+    fn at(&self, p: Vec3) -> (f64, f64) {
+        let d = p - self.origin;
+        (d.dot(self.u) * self.scale, d.dot(self.v) * self.scale)
+    }
+}
+
+/// Whether no triangle faces the wrong way by more than `slack`: one that does lies outside
+/// the outline, and its height is how far it reaches.
+fn all_face_up(pts: &[(f64, f64)], tris: &[[usize; 3]], slack: f64) -> bool {
+    tris.iter().all(|&[a, b, c]| {
+        let side = |p: usize, q: usize| (pts[p].0 - pts[q].0).hypot(pts[p].1 - pts[q].1);
+        let longest = side(a, b).max(side(b, c)).max(side(c, a));
+        cross2d(pts[a], pts[b], pts[c]) >= -slack * longest
+    })
+}
+
+fn uses_blocked_edge(tris: &[[usize; 3]], blocked_edges: &HashSet<(usize, usize)>) -> bool {
+    tris.iter().any(|&[a, b, c]| {
+        [(a, b), (b, c), (c, a)]
+            .iter()
+            .any(|&(u, v)| blocked_edges.contains(&undir_edge(u, v)))
+    })
+}
+
+/// How far the loop reaches from its first vertex.
+fn loop_size(verts: &[Vec3], ring: &[usize]) -> f64 {
+    ring.iter().map(|&v| (verts[v] - verts[ring[0]]).len()).fold(0.0, f64::max)
+}
+
+/// Pair each opening with the islands in it, which its patch must go around.
+///
+/// An island's loop lies inside the opening, in the same plane, and turns the other way. A
+/// loop that turns the same way is an opening of its own, as when one cup stands in another,
+/// and so is one out of the plane, as the far end of a tapered tube is. An opening in an
+/// island is on its own again.
+fn group_islands(
+    verts: &[Vec3],
+    rings: Vec<Vec<usize>>,
+    pair_steps: &mut u64,
+) -> Vec<(Vec<usize>, Vec<Vec<usize>>)> {
+    if rings.len() < 2 {
+        return rings.into_iter().map(|r| (r, Vec::new())).collect();
+    }
+    let boxes: Vec<Aabb> = rings
+        .iter()
+        .map(|r| {
+            let mut bb = Aabb::empty();
+            r.iter().for_each(|&v| bb.include(verts[v]));
+            bb
+        })
+        .collect();
+    let normals: Vec<Vec3> = rings.iter().map(|r| face_area_vec(verts, r)).collect();
+    let areas: Vec<f64> = normals.iter().map(|n| n.len()).collect();
+    let bvh = Bvh4::build(rings.len(), |i| boxes[i], |i| boxes[i].center());
+    // An island may sit off the opening's plane by the slack, and so may its box.
+    let bounds = &bvh.root_aabb;
+    let pad = HOLE_SLACK * bounds.size().len().max(bounds.min.len()).max(bounds.max.len());
+
+    // Whether `inner` lies in the plane of `outer` and inside its outline.
+    let holds = |outer: usize, inner: usize| {
+        let ring = &rings[outer];
+        let (origin, size) = (verts[ring[0]], loop_size(verts, ring));
+        let n_unit = normals[outer].normalized();
+        // Far from the origin, f32 rounding moves a corner by up to 1e-7 of the distance.
+        let slack = HOLE_SLACK * size.max(origin.len());
+        let flat = |r: &[usize]| r.iter().all(|&v| (verts[v] - origin).dot(n_unit).abs() <= slack);
+        if !flat(&rings[inner]) || !flat(ring) {
+            return false;
+        }
+        let view = FlatView::new(origin, n_unit, size);
+        let outline: Vec<(f64, f64)> = ring.iter().map(|&v| view.at(verts[v])).collect();
+        // The loops may share corners, but never an edge, so the middle of one is off the outline.
+        let probe = (verts[rings[inner][0]] + verts[rings[inner][1]]) * 0.5;
+        pt_in_poly_2d(view.at(probe), &outline)
+    };
+
+    let mut by_area: Vec<usize> = (0..rings.len()).collect();
+    by_area.sort_by(|&a, &b| areas[b].total_cmp(&areas[a]).then(a.cmp(&b)));
+    let mut island_of: Vec<Option<usize>> = vec![None; rings.len()];
+    let mut near: Vec<u32> = Vec::new();
+    for inner in by_area {
+        if areas[inner] <= 0.0 {
+            continue;
+        }
+        if *pair_steps == 0 {
+            break;
+        }
+        bvh.query_aabb(&boxes[inner], pad, &mut near);
+        *pair_steps = pair_steps.saturating_sub(near.len() as u64);
+        near.retain(|&o| {
+            areas[o as usize] > areas[inner] && boxes[o as usize].overlaps(&boxes[inner], pad)
+        });
+        near.sort_unstable_by(|&a, &b| areas[a as usize].total_cmp(&areas[b as usize]).then(a.cmp(&b)));
+        // Smallest first: the first that holds the loop is the one right around it.
+        let around = near.iter().map(|&o| o as usize).find(|&o| {
+            let cost = (rings[o].len() + rings[inner].len()) as u64;
+            *pair_steps = pair_steps.saturating_sub(cost);
+            *pair_steps > 0 && holds(o, inner)
+        });
+        // Larger loops come first, so whether `around` is itself an island is settled.
+        island_of[inner] =
+            around.filter(|&o| island_of[o].is_none() && normals[o].dot(normals[inner]) < 0.0);
+    }
+
+    let mut islands: Vec<Vec<Vec<usize>>> = vec![Vec::new(); rings.len()];
+    for (i, around) in island_of.iter().enumerate() {
+        if let Some(o) = *around {
+            islands[o].push(rings[i].clone());
+        }
+    }
+    rings
+        .into_iter()
+        .zip(islands)
+        .zip(island_of)
+        .filter(|(_, around)| around.is_none())
+        .map(|(group, _)| group)
+        .collect()
+}
+
+/// Walk the edges of an opening and its islands again, so that each loop borders one piece
+/// of the ground between them. Loops that share a corner become one there, and islands that
+/// cut the opening in two leave a loop for each side.
+///
+/// The ground lies to the left of every edge, so at a shared corner the walk takes the first
+/// edge clockwise from the way it came. Loops hold positions in `pts`.
+fn trace_ground(loops: &[Vec<usize>], pts: &[(f64, f64)]) -> Vec<Vec<usize>> {
+    let mut leaving: Vec<SmallVec<[usize; 2]>> = vec![SmallVec::new(); pts.len()];
+    for r in loops {
+        for (i, &v) in r.iter().enumerate() {
+            leaving[v].push(r[(i + 1) % r.len()]);
+        }
+    }
+    let mut traced = Vec::new();
+    for start in loops.iter().flatten().copied() {
+        let Some(mut to) = leaving[start].pop() else {
+            continue;
+        };
+        let first = to;
+        let mut from = start;
+        let mut walk = vec![start];
+        loop {
+            let (o, back) = (pts[to], pts[from]);
+            let turn = |next: usize| {
+                let (d, e) = ((back.0 - o.0, back.1 - o.1), (pts[next].0 - o.0, pts[next].1 - o.1));
+                let angle = (d.1 * e.0 - d.0 * e.1).atan2(d.0 * e.0 + d.1 * e.1);
+                if angle > 0.0 { angle } else { angle + std::f64::consts::TAU }
+            };
+            let next = (0..leaving[to].len())
+                .map(|k| (k, turn(leaving[to][k])))
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            // Back at the start, the walk ends unless another edge there comes first.
+            if to == start && next.is_none_or(|(_, angle)| turn(first) <= angle) {
+                break;
+            }
+            // As many edges enter a corner as leave it, so only the start can run out.
+            let Some((k, _)) = next else { break };
+            walk.push(to);
+            from = to;
+            to = leaving[from].swap_remove(k);
+        }
+        traced.push(walk);
+    }
+    traced
+}
+
+/// Triangulate a flat opening around the islands `group_islands` found in it. Empty, which
+/// leaves the opening and its islands open, when the clipper finds no patch that covers
+/// exactly the ground between, or the budget is spent.
+fn fill_around_islands(
+    verts: &[Vec3],
+    ring: &[usize],
+    islands: &[Vec<usize>],
+    blocked_edges: &HashSet<(usize, usize)>,
+    budget: &mut FillBudget,
+) -> Vec<[usize; 3]> {
+    let total = (ring.len() + islands.iter().map(Vec::len).sum::<usize>()) as u64;
+    let Some(left) = budget.clip_steps.checked_sub(total.saturating_mul(total)) else {
+        return Vec::new();
+    };
+    budget.clip_steps = left;
+
+    // Loops that meet share the corner, so a triangle between its two copies is dropped.
+    let size = loop_size(verts, ring);
+    let view = FlatView::new(verts[ring[0]], face_area_vec(verts, ring).normalized(), size);
+    let mut corners: Vec<usize> = Vec::new();
+    let mut position: HashMap<usize, usize> = HashMap::new();
+    let mut local = |r: &[usize]| -> Vec<usize> {
+        r.iter()
+            .map(|&v| {
+                *position.entry(v).or_insert_with(|| {
+                    corners.push(v);
+                    corners.len() - 1
+                })
+            })
+            .collect()
+    };
+    let mut loops = vec![local(ring)];
+    loops.extend(islands.iter().map(|r| local(r)));
+    let pts: Vec<(f64, f64)> = corners.iter().map(|&v| view.at(verts[v])).collect();
+    let points = |r: &[usize]| -> Vec<(f64, f64)> { r.iter().map(|&i| pts[i]).collect() };
+
+    // The ground is to the left, so a loop around a piece of it has a positive area and a
+    // loop around an island in that piece a negative one, which subtracts below.
+    let traced = trace_ground(&loops, &pts).into_iter().map(|r| (points(&r), r));
+    let (mut outlines, mut holes): (Vec<HoleLoop2d>, Vec<HoleLoop2d>) =
+        traced.partition(|(p, _)| poly_area_2d(p) > 0.0);
+    // Smallest first: a piece ringed by islands lies inside the outline of the piece around it.
+    outlines.sort_by(|a, b| poly_area_2d(&a.0).total_cmp(&poly_area_2d(&b.0)));
+    let reach = size * view.scale;
+    let mut tris = Vec::new();
+    for (outline_pts, outline) in &outlines {
+        // A loop that is still apart shares no corner, so any corner of it tells.
+        let (inside, rest): (Vec<HoleLoop2d>, Vec<HoleLoop2d>) =
+            holes.into_iter().partition(|(p, _)| pt_in_poly_2d(p[0], outline_pts));
+        holes = rest;
+        let piece = triangulate_polygon_with_holes_2d(outline_pts, outline, &inside, &mut budget.bridge_steps);
+        let gap = poly_area_2d(outline_pts) + inside.iter().map(|(p, _)| poly_area_2d(p)).sum::<f64>();
+        let covered: f64 = piece.iter().map(|&[a, b, c]| cross2d(pts[a], pts[b], pts[c]) * 0.5).sum();
+        if !all_face_up(&pts, &piece, HOLE_SLACK * reach) || (covered - gap).abs() > HOLE_SLACK * reach * reach {
+            return Vec::new();
+        }
+        tris.extend(piece);
+    }
+    if !holes.is_empty() {
+        return Vec::new();
+    }
+    let tris: Vec<[usize; 3]> = tris.into_iter().map(|t| t.map(|i| corners[i])).collect();
+    if uses_blocked_edge(&tris, blocked_edges) {
+        return Vec::new();
+    }
+    tris
 }
 
 /// Triangulate a 3D hole boundary loop, which passes no vertex twice, by projecting onto its Newell best-fit plane
@@ -623,29 +906,9 @@ fn ear_clip_hole_3d(
         // No plane to project onto: a slit with no width, or an outline crossing itself.
         is_slit(&pts3, &all, size).then(|| fan(&all))
     } else {
-        let n_unit = normal.normalized();
-        let ref_ax = if n_unit.x.abs() < 0.9 {
-            Vec3::X
-        } else {
-            Vec3::Y
-        };
-        let u_ax = n_unit.cross(ref_ax).normalized();
-        let v_ax = n_unit.cross(u_ax);
-        // The clippers' tolerances are absolute, so a small loop is scaled up to meet them.
-        let scale = (100.0 / size).max(1.0);
-        let pts: Vec<(f64, f64)> = pts3
-            .iter()
-            .map(|p| (p.dot(u_ax) * scale, p.dot(v_ax) * scale))
-            .collect();
-        let slack = HOLE_SLACK * size * scale;
-        // A triangle facing the wrong way lies outside; its height is how far it reaches.
-        let inside = |tris: &Vec<[usize; 3]>| {
-            tris.iter().all(|&[a, b, c]| {
-                let side = |p: usize, q: usize| (pts[p].0 - pts[q].0).hypot(pts[p].1 - pts[q].1);
-                let longest = side(a, b).max(side(b, c)).max(side(c, a));
-                cross2d(pts[a], pts[b], pts[c]) >= -slack * longest
-            })
-        };
+        let view = FlatView::new(origin, normal.normalized(), size);
+        let pts: Vec<(f64, f64)> = loop_vs.iter().map(|&v| view.at(verts[v])).collect();
+        let inside = |tris: &[[usize; 3]]| all_face_up(&pts, tris, HOLE_SLACK * size * view.scale);
 
         let (mut tris, rem) = clip_shortest_ears(&pts, verts, loop_vs, blocked_edges);
         if rem.len() == 3 || is_slit(&pts3, &rem, size) {
@@ -665,12 +928,7 @@ fn ear_clip_hole_3d(
         .into_iter()
         .map(|t| t.map(|i| loop_vs[i]))
         .collect();
-    let uses_blocked = tris.iter().any(|&[a, b, c]| {
-        [(a, b), (b, c), (c, a)]
-            .iter()
-            .any(|&(u, v)| blocked_edges.contains(&undir_edge(u, v)))
-    });
-    if uses_blocked {
+    if uses_blocked_edge(&tris, blocked_edges) {
         return Vec::new();
     }
     tris
@@ -850,40 +1108,258 @@ mod tests {
         }
     }
 
-    // End to end: a plate with two square openings that share a corner is closed.
-    #[test]
-    fn repair_closes_openings_that_touch_at_a_corner() {
-        // A 4x4 grid of cells on top of a block, less the cells (1, 1) and (2, 2).
+    /// A block one deep with n x n cells on top, less the cells for which `open` is true.
+    fn block_missing(n: usize, open: impl Fn(usize, usize) -> bool) -> PolyMesh {
+        let row = n + 1;
         let mut m = PolyMesh::new();
         for z in [0.0, -1.0] {
-            for y in 0..5 {
-                for x in 0..5 {
+            for y in 0..row {
+                for x in 0..row {
                     m.verts.push(Vec3::new(x as f64, y as f64, z));
                 }
             }
         }
-        let at = |x: usize, y: usize| y * 5 + x;
-        for y in 0..4 {
-            for x in 0..4 {
+        let at = |x: usize, y: usize| y * row + x;
+        let below = row * row;
+        for y in 0..n {
+            for x in 0..n {
                 let cell = [at(x, y), at(x + 1, y), at(x + 1, y + 1), at(x, y + 1)];
-                if (x, y) != (1, 1) && (x, y) != (2, 2) {
+                if !open(x, y) {
                     m.add_face(SmallVec::from_slice(&cell), 0, None);
                 }
-                let mut under = cell.map(|v| v + 25);
+                let mut under = cell.map(|v| v + below);
                 under.reverse();
                 m.add_face(SmallVec::from_slice(&under), 0, None);
             }
         }
-        for i in 0..4 {
+        for i in 0..n {
             for (a, b) in [
                 (at(i, 0), at(i + 1, 0)),
-                (at(4, i), at(4, i + 1)),
-                (at(i + 1, 4), at(i, 4)),
+                (at(n, i), at(n, i + 1)),
+                (at(i + 1, n), at(i, n)),
                 (at(0, i + 1), at(0, i)),
             ] {
-                m.add_face(SmallVec::from_slice(&[a + 25, b + 25, b, a]), 0, None);
+                m.add_face(SmallVec::from_slice(&[a + below, b + below, b, a]), 0, None);
             }
         }
+        m
+    }
+
+    /// Walls of a square tube without its ends, narrowing from `w0` at `z0` to `w1` at `z1`.
+    /// `inward` turns its faces to the middle, as in a bore.
+    fn square_walls(m: &mut PolyMesh, (w0, z0): (f64, f64), (w1, z1): (f64, f64), inward: bool) {
+        let base = m.verts.len();
+        for (w, z) in [(w0, z0), (w1, z1)] {
+            for (x, y) in [(-w, -w), (w, -w), (w, w), (-w, w)] {
+                m.verts.push(Vec3::new(x, y, z));
+            }
+        }
+        for i in 0..4 {
+            let j = (i + 1) % 4;
+            let mut wall = [i, j, j + 4, i + 4].map(|v| v + base);
+            if inward {
+                wall.reverse();
+            }
+            m.add_face(SmallVec::from_slice(&wall), 0, None);
+        }
+    }
+
+    /// Area of the faces repair added, seen along z.
+    fn patch_area(healed: &PolyMesh, rep: &RepairReport) -> f64 {
+        let patch: Vec<[usize; 3]> = healed.faces[healed.faces.len() - rep.fill_triangles..]
+            .iter()
+            .map(|f| [f.verts[0], f.verts[1], f.verts[2]])
+            .collect();
+        covered_xy(&healed.verts, &patch)
+    }
+
+    // FORMA-0052: an island inside an opening is a hole in the patch. Capping the opening
+    // and the island each on its own covers the island twice.
+    #[test]
+    fn repair_fills_around_an_island() {
+        // A ring of cells is missing, and the cell (2, 2) in its middle is loose.
+        let m = block_missing(5, |x, y| {
+            (1..4).contains(&x) && (1..4).contains(&y) && (x, y) != (2, 2)
+        });
+        let (healed, rep) = repair_mesh(&m, &RepairOptions::default());
+        let area = patch_area(&healed, &rep);
+        assert!((area - 8.0).abs() < 1e-9, "patch covers {area}, the gap is 8: {rep:?}");
+        assert_eq!((rep.boundary_before, rep.holes_filled), (16, 1), "{rep:?}");
+        assert!(rep.watertight_after, "{rep:?}");
+    }
+
+    // FORMA-0052: every way to leave loose cells in a gap: islands that meet the rim or each
+    // other at a corner, several islands, and islands with openings of their own.
+    #[test]
+    fn repair_fills_around_every_layout_of_islands() {
+        // All of them in a 2x2 and a 3x3 gap. In the 4x4 one a loose cell meets the rim at all
+        // four corners; every 4x4 layout passes too, but takes half a minute.
+        for (n, layouts) in [(4, 0..0b1111), (5, 0..0b1_1111_1111), (6, 0b1_1011_0100_1011..0b1_1011_0100_1100)] {
+            let inner = n - 2;
+            for kept in layouts {
+                let m = block_missing(n, |x, y| {
+                    let gap = 1..n - 1;
+                    gap.contains(&x) && gap.contains(&y) && kept >> ((y - 1) * inner + x - 1) & 1 == 0
+                });
+                let gap = (inner * inner) as f64 - f64::from(u32::count_ones(kept));
+                let (healed, rep) = repair_mesh(&m, &RepairOptions::default());
+                let area = patch_area(&healed, &rep);
+                let whole = healed.faces.iter().all(|f| clean_ring(&f.verts).len() == f.verts.len());
+                assert!(
+                    (area - gap).abs() < 1e-9 && rep.watertight_after && rep.non_manifold_after == 0 && whole,
+                    "{inner}x{inner} gap, cells {kept:#b} kept: patch covers {area}, not {gap}: {rep:?}"
+                );
+            }
+        }
+    }
+
+    // An opening whose pieces lie one inside another: islands that touch at their corners
+    // make a closed ring, with one more island in the piece it encloses.
+    #[test]
+    fn repair_fills_an_opening_ringed_by_islands() {
+        let m = block_missing(11, |x, y| {
+            let far = x.abs_diff(5) + y.abs_diff(5);
+            (1..10).contains(&x) && (1..10).contains(&y) && far != 3 && far != 0
+        });
+        let (healed, rep) = repair_mesh(&m, &RepairOptions::default());
+        assert!(rep.watertight_after, "{rep:?}");
+        assert!((patch_area(&healed, &rep) - 68.0).abs() < 1e-9, "{rep:?}");
+    }
+
+    // Two islands that meet at the corner a bridge to them starts from.
+    #[test]
+    fn island_fill_bridges_to_islands_that_meet() {
+        let mut verts = flat(&[(-4.0, -4.0), (4.0, -4.0), (4.0, 4.0), (-4.0, 4.0)]);
+        verts.extend(flat(&[(0.0, 1.0), (-0.5, -1.0), (-2.0, -1.0), (2.0, -1.0), (0.5, -1.0)]));
+        let (a, b) = (vec![4, 5, 6], vec![4, 7, 8]);
+        for islands in [[a.clone(), b.clone()], [b, a]] {
+            let budget = &mut FillBudget::default();
+            let tris = fill_around_islands(&verts, &[0, 1, 2, 3], &islands, &HashSet::new(), budget);
+            assert!((covered_xy(&verts, &tris) - 61.0).abs() < 1e-9, "{islands:?}: {tris:?}");
+        }
+    }
+
+    // Slanted, away from the origin, large, and rounded to f32 as an STL file is.
+    #[test]
+    fn repair_fills_around_an_island_on_rounded_slanted_parts() {
+        let block = block_missing(5, |x, y| {
+            (1..4).contains(&x) && (1..4).contains(&y) && (x, y) != (2, 2)
+        });
+        let mut missed = Vec::new();
+        for (scale, away) in [(0.5, 60.0), (1.0, 60.0), (1000.0, 0.0), (1000.0, 5000.0)] {
+            for step in 0..60 {
+                let z_ax = Vec3::new((step as f64).sin(), (step as f64 * 1.7).cos(), 0.6).normalized();
+                let x_ax = z_ax.cross(Vec3::new(0.3, 0.2, 1.0)).normalized();
+                let y_ax = z_ax.cross(x_ax);
+                let mut m = block.clone();
+                for v in &mut m.verts {
+                    let p = (x_ax * v.x + y_ax * v.y + z_ax * v.z) * scale + Vec3::splat(away);
+                    *v = Vec3::new(f64::from(p.x as f32), f64::from(p.y as f32), f64::from(p.z as f32));
+                }
+                let (_, rep) = repair_mesh(&m, &RepairOptions::default());
+                if rep.holes_filled != 1 || !rep.watertight_after {
+                    missed.push((scale, away, step));
+                }
+            }
+        }
+        assert!(missed.is_empty(), "{} missed: {missed:?}", missed.len());
+    }
+
+    // An island a rounding error off the opening's plane is still an island.
+    #[test]
+    fn repair_fills_around_an_island_a_hair_off_the_plane() {
+        let mut m = block_missing(5, |x, y| {
+            (1..4).contains(&x) && (1..4).contains(&y) && (x, y) != (2, 2)
+        });
+        for v in [14, 15, 20, 21] {
+            m.verts[v].z = 2e-6;
+        }
+        let (_, rep) = repair_mesh(&m, &RepairOptions::default());
+        assert_eq!((rep.holes_filled, rep.watertight_after), (1, true), "{rep:?}");
+    }
+
+    /// Square loops of half-width `w` around `(x, y, z)`, turning clockwise where `island`.
+    fn square_loops(squares: &[(f64, f64, f64, f64, bool)]) -> (Vec<Vec3>, Vec<Vec<usize>>) {
+        let (mut verts, mut rings) = (Vec::new(), Vec::new());
+        for &(x, y, z, w, island) in squares {
+            let mut ring: Vec<usize> = (verts.len()..verts.len() + 4).collect();
+            for (dx, dy) in [(-w, -w), (w, -w), (w, w), (-w, w)] {
+                verts.push(Vec3::new(x + dx, y + dy, z));
+            }
+            if island {
+                ring.reverse();
+            }
+            rings.push(ring);
+        }
+        (verts, rings)
+    }
+
+    // Finding islands must not compare every loop with every other, and stops at its budget.
+    #[test]
+    fn island_search_work_is_bounded() {
+        let mut spread = Vec::new();
+        for i in 0..1600 {
+            let (x, y) = ((i % 40) as f64 * 5.0, (i / 40) as f64 * 5.0);
+            spread.extend([(x, y, 0.0, 2.0, false), (x, y, 0.0, 1.0, true)]);
+        }
+        let (verts, rings) = square_loops(&spread);
+        let mut steps = 1_000_000;
+        let groups = group_islands(&verts, rings, &mut steps);
+        assert!(steps > 0, "3200 loops cost more than 1,000,000 steps");
+        assert_eq!(groups.len(), 1600);
+        assert!(groups.iter().all(|(_, islands)| islands.len() == 1));
+
+        // Out of steps, the loops left are openings of their own, and none is lost.
+        let (verts, rings) = square_loops(&spread);
+        let mut steps = 1000;
+        let groups = group_islands(&verts, rings, &mut steps);
+        assert_eq!(steps, 0);
+        assert!(groups.len() > 1600);
+        assert_eq!(groups.iter().map(|(_, islands)| 1 + islands.len()).sum::<usize>(), 3200);
+    }
+
+    // An opening with more corners than the budget allows stays open.
+    #[test]
+    fn island_fill_stops_at_its_budget() {
+        let (verts, rings) = square_loops(&[(0.0, 0.0, 0.0, 2.0, false), (0.0, 0.0, 0.0, 1.0, true)]);
+        for (clip_steps, tris) in [(63, 0), (64, 8)] {
+            let mut budget = FillBudget { clip_steps, ..FillBudget::default() };
+            let filled = fill_around_islands(&verts, &rings[0], &rings[1..], &HashSet::new(), &mut budget);
+            assert_eq!(filled.len(), tris);
+        }
+    }
+
+    // FORMA-0052: a pipe without its two end faces gets ring-shaped ends, not a plug.
+    #[test]
+    fn repair_keeps_the_bore_of_a_pipe_open() {
+        let mut m = PolyMesh::new();
+        square_walls(&mut m, (2.0, 0.0), (2.0, 5.0), false);
+        square_walls(&mut m, (1.0, 0.0), (1.0, 5.0), true);
+        let (healed, rep) = repair_mesh(&m, &RepairOptions::default());
+        let area = patch_area(&healed, &rep);
+        assert!((area - 24.0).abs() < 1e-9, "patches cover {area}, the ends are 24: {rep:?}");
+        assert!(rep.watertight_after && rep.holes_filled == 2, "{rep:?}");
+    }
+
+    // Not islands: the small end of a tapered tube, and a tube standing inside another.
+    #[test]
+    fn repair_caps_openings_that_only_look_nested() {
+        let mut taper = PolyMesh::new();
+        square_walls(&mut taper, (2.0, 0.0), (1.0, 5.0), false);
+        let mut nested = PolyMesh::new();
+        square_walls(&mut nested, (2.0, 0.0), (2.0, 5.0), false);
+        square_walls(&mut nested, (1.0, 0.0), (1.0, 5.0), false);
+        for (m, holes) in [(taper, 2), (nested, 4)] {
+            let (_, rep) = repair_mesh(&m, &RepairOptions::default());
+            assert_eq!((rep.holes_filled, rep.fill_triangles), (holes, 2 * holes), "{rep:?}");
+            assert!(rep.watertight_after, "{rep:?}");
+        }
+    }
+
+    // End to end: a plate with two square openings that share a corner is closed.
+    #[test]
+    fn repair_closes_openings_that_touch_at_a_corner() {
+        let m = block_missing(4, |x, y| (x, y) == (1, 1) || (x, y) == (2, 2));
         let (_, rep) = repair_mesh(&m, &RepairOptions::default());
         assert_eq!((rep.boundary_before, rep.holes_filled, rep.fill_triangles), (8, 2, 4), "{rep:?}");
         assert!(rep.watertight_after, "{rep:?}");

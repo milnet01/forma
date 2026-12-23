@@ -562,7 +562,11 @@ pub(crate) fn triangulate_polygon_with_holes_2d(
                 .iter()
                 .enumerate()
                 .max_by(|a, b| a.1 .0.total_cmp(&b.1 .0))?;
-            Some((hi, best_j, p.0))
+            // Two holes joined at this corner pass it twice; start from the copy facing the outline.
+            let n = pts.len();
+            let facing = |j: usize| locally_inside_2d(pts[(j + n - 1) % n], *p, pts[(j + 1) % n], (p.0 + 1.0, p.1));
+            let start = (0..n).find(|&j| pts[j] == *p && facing(j)).unwrap_or(best_j);
+            Some((hi, start, p.0))
         })
         .collect();
     hole_order.sort_by(|a, b| b.2.total_cmp(&a.2));
