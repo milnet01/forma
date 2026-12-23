@@ -306,3 +306,21 @@ fn convert_reports_a_png_size_over_the_limit() {
     assert!(json["warnings"].to_string().contains("clamped to 128 px"), "{json}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn convert_to_y_up_keeps_exact_cylinders() {
+    let dir = temp_dir("yup_step");
+    let input = dir.join("rod.sculta");
+    std::fs::write(&input, "units(\"mm\")\nrod = cyl(10,20,segs=32)\n").expect("script");
+    let output = dir.join("rod.step");
+    let run = Command::new(sculta_bin())
+        .arg("convert")
+        .args([&input, &output])
+        .args(["--to-up", "y"])
+        .output()
+        .expect("run sculta convert");
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    let step = std::fs::read_to_string(&output).expect("STEP file");
+    assert_eq!(step.matches("CYLINDRICAL_SURFACE").count(), 1);
+    std::fs::remove_dir_all(&dir).expect("clean up");
+}

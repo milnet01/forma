@@ -148,15 +148,6 @@ fn clean_neg_zero(v: f64) -> f64 {
     }
 }
 
-#[inline]
-fn apply_mat3(r: &[[f64; 3]; 3], v: Vec3) -> Vec3 {
-    Vec3::new(
-        r[0][0] * v.x + r[0][1] * v.y + r[0][2] * v.z,
-        r[1][0] * v.x + r[1][1] * v.y + r[1][2] * v.z,
-        r[2][0] * v.x + r[2][1] * v.y + r[2][2] * v.z,
-    )
-}
-
 fn transform_and_align_mesh(
     mesh: &PolyMesh,
     rot: &[[f64; 3]; 3],
@@ -165,9 +156,7 @@ fn transform_and_align_mesh(
     options: &DfmOptions,
 ) -> PolyMesh {
     let mut out = mesh.clone();
-    for v in &mut out.verts {
-        *v = apply_mat3(rot, *v);
-    }
+    out.rotate_mat3(rot);
     let bb = out.aabb();
     let dz = -bb.min.z;
     let rot_center = bb.center();
@@ -1180,7 +1169,7 @@ mod tests {
                 let r = rotate_mat_z_deg(&rotation_align_to_neg_z(dir), yaw);
                 let [rx, ry, rz] = matrix_to_euler_xyz_deg(&r);
                 let probe = Vec3::new(1.3, -2.7, 4.1);
-                let a = apply_mat3(&r, probe);
+                let a = probe.mul_mat3(&r);
                 let b = probe.rotate_euler_xyz_deg(rx, ry, rz);
                 assert!(
                     (a - b).len() < 1e-9,
@@ -1431,7 +1420,7 @@ mod tests {
 
         // Verify Euler & rotation matrix consistency on the winning candidate
         let probe = Vec3::new(1.5, -2.5, 3.5);
-        let by_mat = apply_mat3(&res.best.rotation_matrix, probe);
+        let by_mat = probe.mul_mat3(&res.best.rotation_matrix);
         let [rx, ry, rz] = res.best.rotation_deg;
         let by_euler = probe.rotate_euler_xyz_deg(rx, ry, rz);
         assert!((by_mat - by_euler).len() < 1e-8);

@@ -520,7 +520,7 @@ impl LoadedConversion {
         }
         if opts.from_up == UpAxis::YUp {
             for (_, _, m) in &mut parts {
-                transform_mesh_verts(m, yup_to_zup);
+                m.rotate_mat3(&YUP_TO_ZUP);
             }
         }
         let source_unit = opts.from_unit.unwrap_or(scene.unit);
@@ -598,19 +598,9 @@ impl LoadedConversion {
     }
 }
 
-fn yup_to_zup(v: Vec3) -> Vec3 {
-    Vec3::new(v.x, -v.z, v.y)
-}
-
-fn zup_to_yup(v: Vec3) -> Vec3 {
-    Vec3::new(v.x, v.z, -v.y)
-}
-
-fn transform_mesh_verts(mesh: &mut PolyMesh, f: impl Fn(Vec3) -> Vec3) {
-    for v in &mut mesh.verts {
-        *v = f(*v);
-    }
-}
+/// Quarter turns about X between Y-up and Z-up axes.
+const YUP_TO_ZUP: [[f64; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]];
+const ZUP_TO_YUP: [[f64; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]];
 
 fn ensure_can_import(format: Format) -> Result<(), ConvertError> {
     if format.can_import() {
@@ -645,12 +635,12 @@ fn apply_axis_override_if_needed(
     match (file_already_yup_converted, from_up) {
         (true, UpAxis::ZUp) => {
             for (_, _, m) in parts {
-                transform_mesh_verts(m, zup_to_yup);
+                m.rotate_mat3(&ZUP_TO_YUP);
             }
         }
         (false, UpAxis::YUp) => {
             for (_, _, m) in parts {
-                transform_mesh_verts(m, yup_to_zup);
+                m.rotate_mat3(&YUP_TO_ZUP);
             }
         }
         _ => {}
@@ -815,7 +805,7 @@ fn load_scene_internal(
             let mut mesh =
                 read_dxf_extruded(input, opts.extrude_depth).map_err(ConvertError::Import)?;
             if opts.from_up == UpAxis::YUp {
-                transform_mesh_verts(&mut mesh, yup_to_zup);
+                mesh.rotate_mat3(&YUP_TO_ZUP);
             }
             (
                 vec![(default_part_name.to_string(), String::new(), mesh)],
@@ -826,7 +816,7 @@ fn load_scene_internal(
             let mut mesh =
                 read_svg_extruded(input, opts.extrude_depth).map_err(ConvertError::Import)?;
             if opts.from_up == UpAxis::YUp {
-                transform_mesh_verts(&mut mesh, yup_to_zup);
+                mesh.rotate_mat3(&YUP_TO_ZUP);
             }
             (
                 vec![(default_part_name.to_string(), String::new(), mesh)],
@@ -850,7 +840,7 @@ fn load_scene_internal(
         Format::Stl => {
             let mut mesh = read_stl_bytes(input).map_err(ConvertError::Import)?;
             if opts.from_up == UpAxis::YUp {
-                transform_mesh_verts(&mut mesh, yup_to_zup);
+                mesh.rotate_mat3(&YUP_TO_ZUP);
             }
             (
                 vec![(default_part_name.to_string(), String::new(), mesh)],
@@ -860,7 +850,7 @@ fn load_scene_internal(
         Format::Ply => {
             let mut mesh = read_ply_bytes(input).map_err(ConvertError::Import)?;
             if opts.from_up == UpAxis::YUp {
-                transform_mesh_verts(&mut mesh, yup_to_zup);
+                mesh.rotate_mat3(&YUP_TO_ZUP);
             }
             (
                 vec![(default_part_name.to_string(), String::new(), mesh)],
@@ -870,7 +860,7 @@ fn load_scene_internal(
         Format::Off => {
             let mut mesh = read_off_bytes(input).map_err(ConvertError::Import)?;
             if opts.from_up == UpAxis::YUp {
-                transform_mesh_verts(&mut mesh, yup_to_zup);
+                mesh.rotate_mat3(&YUP_TO_ZUP);
             }
             (
                 vec![(default_part_name.to_string(), String::new(), mesh)],
@@ -1114,7 +1104,7 @@ fn export_loaded_bytes(
         ))),
         Format::Stl => {
             let target_scene = if export_yup {
-                scene.map_world_vertices(zup_to_yup)
+                scene.map_world_meshes(|mesh| mesh.rotate_mat3(&ZUP_TO_YUP))
             } else {
                 scene.clone()
             };
@@ -1130,7 +1120,7 @@ fn export_loaded_bytes(
         }
         Format::Ply => {
             let target_scene = if export_yup {
-                scene.map_world_vertices(zup_to_yup)
+                scene.map_world_meshes(|mesh| mesh.rotate_mat3(&ZUP_TO_YUP))
             } else {
                 scene.clone()
             };
@@ -1145,7 +1135,7 @@ fn export_loaded_bytes(
         }
         Format::Vox => {
             let target_scene = if export_yup {
-                scene.map_world_vertices(zup_to_yup)
+                scene.map_world_meshes(|mesh| mesh.rotate_mat3(&ZUP_TO_YUP))
             } else {
                 scene.clone()
             };
@@ -1161,7 +1151,7 @@ fn export_loaded_bytes(
                     .map_err(|e| ConvertError::Export(e.to_string()))?;
                 crate::export::write_dxf_section_bytes(&merged, z).map_err(ConvertError::Export)
             } else if export_yup {
-                let mapped = scene.map_world_vertices(zup_to_yup);
+                let mapped = scene.map_world_meshes(|mesh| mesh.rotate_mat3(&ZUP_TO_YUP));
                 mapped
                     .export_scene_bytes("dxf")
                     .map_err(|e| ConvertError::Export(e.to_string()))
@@ -1178,7 +1168,7 @@ fn export_loaded_bytes(
                     .map_err(|e| ConvertError::Export(e.to_string()))?;
                 crate::export::write_svg_section_bytes(&merged, z).map_err(ConvertError::Export)
             } else if export_yup {
-                let mut mapped = scene.map_world_vertices(zup_to_yup);
+                let mut mapped = scene.map_world_meshes(|mesh| mesh.rotate_mat3(&ZUP_TO_YUP));
                 mapped.export_settings = scene.export_settings;
                 mapped
                     .export_scene_bytes("svg")
@@ -1191,7 +1181,7 @@ fn export_loaded_bytes(
         }
         Format::Png => {
             if export_yup {
-                let mut mapped = scene.map_world_vertices(zup_to_yup);
+                let mut mapped = scene.map_world_meshes(|mesh| mesh.rotate_mat3(&ZUP_TO_YUP));
                 mapped.export_settings = scene.export_settings;
                 mapped
                     .render_preview_scene_view_bytes(opts.render_size, &opts.render_view)
@@ -1204,7 +1194,7 @@ fn export_loaded_bytes(
         }
         Format::Obj | Format::ThreeMf | Format::Off | Format::Amf | Format::Step => {
             if export_yup {
-                let mut mapped = scene.map_world_vertices(zup_to_yup);
+                let mut mapped = scene.map_world_meshes(|mesh| mesh.rotate_mat3(&ZUP_TO_YUP));
                 mapped.export_settings = scene.export_settings;
                 mapped
                     .export_scene_bytes(format.extension())

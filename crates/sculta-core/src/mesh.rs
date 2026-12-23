@@ -1965,22 +1965,26 @@ impl PolyMesh {
     }
 
     pub fn rotate_deg(&mut self, rx: f64, ry: f64, rz: f64) {
+        self.rotate_mat3(&Vec3::euler_xyz_deg_matrix(rx, ry, rz));
+    }
+
+    /// Rotate about the origin by `m`, which must be a rotation (determinant +1): `scale` mirrors.
+    pub fn rotate_mat3(&mut self, m: &[[f64; 3]; 3]) {
         let had_mf = self.manifold_certified();
-        let m = Vec3::euler_xyz_deg_matrix(rx, ry, rz);
         for v in &mut self.verts {
-            *v = v.mul_mat3(&m);
+            *v = v.mul_mat3(m);
         }
         for n in self.faces.iter_mut().flat_map(|f| &mut f.normals) {
-            *n = n.mul_mat3(&m);
+            *n = n.mul_mat3(m);
         }
         for s in &mut self.surfaces {
-            *s = s.rotated_mat3(&m);
+            *s = s.rotated_mat3(m);
         }
         if let Some(ref mut meta) = self.render_meta {
             if let Some(TangentMode::Radial { origin, axis }) = meta.tangent_mode {
-                let rot_ax = axis.mul_mat3(&m);
+                let rot_ax = axis.mul_mat3(m);
                 meta.tangent_mode = Some(TangentMode::Radial {
-                    origin: origin.mul_mat3(&m),
+                    origin: origin.mul_mat3(m),
                     axis: if rot_ax.len_sq() > 1e-18 {
                         rot_ax.normalized()
                     } else {
@@ -1989,7 +1993,7 @@ impl PolyMesh {
                 });
             }
             for a in &mut meta.decal_anchors {
-                *a = a.rotated_mat3(&m);
+                *a = a.rotated_mat3(m);
             }
         }
         if had_mf && self.verts.iter().all(|v| v.is_finite()) {

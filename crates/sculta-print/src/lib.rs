@@ -315,8 +315,9 @@ impl LoadedInput {
                 let merged = merge_scene_for_heatmap(s);
                 let mut res = auto_orient(&merged, printer, material, opts)?;
                 let shift = compute_orient_shift(&merged, &res.best.rotation_matrix, printer, opts);
-                let oriented_scene = s.map_world_vertices(|point| {
-                    apply_mat3(&res.best.rotation_matrix, point) + shift
+                let oriented_scene = s.map_world_meshes(|mesh| {
+                    mesh.rotate_mat3(&res.best.rotation_matrix);
+                    mesh.translate(shift);
                 });
                 if oriented_scene.part_names().len() >= 2 {
                     res.report = audit_scene(&oriented_scene, printer, material, opts);

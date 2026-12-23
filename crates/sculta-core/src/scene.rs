@@ -1503,7 +1503,18 @@ impl Scene {
 
     /// Build a new scene of named meshes by mapping every placed vertex in world space.
     /// Instances become independent parts. Groups and the selected named part are preserved.
+    /// Moves the vertices only: for a scale, rotation or shift use [`Self::map_world_meshes`].
     pub fn map_world_vertices(&self, map: impl Fn(Vec3) -> Vec3) -> Self {
+        self.map_world_meshes(|mesh| {
+            for point in &mut mesh.verts {
+                *point = map(*point);
+            }
+        })
+    }
+
+    /// Like [`Self::map_world_vertices`], but changes each placed mesh whole, so `map` can use
+    /// `PolyMesh` moves that carry normals and exact surfaces along. `map` must keep the faces.
+    pub fn map_world_meshes(&self, map: impl Fn(&mut PolyMesh)) -> Self {
         let mut out = Self::new();
         // Coordinate changes preserve face counts. Open meshes must remain available for diagnostics.
         out.strict_manifold = false;
@@ -1525,9 +1536,7 @@ impl Scene {
 
         for node in self.placed_nodes() {
             let mut mesh = node.world_mesh().into_owned();
-            for point in &mut mesh.verts {
-                *point = map(*point);
-            }
+            map(&mut mesh);
             // An instance's generated name can coincide with an existing named part.
             let mut name = node.name.to_owned();
             let mut suffix = 2;
