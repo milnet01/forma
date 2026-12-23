@@ -186,6 +186,7 @@ fn an_eval_that_trims_history_is_still_one_undo_step() {
     for n in 1..=5 {
         s.with_transaction(|sc| sc.set_part("a", sized(n))).expect("edit");
     }
+    s.eval_warnings.clear();
     s.with_transaction(|sc| {
         sc.checkpoint("before");
         sc.set_part("a", sized(6))?;
@@ -193,7 +194,42 @@ fn an_eval_that_trims_history_is_still_one_undo_step() {
         Ok::<(), sculta_core::SceneError>(())
     })
     .expect("edit with checkpoints");
+    let told = s.eval_warnings.iter().filter(|w| w.contains("undo step(s)")).count();
+    assert_eq!(told, 1, "{:?}", s.eval_warnings);
     s.undo().expect("the whole eval");
     let width = s.get_part("a").expect("part").aabb().size().x;
     assert!((width - 5.0).abs() < 1e-9, "{width}");
+}
+
+#[test]
+fn undo_steps_that_hold_no_mesh_of_their_own_are_kept() {
+    let mut s = scene_with_face_cap(6);
+    for i in 0..4 {
+        s.set_part("a", cube()).expect("part");
+        s.checkpoint(&format!("c{i}"));
+    }
+    for i in 0..5 {
+        s.with_transaction(|sc| {
+            sc.set_scalar("n", f64::from(i));
+            Ok::<(), sculta_core::SceneError>(())
+        })
+        .expect("edit");
+    }
+    for _ in 0..5 {
+        s.undo().expect("a step that costs nothing");
+    }
+}
+
+#[test]
+fn a_rollback_keeps_the_warning_of_a_dropped_checkpoint() {
+    let mut s = scene_with_face_cap(6);
+    s.with_transaction(|sc| {
+        for i in 0..4 {
+            sc.set_part("a", cube())?;
+            sc.checkpoint(&format!("c{i}"));
+        }
+        sc.rollback("c1")
+    })
+    .expect("edit");
+    assert!(s.eval_warnings.iter().any(|w| w.contains("checkpoint(s) c0:")), "{:?}", s.eval_warnings);
 }

@@ -1673,24 +1673,22 @@ impl<'a> Parser<'a> {
         self.release(items.iter().map(|v| v.measure().0).sum());
         Val::List(items)
     }
-    // Every variable goes in and out through these four, so `held_values` stays exact.
-    fn set_var(&mut self, name: String, val: Val) -> Result<Option<Val>, String> {
-        let old = self.take_var(&name);
+    // `held_values` counts every variable, and every value that a loop or macro shadows.
+    fn set_var(&mut self, name: String, val: Val) -> Result<(), String> {
+        self.take_var(&name);
         self.hold(&val)?;
         self.vars.insert(name, val);
-        Ok(old)
+        Ok(())
     }
     fn take_var(&mut self, name: &str) -> Option<Val> {
         let old = self.vars.remove(name)?;
         self.release(old.measure().0);
         Some(old)
     }
-    /// Restores a shadowed variable. It was within the limit before, so this cannot fail and
-    /// hide the error of the expression that shadowed it.
+    /// Ends a shadowing. The shadowed value was held, and counted, all along.
     fn restore_var(&mut self, name: String, old: Option<Val>) {
         self.take_var(&name);
         if let Some(v) = old {
-            self.held_values = self.held_values.saturating_add(v.measure().0);
             self.vars.insert(name, v);
         }
     }
@@ -2792,7 +2790,7 @@ impl<'a> Parser<'a> {
             let prev_vars: Vec<(String, Option<Val>)> = cl
                 .var_names
                 .iter()
-                .map(|n| (n.clone(), parser.take_var(n)))
+                .map(|n| (n.clone(), parser.vars.remove(n)))
                 .collect();
             let item_count = items.len();
             let step_res: Result<(), String> = (|| {
@@ -2941,8 +2939,8 @@ impl<'a> Parser<'a> {
                 } else {
                     return Err(format!("{ctx}: missing required argument '{}'", param.name));
                 };
-                let old = self.set_var(param.name.clone(), val)?;
-                shadowed.push((param.name.clone(), old));
+                self.hold(&val)?;
+                shadowed.push((param.name.clone(), self.vars.insert(param.name.clone(), val)));
             }
             self.pos = mdef.body_start;
             let val = self.parse_pipe()?;

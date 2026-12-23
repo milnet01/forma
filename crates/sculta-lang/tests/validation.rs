@@ -1705,6 +1705,12 @@ fn released_values_free_the_limit() {
 }
 
 #[test]
+fn values_shadowed_by_a_macro_count_too() {
+    let e = pipe_err("a = [[(i, i, i) for i in range(512)] for j in range(50)]\ndef f(x) = f([x])\nb = f(a)");
+    assert!(e.contains("values held at once"), "{e}");
+}
+
+#[test]
 fn list_nesting_has_a_limit() {
     let wrap = format!("a = {}a{}\n", "[".repeat(50), "]".repeat(50));
     let mut s = Scene::new();

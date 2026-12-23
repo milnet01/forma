@@ -168,6 +168,10 @@ struct SceneSnapshot {
 
 /// Faces that only undo steps and checkpoints still hold, as a multiple of `max_total_faces`.
 const HISTORY_FACE_FACTOR: usize = 2;
+/// Parts of the warnings of `trim_history`. They outlive a rollback or undo in the same eval, which
+/// does not bring the dropped states back.
+const HISTORY_OVER_BUDGET: &str = ": history exceeds its safety budget";
+const UNDO_STEPS_DROPPED: &str = "undo step(s)";
 
 /// Every mesh a scene state stores: its parts, and each instance prototype once.
 fn stored_meshes<'a>(
@@ -2056,6 +2060,8 @@ impl Scene {
             // A scripted rollback may already have pushed one or more frames.
             // Commit the whole eval as one edit, even when history was at capacity.
             self.history.undo_stack = tx.history.undo_stack;
+            // The steps dropped inside the eval are back, and are counted again below.
+            self.eval_warnings.retain(|w| !w.contains(UNDO_STEPS_DROPPED) || tx.pre_warnings.contains(w));
             self.history.undo_stack.push(tx.pre_snapshot);
             if self.history.undo_stack.len() > 64 {
                 self.history.undo_stack.remove(0);
@@ -2078,9 +2084,9 @@ impl Scene {
         self.trim_history();
     }
 
-    /// Drop the oldest undo steps, then the oldest checkpoints, until the meshes only history
-    /// holds fit the face budget. The newest of each always stays, so the last edit can be undone.
-    /// Every drop leaves a warning.
+    /// Drop undo steps, oldest first, and then checkpoints that do not fit, until the meshes only
+    /// history holds are within the face budget. The newest of each always stays, so the last edit
+    /// can be undone. Every drop leaves a warning.
     fn trim_history(&mut self) {
         if self.max_total_faces == 0 {
             return;
@@ -2090,30 +2096,34 @@ impl Scene {
         let mut seen: std::collections::HashSet<*const PolyMesh> =
             stored_meshes(&self.parts, &self.instances).map(Arc::as_ptr).collect();
         let mut held = 0usize;
-        // Adds a state and tells whether the total still fits. Once over, it stays over, so
-        // states are added in the order they are worth keeping.
-        let mut fits = |snap: &SceneSnapshot| {
-            for mesh in stored_meshes(&snap.parts, &snap.instances) {
-                if seen.insert(Arc::as_ptr(mesh)) {
-                    held = held.saturating_add(mesh.faces.len());
-                }
+        // Counts a state if it fits, or if it is `needed`, and tells whether it was counted. A
+        // state that adds no mesh always fits.
+        let mut keep = |snap: &SceneSnapshot, needed: bool| {
+            let mut added = std::collections::HashSet::new();
+            let faces = stored_meshes(&snap.parts, &snap.instances)
+                .filter(|mesh| !seen.contains(&Arc::as_ptr(mesh)) && added.insert(Arc::as_ptr(mesh)))
+                .fold(0usize, |n, mesh| n.saturating_add(mesh.faces.len()));
+            let kept = needed || added.is_empty() || held.saturating_add(faces) <= budget;
+            if kept {
+                held = held.saturating_add(faces);
+                seen.extend(added);
             }
-            held <= budget
+            kept
         };
         let undo = &self.history.undo_stack;
         if let Some(newest) = undo.last() {
-            fits(newest);
+            keep(newest, true);
         }
         let mut saved: Vec<(&String, &SceneSnapshot)> = self.history.snapshots.iter().collect();
         saved.sort_by_key(|(_, snap)| std::cmp::Reverse(snap.saved_seq));
         let mut old_tags: Vec<String> = Vec::new();
         for (i, (tag, snap)) in saved.into_iter().enumerate() {
-            if !fits(snap) && i > 0 {
+            if !keep(snap, i == 0) {
                 old_tags.push(tag.clone());
             }
         }
         let mut old_steps = undo.len().saturating_sub(1);
-        while old_steps > 0 && fits(&undo[old_steps - 1]) {
+        while old_steps > 0 && keep(&undo[old_steps - 1], false) {
             old_steps -= 1;
         }
 
@@ -2121,7 +2131,7 @@ impl Scene {
             self.history.undo_stack.drain(..old_steps);
             self.history.trimmed_steps += old_steps;
             self.push_warning(format!(
-                "dropped the oldest {old_steps} undo step(s): history exceeds its safety budget ({budget} faces)"
+                "dropped the oldest {old_steps} {UNDO_STEPS_DROPPED}{HISTORY_OVER_BUDGET} ({budget} faces)"
             ));
         }
         if !old_tags.is_empty() {
@@ -2129,7 +2139,7 @@ impl Scene {
                 self.history.snapshots.remove(tag);
             }
             self.push_warning(format!(
-                "dropped the oldest checkpoint(s) {}: history exceeds its safety budget ({budget} faces)",
+                "dropped checkpoint(s) {}{HISTORY_OVER_BUDGET} ({budget} faces)",
                 old_tags.join(", ")
             ));
         }
@@ -2203,7 +2213,7 @@ impl Scene {
         self.revision += 1;
         self.query_notes.clear();
         self.meta.section_reports.clear();
-        self.eval_warnings.clear();
+        self.eval_warnings.retain(|w| w.contains(HISTORY_OVER_BUDGET));
         self.subsurf_seam_warnings.clear();
         // After the clear, so that its warnings are seen.
         self.trim_history();
@@ -2220,7 +2230,7 @@ impl Scene {
         self.revision += 1;
         self.query_notes.clear();
         self.meta.section_reports.clear();
-        self.eval_warnings.clear();
+        self.eval_warnings.retain(|w| w.contains(HISTORY_OVER_BUDGET));
         self.subsurf_seam_warnings.clear();
         Ok(())
     }
