@@ -1246,6 +1246,20 @@ pub fn deform_curve_subdivs(
     subdivs: usize,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
+    deform_curve_subdivs_with_warning(mesh, path, axis, subdivs, op_id).map(|(mesh, _)| mesh)
+}
+
+/// Most subdivisions [`deform_curve_subdivs`] makes per path segment.
+const MAX_CURVE_SUBDIVS: usize = 16;
+
+/// Like [`deform_curve_subdivs`], with a warning when the mesh is cut more coarsely than asked.
+pub fn deform_curve_subdivs_with_warning(
+    mesh: &PolyMesh,
+    path: &[Vec3],
+    axis: char,
+    subdivs: usize,
+    op_id: u32,
+) -> Result<(PolyMesh, Option<String>), String> {
     check_axis(axis)?;
     if path.len() < 2 {
         return Err("deform_curve requires at least 2 path points".into());
@@ -1275,7 +1289,10 @@ pub fn deform_curve_subdivs(
         _ => (bb0.min.z, sz0.z.max(1e-6)),
     };
     let eps = 1e-9 * span0.abs().max(1e-9);
-    let sub = subdivs.clamp(1, 16);
+    let sub = subdivs.clamp(1, MAX_CURVE_SUBDIVS);
+    let mut warning = (sub != subdivs).then(|| {
+        format!("deform(\"curve\"): subdivs={subdivs} clamped to {sub} (supported range 1..={MAX_CURVE_SUBDIVS})")
+    });
 
     // Build candidate cut planes at each interior path vertex arc-length plus `sub` subdivisions
     // per segment (when `sub > 1`). Respect the 40k-triangle budget by reducing `sub` or thinning.
@@ -1337,6 +1354,7 @@ pub fn deform_curve_subdivs(
 
     let mut planes = build_planes(sub);
     if est_tris(&planes) > 40_000 {
+        let full_cuts = planes.len();
         let mut k_try = sub;
         while k_try > 1 && est_tris(&planes) > 40_000 {
             k_try -= 1;
@@ -1344,6 +1362,13 @@ pub fn deform_curve_subdivs(
         }
         while planes.len() > 2 && est_tris(&planes) > 40_000 {
             planes = planes.into_iter().step_by(2).collect();
+        }
+        if planes.len() < full_cuts {
+            let thinned = format!(
+                "deform(\"curve\"): cut at {} of {full_cuts} places to stay near 40000 triangles; the bend is coarser",
+                planes.len()
+            );
+            warning = Some(warning.map_or(thinned.clone(), |w| format!("{w}; {thinned}")));
         }
     }
 
@@ -1413,7 +1438,7 @@ pub fn deform_curve_subdivs(
     }
 
     restore_deformed_shell_winding(&mut out, &pre_shells);
-    Ok(out)
+    Ok((out, warning))
 }
 
 /// Trilinear 3D Free-Form Deformation (FFD Lattice) mapping the mesh AABB into 8 deformed corner points:

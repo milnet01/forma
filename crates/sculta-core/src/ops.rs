@@ -1072,8 +1072,9 @@ fn bevel_edges_unchecked(
 
     // When a non-circular superellipse shape is requested on arbitrary edges, use the profiled
     // superellipse bevel engine directly before falling back to general conic bevel.
+    let mut profile_err = None;
     if custom_shape {
-        if let Ok((out, sizes)) = crate::bevel_pro::bevel_edge_pairs_profiled(
+        match crate::bevel_pro::bevel_edge_pairs_profiled(
             mesh,
             &edges,
             width,
@@ -1083,19 +1084,30 @@ fn bevel_edges_unchecked(
             Some(1e-4),
             op_id,
         ) {
-            if sizes.applied < width - 1e-9 {
-                warnings.push(format!(
-                    "bevel: width={width} clamped to {:.4} to fit edge geometry",
-                    sizes.applied
-                ));
+            Ok((out, sizes)) => {
+                if sizes.applied < width - 1e-9 {
+                    warnings.push(format!(
+                        "bevel: width={width} clamped to {:.4} to fit edge geometry",
+                        sizes.applied
+                    ));
+                }
+                return Ok((out, join_warnings(warnings)));
             }
-            return Ok((out, join_warnings(warnings)));
+            Err(e) => profile_err = Some(e),
         }
     }
 
     // General path: chamfer/fillet arbitrary selected edges via vertex-split, rational conic rails & corner patches
     let (out, clamped_w, fell_back) =
         bevel_general_polyhedron_multi(mesh, &edges, width, segments, op_id)?;
+    if let Some(reason) = profile_err {
+        let reason = reason.trim_start_matches("bevel_edge_pairs_profiled: ");
+        let made = if fell_back || segments == 1 { "a flat chamfer" } else { "round" };
+        warnings.push(format!("bevel: shape={shape} not applied, the bevel is {made} ({reason})"));
+        if segments > 8 && !fell_back {
+            warnings.push(format!("bevel: segs={segments} clamped to 8 (the most a round bevel takes here)"));
+        }
+    }
     if fell_back {
         warnings.push(
             "bevel: multi-segment fillet pinched on tight junction; fell back to 1-segment chamfer"

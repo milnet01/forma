@@ -5841,10 +5841,14 @@ impl<'a> Parser<'a> {
                         } else {
                             1
                         };
-                        sculta_core::deform::deform_curve_subdivs(
+                        let (out, warning) = sculta_core::deform::deform_curve_subdivs_with_warning(
                             &mesh, &path, axis, subdivs, op_id,
                         )
-                        .map_err(|e| format!("{ctx}: {e}"))
+                        .map_err(|e| format!("{ctx}: {e}"))?;
+                        if let Some(msg) = warning {
+                            self.scene.push_warning(format!("line {line}: {msg}"));
+                        }
+                        Ok(out)
                     }
                     "lattice" => {
                         let pts = kw

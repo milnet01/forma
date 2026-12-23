@@ -30,6 +30,7 @@ Run `sculta spec` for the language reference.
 | --- | --- | --- | --- | --- |
 | `--dialect`, `-d <pipe\|compact>` | `pipe` | Yes | Yes | Select `Sculta-Pipe` (`pipe`) or `Sculta-DSL` (`compact`). |
 | `--unit`, `-u <m\|cm\|mm\|um\|in\|ft>` | `m` | Yes | Yes | Set initial scene model unit before evaluating script. |
+| `--chord-tol <LEN>` | None | Yes | No | Most a circle's sides may stray inside the true circle, in script units. Raises the segments of cylinders, cones, spheres, tori, revolves, pipes, gear bores and 2D circles as needed; strict mode fails when 1024 segments (632 for a sphere or torus) are not enough. Same as `chord_tol(LEN)` in a script. |
 | `--strict` | Enabled | Yes | Yes | Enforce watertightness, zero non-manifold edges, finite vertices, and non-degenerate volume. |
 | `--no-strict` | Disabled | Yes | Yes | Disable strict invariant rejection and exit code `3`. |
 | `--critique` | Disabled | Yes | Yes | Append deterministic craftsmanship lint & assembly contact diagnostics. |

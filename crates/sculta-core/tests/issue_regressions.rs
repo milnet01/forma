@@ -2920,3 +2920,21 @@ fn grid_on_cuts_more_cells_than_a_hand_written_outline_may_have() {
     let err = grid(&ball, &sculta_core::selector::FaceSelector::All, 0.08).expect_err("too many faces in all");
     assert!(err.contains("faces"), "{err}");
 }
+
+#[test]
+fn a_bevel_that_cannot_take_the_asked_shape_warns() {
+    use sculta_core::ops::bevel_edges_with_shape;
+    let rim = sculta_core::EdgeSelector::Between(
+        sculta_core::FaceSelector::Top,
+        sculta_core::FaceSelector::Sides,
+    );
+    let mut open = sculta_core::primitives::make_box(2.0, 2.0, 1.0, 1);
+    let (_, warning) = bevel_edges_with_shape(&open, &rim, 0.1, 16, 0.25, 2).expect("closed box");
+    assert_eq!(warning, None);
+    // The shaped bevel needs a closed solid; without its bottom the box gets the round one.
+    open.faces.retain(|f| f.verts.iter().any(|&v| open.verts[v].z > 0.0));
+    let (_, warning) = bevel_edges_with_shape(&open, &rim, 0.1, 16, 0.25, 2).expect("open box");
+    let warning = warning.expect("the shape was not applied");
+    assert!(warning.contains("shape=0.25 not applied, the bevel is a flat chamfer"), "{warning}");
+    assert!(!warning.contains("clamped to 8"), "{warning}");
+}

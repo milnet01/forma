@@ -257,3 +257,15 @@ fn the_finest_sphere_fits_in_one_part_and_lists_have_a_face_limit() {
     // Lists that repeat a mesh the script holds anyway share it.
     eval_script(&mut s, Dialect::Pipe, "a = sphere(1, segs=32)\n_x = [a for i in range(100)]").expect("shared");
 }
+
+#[test]
+fn a_curve_bend_cut_more_coarsely_than_asked_warns() {
+    let warnings = |subdivs: usize| {
+        let script = format!(
+            "b = box(4,1,1) | deform(\"curve\", path=[(0,0,0),(2,0,1),(4,0,0)], axis=x, subdivs={subdivs})"
+        );
+        eval_script_typed(&mut Scene::new(), Dialect::Pipe, &script).expect("bend").warnings
+    };
+    assert!(warnings(16).is_empty(), "{:?}", warnings(16));
+    assert!(warnings(64).iter().any(|w| w.contains("subdivs=64 clamped to 16")), "{:?}", warnings(64));
+}
