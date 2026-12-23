@@ -1475,11 +1475,12 @@ section(flange, 0.0)
   // proves that it was read.
   writeFileSync(join(rootDir, "f.ttf"), "not a font");
   writeFileSync(join(outsideDir, "f.ttf"), "not a font");
-  for (const code of ['t = text3d("Ab", font="f.ttf")', 't = text3d("A, b", 1, 0.1, "f.ttf")']) {
+  // The engine takes a backslash as it stands, as in a Windows path.
+  writeFileSync(join(rootDir, "a\\f.ttf"), "not a font");
+  for (const code of ['t = text3d("Ab", font="f.ttf")', 't = text3d("A, b", 1, 0.1, "f.ttf")', 't = text3d("Ab", font="a\\f.ttf")']) {
     const run = spawnSync(process.execPath, [join(ROOT, "bin", "sculta.mjs"), "eval"], { cwd: rootDir, input: code, encoding: "utf-8" });
     assert.equal(run.status, 1, run.stdout);
-    assert.match(run.stderr, /font/);
-    assert.doesNotMatch(run.stderr, /sandboxed mode/);
+    assert.match(run.stderr, /failed to parse font/);
   }
   const fontReqs = ["f.ttf", "../outside/f.ttf"].map((font, i) => ({
     jsonrpc: "2.0", id: i + 1, method: "tools/call", params: { name: "eval", arguments: { code: `t = text3d("Ab", font="${font}")` } },
@@ -1489,7 +1490,7 @@ section(flange, 0.0)
     env: { ...process.env, SCULTA_MCP_ROOT: "", SCULTA_MCP_LOG: "" },
   });
   const fontTexts = fontRun.stdout.trim().split("\n").map((l) => JSON.parse(l).result.content[0].text);
-  assert.doesNotMatch(fontTexts[0], /sandboxed mode/);
+  assert.match(fontTexts[0], /failed to parse font/);
   assert.match(fontTexts[1], /outside the allowed --root/);
   console.log("PASS 7/7: MCP --root refuses blank and missing roots (exit 2), '..' after a missing folder or a symlink, a .blend written outside the root, and relative paths from outside the root");
 } finally {

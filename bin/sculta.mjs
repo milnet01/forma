@@ -38,29 +38,21 @@ function stripPipeComments(code) {
   return out;
 }
 
-function unescapePipeString(raw) {
-  return raw.replace(/\\(.)/g, (_, ch) => {
-    if (ch === "n") return "\n";
-    if (ch === "r") return "\r";
-    if (ch === "t") return "\t";
-    return ch;
-  });
-}
-
-// The font of text3d(): font="…", or the fourth argument after a quoted text, a size and a depth.
+// The font of text3d(), where the script writes it out: font="…", or the fourth argument after a
+// quoted text, a size and a depth. A name that the script works out is not found.
 const FONT_ARGS = [
-  /\bfont\s*=\s*(["'])(?<path>(?:\\.|(?!\1)[^\\\r\n])+)\1/g,
-  /\btext(?:3d)?\s*\(\s*(["'])(?:\\.|(?!\1)[^\\])*\1\s*,[^,"'()=]*,[^,"'()=]*,\s*(["'])(?<path>(?:\\.|(?!\2)[^\\\r\n])+)\2/g,
+  /\bfont\s*=\s*(["'])(?<path>(?:(?!\1)[^\r\n])+)\1/g,
+  /\btext(?:3d)?\s*\(\s*(["'])(?:(?!\1).)*\1\s*,[^,"'()=]*,[^,"'()=]*,\s*(["'])(?<path>(?:(?!\2)[^\r\n])+)\2/g,
 ];
 
 async function preloadLocalAssets(session, code, seen = new Set(), depth = 0) {
   if (depth > 8) return;
   const cleaned = stripPipeComments(code);
   const re =
-    /\b(load|import|load_scene|load_solid|include)\s*\(\s*(?:(?:path|file)\s*=\s*)?(["'])((?:\\.|(?!\2)[^\\\r\n])+)\2/g;
+    /\b(load|import|load_scene|load_solid|include)\s*\(\s*(?:(?:path|file)\s*=\s*)?(["'])((?:(?!\2)[^\r\n])+)\2/g;
   for (const m of cleaned.matchAll(re)) {
     const fnName = m[1];
-    const key = unescapePipeString(m[3]).trim();
+    const key = m[3].trim();
     if (!key || seen.has(key)) continue;
     seen.add(key);
     try {
@@ -76,8 +68,8 @@ async function preloadLocalAssets(session, code, seen = new Set(), depth = 0) {
     }
   }
   for (const m of FONT_ARGS.flatMap((re) => [...cleaned.matchAll(re)])) {
-    const key = unescapePipeString(m.groups.path).trim();
-    if (!key || seen.has(key)) continue;
+    const key = m.groups.path;
+    if (seen.has(key)) continue;
     seen.add(key);
     try {
       const info = await stat(key);
