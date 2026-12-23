@@ -20,7 +20,9 @@ use sculta_core::mesh::Material;
 use sculta_core::{PolyMesh, Scene, Unit};
 use serde::Serialize;
 use smallvec::SmallVec;
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::rc::Rc;
 
 /// RGB color extracted from STEP AP214 `COLOUR_RGB` / `STYLED_ITEM`.
 #[derive(Debug, Clone, Serialize)]
@@ -126,7 +128,7 @@ pub fn inspect_step_bytes(bytes: &[u8]) -> Result<StepDocumentSummary> {
     let text = std::str::from_utf8(bytes)
         .map_err(|e| CadError::StepParse(format!("STEP input is not valid UTF-8: {e}")))?;
     let doc = ParsedStep::parse(text)?;
-    Ok(doc.summarize())
+    doc.summarize()
 }
 
 /// Import an ISO 10303-21 STEP file into a [`sculta_core::Scene`] with named parts, AP214 colors,
@@ -135,7 +137,7 @@ pub fn import_step_bytes(bytes: &[u8]) -> Result<StepImportedScene> {
     let text = std::str::from_utf8(bytes)
         .map_err(|e| CadError::StepParse(format!("STEP input is not valid UTF-8: {e}")))?;
     let doc = ParsedStep::parse(text)?;
-    let summary = doc.summarize();
+    let summary = doc.summarize()?;
     let mut skipped_faces = BTreeMap::new();
     let mut open_parts = Vec::new();
     let scene = doc.build_scene(&mut skipped_faces, &mut open_parts)?;
@@ -147,10 +149,41 @@ pub fn import_step_bytes(bytes: &[u8]) -> Result<StepImportedScene> {
     })
 }
 
+/// The most characters kept of a name in the file.
+const MAX_NAME_CHARS: usize = 256;
+
+/// The text one import may read, as a multiple of the file's length. An entity counts each time it
+/// is read; an edge, its curve and its points are read a few times each.
+const MAX_READS_PER_BYTE: u64 = 64;
+
+/// The outline work one import may do: each face costs the square of its boundary points, as ear
+/// clipping does. This allows 32 faces at `MAX_FACE_POINTS`, or a million of 90 points.
+const MAX_OUTLINE_WORK: u64 = 32 * (MAX_FACE_POINTS * MAX_FACE_POINTS) as u64;
+
+/// A limit that shared references can draw on; `None` once more was asked than was left.
+struct Budget(Cell<Option<u64>>);
+
+impl Budget {
+    fn new(amount: u64) -> Self {
+        Self(Cell::new(Some(amount)))
+    }
+
+    fn take(&self, amount: u64) -> bool {
+        self.0.set(self.0.get().and_then(|left| left.checked_sub(amount)));
+        !self.is_spent()
+    }
+
+    fn is_spent(&self) -> bool {
+        self.0.get().is_none()
+    }
+}
+
 struct ParsedStep {
     schema: String,
     unit: Unit,
     entities: BTreeMap<usize, RawEntity>,
+    read_left: Budget,
+    outline_left: Budget,
 }
 
 impl ParsedStep {
@@ -209,10 +242,30 @@ impl ParsedStep {
             schema,
             unit,
             entities,
+            read_left: Budget::new((text.len() as u64 + (1 << 20)) * MAX_READS_PER_BYTE),
+            outline_left: Budget::new(MAX_OUTLINE_WORK),
         })
     }
 
-    fn summarize(&self) -> StepDocumentSummary {
+    /// Look up an entity to read it. `None` also once the import's reading limit is reached, which
+    /// `check_read_limit` then reports.
+    fn entity(&self, id: usize) -> Option<&RawEntity> {
+        let ent = self.entities.get(&id)?;
+        // The constant stands for the lookup itself.
+        let cost = 16 + ent.kind.len() + ent.args.len();
+        self.read_left.take(cost as u64).then_some(ent)
+    }
+
+    fn check_read_limit(&self) -> Result<()> {
+        if self.read_left.is_spent() {
+            return Err(CadError::StepParse(format!(
+                "reading the entities took more than {MAX_READS_PER_BYTE} times the file's length, exceeding safety budget"
+            )));
+        }
+        Ok(())
+    }
+
+    fn summarize(&self) -> Result<StepDocumentSummary> {
         let mut products = Vec::new();
         let mut prod_by_id: HashMap<usize, String> = HashMap::new();
         let mut pdf_to_prod: HashMap<usize, usize> = HashMap::new();
@@ -291,7 +344,7 @@ impl ParsedStep {
                     && (u.rgb[1] - c.rgb[1]).abs() < 1e-4
                     && (u.rgb[2] - c.rgb[2]).abs() < 1e-4
             }) {
-                unique_colors.push(c.clone());
+                unique_colors.push(StepColor::clone(c));
             }
         }
 
@@ -339,12 +392,10 @@ impl ParsedStep {
                     }
                 }
             }
-            let color = item_colors.get(&id).cloned().or_else(|| {
-                face_ids
-                    .first()
-                    .and_then(|fid| item_colors.get(fid))
-                    .cloned()
-            });
+            let color = item_colors
+                .get(&id)
+                .or_else(|| face_ids.first().and_then(|fid| item_colors.get(fid)))
+                .map(|c| StepColor::clone(c));
             solids.push(StepSolidSummary {
                 name,
                 face_count: face_ids.len(),
@@ -354,7 +405,8 @@ impl ParsedStep {
             });
         }
 
-        StepDocumentSummary {
+        self.check_read_limit()?;
+        Ok(StepDocumentSummary {
             schema: self.schema.clone(),
             unit: self.unit.symbol().to_string(),
             entity_count: self.entities.len(),
@@ -364,7 +416,7 @@ impl ParsedStep {
             solids,
             total_surfaces,
             total_curves,
-        }
+        })
     }
 
     fn build_scene(
@@ -396,7 +448,13 @@ impl ParsedStep {
                 open_parts.push(name);
                 continue;
             }
-            let mesh = self.tessellate_solid(msb_id, &shells, &item_colors, skipped_faces)?;
+            let mesh = self.tessellate_solid(
+                msb_id,
+                &shells,
+                &item_colors,
+                skipped_faces,
+                scene.max_faces_per_part,
+            )?;
             if mesh.faces.is_empty() {
                 open_parts.push(name);
                 continue;
@@ -421,6 +479,7 @@ impl ParsedStep {
             }
         }
 
+        self.check_read_limit()?;
         if added == 0 {
             return Err(CadError::StepParse(
                 "STEP file contained no importable solids or surfaces".into(),
@@ -433,14 +492,15 @@ impl ParsedStep {
         &self,
         msb_id: usize,
         shells: &[(usize, bool)],
-        item_colors: &HashMap<usize, StepColor>,
+        item_colors: &HashMap<usize, Rc<StepColor>>,
         skipped_faces: &mut BTreeMap<String, usize>,
+        max_faces: usize,
     ) -> Result<PolyMesh> {
         let mut mesh = PolyMesh::new();
         let mut mat_cache: HashMap<String, u16> = HashMap::new();
         let solid_color = item_colors.get(&msb_id);
 
-        let mut get_mat = |mesh: &mut PolyMesh, col: Option<&StepColor>| -> u16 {
+        let mut get_mat = |mesh: &mut PolyMesh, col: Option<&Rc<StepColor>>| -> u16 {
             let Some(c) = col else { return 0 };
             let key = format!(
                 "{}:{:.4},{:.4},{:.4}",
@@ -485,13 +545,22 @@ impl ParsedStep {
                     continue;
                 };
                 let faces_before = mesh.faces.len();
+                let Some(loops) = self
+                    .collect_face_loops(&bounds)
+                    .filter(|loops| self.take_outline_work(loops))
+                else {
+                    self.check_read_limit()?;
+                    *skipped_faces
+                        .entry(self.surface_kind_name(surf_id))
+                        .or_insert(0) += 1;
+                    continue;
+                };
                 let mat_id = get_mat(&mut mesh, item_colors.get(&fid).or(solid_color));
                 let op_id = fi_counter;
 
                 if let Some(surf) = self.parse_analytic_surface(surf_id) {
                     let s_id = mesh.add_surface(surf);
                     let sr = SurfaceRef::new(s_id, same_sense);
-                    let loops = self.collect_face_loops(&bounds);
                     let band = |tag| StepBand {
                         sr,
                         mat_id,
@@ -576,10 +645,8 @@ impl ParsedStep {
                         }
                     }
                 } else if let Some(nurbs) = self.parse_nurbs_surface(surf_id) {
-                    let loops = self.collect_face_loops(&bounds);
                     tessellate_nurbs_face(&mut mesh, &nurbs, &loops, same_sense, mat_id, op_id)?;
                 } else if let Some(extrude_dir) = self.parse_linear_extrusion_dir(surf_id) {
-                    let loops = self.collect_face_loops(&bounds);
                     tessellate_linear_extrusion_face(
                         &mut mesh,
                         extrude_dir,
@@ -587,6 +654,12 @@ impl ParsedStep {
                         mat_id,
                         op_id,
                     );
+                }
+                self.check_read_limit()?;
+                if max_faces > 0 && mesh.faces.len() > max_faces {
+                    return Err(CadError::StepParse(format!(
+                        "solid #{msb_id} has more than {max_faces} faces, exceeding safety budget"
+                    )));
                 }
                 // A reversed shell turns every face once, whatever surface it came from.
                 if !shell_orient {
@@ -612,8 +685,14 @@ impl ParsedStep {
         Ok(mesh)
     }
 
-    fn extract_item_colors(&self) -> HashMap<usize, StepColor> {
-        let mut colour_rgb: HashMap<usize, StepColor> = HashMap::new();
+    /// Whether the import may still tessellate a face with these boundary loops.
+    fn take_outline_work(&self, loops: &[(Vec<Vec3>, bool)]) -> bool {
+        let points: u64 = loops.iter().map(|(pts, _)| pts.len() as u64).sum();
+        self.outline_left.take(points * points)
+    }
+
+    fn extract_item_colors(&self) -> HashMap<usize, Rc<StepColor>> {
+        let mut colour_rgb: HashMap<usize, Rc<StepColor>> = HashMap::new();
         for (&id, ent) in &self.entities {
             if ent.kind == "COLOUR_RGB" {
                 let parts = split_top_level(&ent.args);
@@ -625,17 +704,17 @@ impl ParsedStep {
                     ) {
                         colour_rgb.insert(
                             id,
-                            StepColor {
+                            Rc::new(StepColor {
                                 name: unquote_step(parts[0]),
                                 rgb: [r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0)],
-                            },
+                            }),
                         );
                     }
                 }
             }
         }
 
-        let mut psa_color: HashMap<usize, StepColor> = HashMap::new();
+        let mut psa_color: HashMap<usize, Rc<StepColor>> = HashMap::new();
         let mut dead_depth: HashMap<usize, usize> = HashMap::new();
         for (&id, ent) in &self.entities {
             if ent.kind == "PRESENTATION_STYLE_ASSIGNMENT" {
@@ -680,11 +759,11 @@ impl ParsedStep {
     fn find_color_recursive(
         &self,
         id: usize,
-        colours: &HashMap<usize, StepColor>,
+        colours: &HashMap<usize, Rc<StepColor>>,
         depth: usize,
         dead_depth: &mut HashMap<usize, usize>,
         visits: &mut usize,
-    ) -> Option<StepColor> {
+    ) -> Option<Rc<StepColor>> {
         const MAX_COLOR_DEPTH: usize = 8;
         const MAX_COLOR_VISITS: usize = 1024;
         if depth > MAX_COLOR_DEPTH || *visits >= MAX_COLOR_VISITS {
@@ -698,7 +777,7 @@ impl ParsedStep {
         }
         dead_depth.insert(id, depth);
         *visits += 1;
-        let ent = self.entities.get(&id)?;
+        let ent = self.entity(id)?;
         for child in extract_all_refs(&ent.args) {
             if let Some(c) =
                 self.find_color_recursive(child, colours, depth + 1, dead_depth, visits)
@@ -715,7 +794,7 @@ impl ParsedStep {
         let mut cur = id;
         let mut orient = true;
         for _ in 0..8 {
-            let ent = self.entities.get(&cur)?;
+            let ent = self.entity(cur)?;
             if ent.kind == "ORIENTED_CLOSED_SHELL" {
                 let parts = split_top_level(&ent.args);
                 // ISO 10303-42: ORIENTED_CLOSED_SHELL(name, *, #closed_shell, .T.|.F.)
@@ -766,19 +845,23 @@ impl ParsedStep {
         shells
     }
 
+    /// The faces of a shell, each listed once however often the file names it.
     fn shell_faces(&self, shell_id: usize) -> Vec<usize> {
         let Some((resolved_id, _)) = self.resolve_shell_ref(shell_id) else {
             return Vec::new();
         };
-        let Some(ent) = self.entities.get(&resolved_id) else {
+        let Some(ent) = self.entity(resolved_id) else {
             return Vec::new();
         };
         let parts = split_top_level(&ent.args);
-        parts.get(1).map(|s| parse_ref_list(s)).unwrap_or_default()
+        let mut faces = parts.get(1).map(|s| parse_ref_list(s)).unwrap_or_default();
+        let mut seen = BTreeSet::new();
+        faces.retain(|&fid| seen.insert(fid));
+        faces
     }
 
     fn parse_advanced_face(&self, fid: usize) -> Option<ParsedAdvancedFace> {
-        let ent = self.entities.get(&fid)?;
+        let ent = self.entity(fid)?;
         if ent.kind != "ADVANCED_FACE" {
             return None;
         }
@@ -801,7 +884,7 @@ impl ParsedStep {
     }
 
     fn bound_edges(&self, bound_id: usize) -> Vec<(usize, bool)> {
-        let Some(bent) = self.entities.get(&bound_id) else {
+        let Some(bent) = self.entity(bound_id) else {
             return Vec::new();
         };
         let bparts = split_top_level(&bent.args);
@@ -809,7 +892,7 @@ impl ParsedStep {
             return Vec::new();
         };
         let bound_sense = bparts.get(2).and_then(|s| parse_bool(s)).unwrap_or(true);
-        let Some(lent) = self.entities.get(&loop_id) else {
+        let Some(lent) = self.entity(loop_id) else {
             return Vec::new();
         };
         if lent.kind != "EDGE_LOOP" {
@@ -819,7 +902,7 @@ impl ParsedStep {
         let oe_refs = lparts.get(1).map(|s| parse_ref_list(s)).unwrap_or_default();
         let mut edges = Vec::with_capacity(oe_refs.len());
         for oe_id in oe_refs {
-            if let Some(oent) = self.entities.get(&oe_id) {
+            if let Some(oent) = self.entity(oe_id) {
                 if oent.kind == "ORIENTED_EDGE" {
                     let op = split_top_level(&oent.args);
                     if let Some(ec_id) = op.get(3).and_then(|s| parse_ref(s)) {
@@ -836,7 +919,7 @@ impl ParsedStep {
     }
 
     fn parse_edge_curve(&self, ec_id: usize) -> Option<(usize, usize, usize, bool)> {
-        let ent = self.entities.get(&ec_id)?;
+        let ent = self.entity(ec_id)?;
         if ent.kind != "EDGE_CURVE" {
             return None;
         }
@@ -855,7 +938,7 @@ impl ParsedStep {
 
     fn resolve_curve_entity(&self, mut cid: usize) -> Option<&RawEntity> {
         for _ in 0..8 {
-            let ent = self.entities.get(&cid)?;
+            let ent = self.entity(cid)?;
             match ent.kind.as_str() {
                 "SURFACE_CURVE" | "SEAM_CURVE" | "INTERSECTION_CURVE" | "TRIMMED_CURVE" => {
                     let parts = split_top_level(&ent.args);
@@ -864,11 +947,13 @@ impl ParsedStep {
                 _ => return Some(ent),
             }
         }
-        self.entities.get(&cid)
+        self.entity(cid)
     }
 
-    fn collect_face_loops(&self, bounds: &[(usize, bool)]) -> Vec<(Vec<Vec3>, bool)> {
+    /// The boundary loops of a face as points, or `None` past `MAX_FACE_POINTS`.
+    fn collect_face_loops(&self, bounds: &[(usize, bool)]) -> Option<Vec<(Vec<Vec3>, bool)>> {
         let mut out = Vec::new();
+        let mut kept = 0usize;
         for &(bid, is_outer) in bounds {
             let raw_edges = self.bound_edges(bid);
             let sub_loops = split_seam_edge_loop(raw_edges);
@@ -882,11 +967,16 @@ impl ParsedStep {
                             pts.push(p);
                         }
                     }
+                    // One more than the cap: a closed loop ends on a copy of its first point.
+                    if kept + pts.len() > MAX_FACE_POINTS + 1 {
+                        return None;
+                    }
                 }
                 if pts.len() >= 2 && pts.last().is_some_and(|&last| (pts[0] - last).len() <= 1e-7) {
                     pts.pop();
                 }
                 if pts.len() >= 3 {
+                    kept += pts.len();
                     // A seam splits one bound into two loops: the rims of a cylinder, or an outline
                     // and a hole joined by a slit. Nothing says which is the outline, so neither is
                     // flagged and the tessellators take the largest.
@@ -894,7 +984,7 @@ impl ParsedStep {
                 }
             }
         }
-        out
+        Some(out)
     }
 
     fn sample_edge_curve(&self, ec_id: usize, same_sense: bool) -> Vec<Vec3> {
@@ -1015,7 +1105,7 @@ impl ParsedStep {
     }
 
     fn surface_kind_name(&self, surf_id: usize) -> String {
-        let Some(ent) = self.entities.get(&surf_id) else {
+        let Some(ent) = self.entity(surf_id) else {
             return "Unknown".into();
         };
         if ent.kind == "COMPLEX" && ent.args.contains("B_SPLINE_SURFACE") {
@@ -1049,7 +1139,7 @@ impl ParsedStep {
     }
 
     fn parse_analytic_surface(&self, id: usize) -> Option<AnalyticSurface> {
-        let ent = self.entities.get(&id)?;
+        let ent = self.entity(id)?;
         let parts = split_top_level(&ent.args);
         match ent.kind.as_str() {
             "PLANE" => {
@@ -1109,7 +1199,7 @@ impl ParsedStep {
     }
 
     fn parse_nurbs_surface(&self, id: usize) -> Option<NurbsSurface> {
-        let ent = self.entities.get(&id)?;
+        let ent = self.entity(id)?;
         if ent.kind == "COMPLEX" {
             let recs = parse_complex_records(&ent.args);
             let surf_args = recs.get("B_SPLINE_SURFACE")?;
@@ -1180,13 +1270,13 @@ impl ParsedStep {
     /// Parse `SURFACE_OF_LINEAR_EXTRUSION(name, #swept_curve, #vector)` and return its unit
     /// extrusion direction.
     fn parse_linear_extrusion_dir(&self, id: usize) -> Option<Vec3> {
-        let ent = self.entities.get(&id)?;
+        let ent = self.entity(id)?;
         if ent.kind != "SURFACE_OF_LINEAR_EXTRUSION" {
             return None;
         }
         let parts = split_top_level(&ent.args);
         let vec_id = parse_ref(parts.get(2)?)?;
-        let vent = self.entities.get(&vec_id)?;
+        let vent = self.entity(vec_id)?;
         if vent.kind == "VECTOR" {
             let vparts = split_top_level(&vent.args);
             let dir_id = parse_ref(vparts.get(1)?)?;
@@ -1204,7 +1294,7 @@ impl ParsedStep {
     }
 
     fn cartesian_point(&self, id: usize) -> Option<Vec3> {
-        let ent = self.entities.get(&id)?;
+        let ent = self.entity(id)?;
         if ent.kind != "CARTESIAN_POINT" {
             return None;
         }
@@ -1218,7 +1308,7 @@ impl ParsedStep {
     }
 
     fn direction(&self, id: usize) -> Option<Vec3> {
-        let ent = self.entities.get(&id)?;
+        let ent = self.entity(id)?;
         if ent.kind != "DIRECTION" {
             return None;
         }
@@ -1233,7 +1323,7 @@ impl ParsedStep {
     }
 
     fn vertex_point(&self, id: usize) -> Option<Vec3> {
-        let ent = self.entities.get(&id)?;
+        let ent = self.entity(id)?;
         if ent.kind != "VERTEX_POINT" {
             return None;
         }
@@ -1242,7 +1332,7 @@ impl ParsedStep {
     }
 
     fn axis2(&self, id: usize) -> Option<(Vec3, Vec3, Vec3)> {
-        let ent = self.entities.get(&id)?;
+        let ent = self.entity(id)?;
         if ent.kind != "AXIS2_PLACEMENT_3D" {
             return None;
         }
@@ -1394,7 +1484,7 @@ fn sample_conic_arc(
         .collect()
 }
 
-/// The most points one planar or b-spline face may hold across its loops. The ear clipper's budget is
+/// The most points one face may hold across its loops. The ear clipper's budget is
 /// 8n^2, so a crafted face at this cap can still take seconds (measured 2026-12-16: 28 s at
 /// 32,000 points); a face past it is left untriangulated and counted as skipped.
 const MAX_FACE_POINTS: usize = 16_384;
@@ -3438,6 +3528,9 @@ fn unquote_step(s: &str) -> String {
     t.strip_prefix('\'')
         .and_then(|x| x.strip_suffix('\''))
         .unwrap_or(t)
+        .chars()
+        .take(MAX_NAME_CHARS)
+        .collect::<String>()
         .replace("''", "'")
 }
 
@@ -3923,7 +4016,7 @@ REPRESENTATION_ITEM('') SURFACE() );");
             loop_refs += &format!(",#{id}");
         }
         data += &format!("#50=EDGE_LOOP('',({loop_refs})); #51=FACE_OUTER_BOUND('',#50,.T.);");
-        let loops = doc(&data).collect_face_loops(&[(51, true)]);
+        let loops = doc(&data).collect_face_loops(&[(51, true)]).expect("under the point cap");
         assert_eq!(loops.iter().map(|(pts, outer)| (pts.len(), *outer)).collect::<Vec<_>>(), [(4, false), (4, false)]);
         let mut mesh = PolyMesh::new();
         tessellate_planar_face(&mut mesh, Vec3::ZERO, Vec3::Z, &loops, SurfaceRef::new(0, true), 0, 0);
@@ -4070,5 +4163,79 @@ REPRESENTATION_ITEM('') SURFACE() );");
                 .sum();
             assert!((area - side_area).abs() < 1e-9, "expected {side_area}, got {area}");
         }
+    }
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use super::*;
+
+    fn doc(data: &str) -> ParsedStep {
+        ParsedStep::parse(&format!("ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n{data}\nENDSEC;\n"))
+            .expect("the fixture parses")
+    }
+
+    const SPHERE: &str = "\
+#1=CARTESIAN_POINT('',(0.,0.,0.)); #2=AXIS2_PLACEMENT_3D('',#1,$,$); #3=SPHERICAL_SURFACE('',#2,1.);
+#4=ADVANCED_FACE('',(),#3,.T.); #5=CLOSED_SHELL('',(#4)); #6=MANIFOLD_SOLID_BREP('ball',#5);";
+
+    #[test]
+    fn a_name_is_cut_at_its_limit() {
+        let long = "n".repeat(MAX_NAME_CHARS + 44);
+        let summary = doc(&format!(
+            "#1=COLOUR_RGB('{long}',1.,0.,0.); #2=PRESENTATION_STYLE_ASSIGNMENT((#1)); #3=STYLED_ITEM('',(#2),#4);"
+        ))
+        .summarize()
+        .expect("within the reading limit");
+        assert_eq!(summary.colors.len(), 1);
+        assert_eq!(summary.colors[0].name, long[..MAX_NAME_CHARS]);
+    }
+
+    #[test]
+    fn a_shell_lists_each_face_once() {
+        assert_eq!(doc("#1=CLOSED_SHELL('',(#2,#3,#2,#2));").shell_faces(1), [2, 3]);
+    }
+
+    #[test]
+    fn a_face_outline_stops_at_the_point_cap() {
+        // One closed edge whose straight-line spline has `n` points.
+        let loops = |n: usize| {
+            let ctrl = (0..n).map(|i| if i % 2 == 0 { "#1" } else { "#2" }).collect::<Vec<_>>().join(",");
+            doc(&format!(
+                "#1=CARTESIAN_POINT('',(0.,0.,0.)); #2=CARTESIAN_POINT('',(1.,0.,0.)); #3=VERTEX_POINT('',#1);
+#4=B_SPLINE_CURVE_WITH_KNOTS('',1,({ctrl}),.UNSPECIFIED.,.T.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);
+#5=EDGE_CURVE('',#3,#3,#4,.T.); #6=ORIENTED_EDGE('',*,*,#5,.T.); #7=EDGE_LOOP('',(#6)); #8=FACE_OUTER_BOUND('',#7,.T.);"
+            ))
+            .collect_face_loops(&[(8, true)])
+        };
+        // An odd count ends on the first point, which the closed loop does not repeat.
+        let at_cap = loops(MAX_FACE_POINTS + 1).expect("a face at the cap is kept");
+        assert_eq!(at_cap[0].0.len(), MAX_FACE_POINTS);
+        assert!(loops(MAX_FACE_POINTS + 2).is_none());
+    }
+
+    #[test]
+    fn a_solid_stops_at_the_face_limit() {
+        let doc = doc(SPHERE);
+        let build = |max| doc.tessellate_solid(6, &[(5, true)], &HashMap::new(), &mut BTreeMap::new(), max);
+        assert!(build(200_000).is_ok_and(|mesh| mesh.faces.len() > 10));
+        assert!(build(10).is_err_and(|e| e.to_string().contains("safety budget")));
+    }
+
+    #[test]
+    fn an_import_stops_at_its_reading_limit() {
+        let mut doc = doc(SPHERE);
+        assert!(doc.summarize().is_ok());
+        doc.read_left = Budget::new(20);
+        assert!(doc.summarize().is_err_and(|e| e.to_string().contains("safety budget")));
+    }
+
+    #[test]
+    fn a_face_past_the_outline_limit_is_refused() {
+        let mut doc = doc(SPHERE);
+        doc.outline_left = Budget::new(20);
+        let triangle = [(vec![Vec3::ZERO, Vec3::X, Vec3::Y], true)];
+        assert!(doc.take_outline_work(&triangle) && doc.take_outline_work(&triangle));
+        assert!(!doc.take_outline_work(&triangle));
     }
 }
