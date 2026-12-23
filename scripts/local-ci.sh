@@ -71,10 +71,17 @@ case ${1:-} in
     *) echo "usage: $0 [--docs | --step NAME]" >&2; exit 2 ;;
 esac
 
+# Progress for `quiet-machine queue`; without quiet-machine (CI) it does nothing.
+tasks() {
+    if command -v quiet-machine >/dev/null 2>&1; then quiet-machine tasks "$1" || true; fi
+}
+
+tasks "${#steps[@]}"
 for s in "${steps[@]}"; do
     echo "== local-ci: $s" >&2
     start=$SECONDS
     "step_$s"
     echo "== local-ci: $s took $((SECONDS - start))s" >&2
+    tasks +1
 done
 echo "== local-ci: passed (${steps[*]})" >&2
