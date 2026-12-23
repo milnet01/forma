@@ -773,7 +773,7 @@ fn max_call_positional(name: &str) -> Option<usize> {
         "slide_clear" => 6,
         "grounded" => 3,
         "connected" => 2,
-        "volume" | "size_x" | "size_y" | "size_z" => 1,
+        "volume" | "size_x" | "size_y" | "size_z" | "tris" => 1,
         "rect2d" => 4,
         "circle2d" => 2,
         "ellipse2d" | "slot2d" | "regpoly2d" => 3,
@@ -796,6 +796,8 @@ fn max_call_positional(name: &str) -> Option<usize> {
         "arc_tube" => 7,
         "tube" => 3,
         "extrude2d" => 3,
+        "card" => 2,
+        "poly2d" => 1,
         "pipe" | "hollow_cyl" => 5,
         "loft" => 3,
         "sheet" => 3,
@@ -828,6 +830,7 @@ fn max_pipe_positional(op_name: &str) -> Option<usize> {
         "offset2d" => 3,
         "union2d" | "cut2d" | "intersect2d" => 1,
         "extrude2d" => 2,
+        "poly2d" => 0,
         "bevel" => 3,
         "shell" | "extrude" | "subsurf" | "subdiv" => 2,
         "inset" => 3,
@@ -910,6 +913,8 @@ const CALL_NAMES: &[&str] = &[
     "arc_tube",
     "tube",
     "extrude2d",
+    "poly2d",
+    "card",
     "pipe",
     "hollow_cyl",
     "loft",
@@ -952,6 +957,7 @@ const CALL_NAMES: &[&str] = &[
     "size_x",
     "size_y",
     "size_z",
+    "tris",
     "features",
     "facts",
     "checkpoint",
@@ -1012,6 +1018,7 @@ const PIPE_OP_NAMES: &[&str] = &[
     "cut2d",
     "intersect2d",
     "extrude2d",
+    "poly2d",
     "bevel",
     "shell",
     "extrude",
@@ -1124,6 +1131,26 @@ fn is_bare_selector_kw(id: &str) -> bool {
     )
 }
 
+/// The `holes=` list of extrude2d() and poly2d().
+fn holes_kw(kw: &HashMap<String, Val>, ctx: &str) -> Result<Vec<Vec<(f64, f64)>>, String> {
+    match kw.get("holes") {
+        None => Ok(Vec::new()),
+        Some(Val::List(items)) => items.iter().map(|h| h.as_vec2_list(ctx)).collect(),
+        Some(_) => Err(format!("{ctx}: holes must be list of 2D polygons")),
+    }
+}
+
+/// The `uv=` rectangle of card() and poly2d(); the whole picture when absent.
+fn uv_rect_kw(kw: &HashMap<String, Val>, ctx: &str) -> Result<sculta_core::flat::UvRect, String> {
+    match kw.get("uv") {
+        None => Ok(sculta_core::flat::FULL_UV),
+        Some(Val::List(v)) if v.len() == 4 => {
+            Ok([v[0].as_num(ctx)?, v[1].as_num(ctx)?, v[2].as_num(ctx)?, v[3].as_num(ctx)?])
+        }
+        Some(_) => Err(format!("{ctx}: uv must be (left, top, right, bottom), e.g. (0, 0, 0.5, 0.5)")),
+    }
+}
+
 fn is_builtin_name(name: &str) -> bool {
     CALL_NAMES.contains(&name)
         || PIPE_OP_NAMES.contains(&name)
@@ -1157,7 +1184,7 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
         "grounded" => &["part", "p", "z", "tol"],
         "connected" => &["part", "p", "tol"],
         "section" | "section_loops" | "section_area" => &["part", "p", "z"],
-        "volume" | "size_x" | "size_y" | "size_z" => &["part", "p"],
+        "volume" | "size_x" | "size_y" | "size_z" | "tris" => &["part", "p"],
         "rect2d" => &["w", "width", "h", "height", "at", "center", "r", "radius", "segs", "segments"],
         "circle2d" => &["r", "radius", "at", "center", "segs", "segments"],
         "ellipse2d" => &["rx", "ry", "at", "center", "segs", "segments"],
@@ -1190,6 +1217,8 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
         "arc_tube" => &["center", "at", "rx", "r_x", "rz", "r_z", "start", "start_deg", "a0", "end", "end_deg", "a1", "r", "tube_r", "radius", "segs", "segments", "arc_segs", "rot", "rotate", "z0"],
         "tube" => &["points", "pts", "r", "radius", "segs", "segments", "closed", "scale_end", "taper", "scales", "cap", "rot", "rotate", "at", "center", "z0"],
         "extrude2d" => &["points", "pts", "z0", "z1", "holes", "rot", "rotate", "at", "center"],
+        "poly2d" => &["points", "pts", "holes", "uv", "rot", "rotate", "at", "center", "z0"],
+        "card" => &["w", "width", "h", "height", "uv", "rot", "rotate", "at", "center", "z0"],
         "pipe" | "hollow_cyl" => &["r_out", "ro", "outer", "r", "r_in", "ri", "inner", "h", "height", "len", "length", "segs", "segments", "axis", "rot", "rotate", "at", "center", "z0"],
         "loft" => &["sections", "profiles", "segs", "segments", "thickness", "t", "wall", "align", "exact", "interp", "interpolation", "steps", "subdivs", "rot", "rotate", "at", "center", "z0"],
         "sheet" => &["rows", "grid", "points", "pts", "thickness", "t", "wall", "wrap_u", "closed", "rot", "rotate", "at", "center", "z0"],
@@ -1226,6 +1255,7 @@ fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
         "offset2d" => &["d", "delta", "dist", "join", "segs", "segments"],
         "union2d" | "cut2d" | "intersect2d" => &["other", "b"],
         "extrude2d" => &["z0", "z1", "holes", "rot", "rotate", "at", "center"],
+        "poly2d" => &["holes", "uv", "rot", "rotate", "at", "center", "z0"],
         "bevel" => &["edges", "w", "width", "r", "radius", "segs", "segments"],
         "shell" => &["t", "thickness", "wall", "open_top"],
         "extrude" => &["faces", "dist", "d"],
@@ -1344,6 +1374,7 @@ fn is_sketch_pipe_op(name: &str) -> bool {
     matches!(
         name,
         "fillet2d" | "chamfer2d" | "offset2d" | "union2d" | "cut2d" | "intersect2d" | "extrude2d"
+            | "poly2d"
     )
 }
 
@@ -3029,7 +3060,7 @@ impl<'a> Parser<'a> {
                 return Ok(Val::Num(if rep.intersecting { -1e-6 } else { rep.min_distance }));
             }
             "swing_clear" | "slide_clear" | "grounded" | "connected" | "section_loops"
-            | "section_area" | "volume" | "size_x" | "size_y" | "size_z" => {
+            | "section_area" | "volume" | "size_x" | "size_y" | "size_z" | "tris" => {
                 return self.eval_spatial_query_call(name, &pos, &kw, arg_names, &ctx);
             }
             "rect2d" | "circle2d" | "ellipse2d" | "slot2d" | "regpoly2d" => {
@@ -3676,35 +3707,24 @@ impl<'a> Parser<'a> {
                 let loops = prof_val.as_region_2d(&ctx)?;
                 let z0 = get_num(1, "z0", Some(0.0))?;
                 let z1 = get_num(2, "z1", Some(1.0))?;
-                let mut explicit_holes: Vec<Vec<(f64, f64)>> = Vec::new();
-                if let Some(holes_v) = kw.get("holes") {
-                    if let Val::List(items) = holes_v {
-                        for h in items {
-                            explicit_holes.push(h.as_vec2_list(&ctx)?);
-                        }
-                    } else {
-                        return Err(format!("{ctx}: holes must be list of 2D polygons"));
-                    }
-                }
-                if loops.len() == 1 && explicit_holes.is_empty() {
-                    sculta_core::primitives::make_extrude_2d(&loops[0], z0, z1, op_id)
-                        .map_err(|e| format!("{ctx}: {e}"))?
-                } else if loops.len() == 1 {
-                    sculta_core::curves::check_extrude2d_holes(&loops[0], &explicit_holes)
-                        .and_then(|()| {
-                            sculta_core::curves::make_extrude_2d_with_holes(
-                                &loops[0],
-                                &explicit_holes,
-                                z0,
-                                z1,
-                                op_id,
-                            )
-                        })
-                        .map_err(|e| format!("{ctx}: {e}"))?
-                } else {
-                    sculta_core::sketch2d::extrude_region_with_holes_2d(&loops, &explicit_holes, z0, z1, op_id)
-                        .map_err(|e| format!("{ctx}: {e}"))?
-                }
+                sculta_core::sketch2d::extrude_loops_2d(&loops, &holes_kw(&kw, &ctx)?, z0, z1, op_id)
+                    .map_err(|e| format!("{ctx}: {e}"))?
+            }
+            "poly2d" => {
+                let loops = kw
+                    .get("points")
+                    .or_else(|| kw.get("pts"))
+                    .or_else(|| pos.first())
+                    .ok_or(format!("{ctx}: missing points"))?
+                    .as_region_2d(&ctx)?;
+                sculta_core::flat::make_poly2d(&loops, &holes_kw(&kw, &ctx)?, uv_rect_kw(&kw, &ctx)?, op_id)
+                    .map_err(|e| format!("{ctx}: {e}"))?
+            }
+            "card" => {
+                let w = get_num_any(0, &["w", "width"], None)?;
+                let h = get_num_any(1, &["h", "height"], Some(w))?;
+                sculta_core::flat::make_card(w, h, uv_rect_kw(&kw, &ctx)?, op_id)
+                    .map_err(|e| format!("{ctx}: {e}"))?
             }
             "pipe" | "hollow_cyl" => {
                 let r_out = get_num_any(0, &["r_out", "ro", "outer", "r"], None)?;
@@ -4283,6 +4303,10 @@ impl<'a> Parser<'a> {
                     rep.area
                 }))
             }
+            "tris" if pos.is_empty() && kw.is_empty() => {
+                let total: usize = self.scene.triangle_counts().iter().map(|&(_, n)| n).sum();
+                Ok(Val::Num(total as f64))
+            }
             _ => {
                 let m = pos
                     .first()
@@ -4291,6 +4315,7 @@ impl<'a> Parser<'a> {
                     .ok_or_else(|| format!("{ctx}: missing part"))?
                     .as_mesh(ctx)?;
                 let v = match name {
+                    "tris" => m.triangle_count() as f64,
                     "volume" => sculta_core::MeshInvariants::compute(&m).signed_volume.abs(),
                     "size_x" => m.aabb().size().x,
                     "size_y" => m.aabb().size().y,
@@ -4517,7 +4542,7 @@ impl<'a> Parser<'a> {
                     .map_err(|e| format!("{ctx}: {e}"))?;
                 Ok(region_2d_to_val(loops))
             }
-            "extrude2d" => {
+            "extrude2d" | "poly2d" => {
                 let z0 = kw
                     .get("z0")
                     .or_else(|| pos.first())
@@ -4531,36 +4556,14 @@ impl<'a> Parser<'a> {
                     .transpose()?
                     .unwrap_or(1.0);
                 let loops = region_a;
-                let mut explicit_holes: Vec<Vec<(f64, f64)>> = Vec::new();
-                if let Some(holes_v) = kw.get("holes") {
-                    if let Val::List(items) = holes_v {
-                        for h in items {
-                            explicit_holes.push(h.as_vec2_list(&ctx)?);
-                        }
-                    } else {
-                        return Err(format!("{ctx}: holes must be list of 2D polygons"));
-                    }
-                }
+                let holes = holes_kw(&kw, &ctx)?;
                 let op_id = self.scene.next_op();
-                let mut mesh = if loops.len() == 1 && explicit_holes.is_empty() {
-                    sculta_core::primitives::make_extrude_2d(&loops[0], z0, z1, op_id)
-                        .map_err(|e| format!("{ctx}: {e}"))?
-                } else if loops.len() == 1 {
-                    sculta_core::curves::check_extrude2d_holes(&loops[0], &explicit_holes)
-                        .and_then(|()| {
-                            sculta_core::curves::make_extrude_2d_with_holes(
-                                &loops[0],
-                                &explicit_holes,
-                                z0,
-                                z1,
-                                op_id,
-                            )
-                        })
-                        .map_err(|e| format!("{ctx}: {e}"))?
+                let mut mesh = if op_name == "poly2d" {
+                    sculta_core::flat::make_poly2d(&loops, &holes, uv_rect_kw(&kw, &ctx)?, op_id)
                 } else {
-                    sculta_core::sketch2d::extrude_region_with_holes_2d(&loops, &explicit_holes, z0, z1, op_id)
-                        .map_err(|e| format!("{ctx}: {e}"))?
-                };
+                    sculta_core::sketch2d::extrude_loops_2d(&loops, &holes, z0, z1, op_id)
+                }
+                .map_err(|e| format!("{ctx}: {e}"))?;
                 if let Some(rot) = kw.get("rot").or_else(|| kw.get("rotate")) {
                     let rv = rot.as_vec3(&ctx)?;
                     mesh.rotate_deg(rv.x, rv.y, rv.z);
@@ -4568,6 +4571,9 @@ impl<'a> Parser<'a> {
                 if let Some(at) = kw.get("at").or_else(|| kw.get("center")) {
                     let p = at.as_vec3(&ctx)?;
                     mesh.translate(p);
+                }
+                if op_name == "poly2d" && kw.contains_key("z0") {
+                    mesh.translate(Vec3::new(0.0, 0.0, z0 - mesh.aabb().min.z));
                 }
                 Ok(Val::Mesh(Arc::new(mesh)))
             }

@@ -946,6 +946,27 @@ pub fn extrude_region_2d(
     extrude_region_with_holes_2d(loops, &[], z0, z1, op_id)
 }
 
+/// Extrude one outline or a whole region, choosing the extruder that fits the input.
+///
+/// # Errors
+/// As the extruder used, or if a hole crosses, touches or leaves its outline.
+pub fn extrude_loops_2d(
+    loops: &[Vec<Pt2>],
+    holes: &[Vec<Pt2>],
+    z0: f64,
+    z1: f64,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    match loops {
+        [outline] if holes.is_empty() => crate::primitives::make_extrude_2d(outline, z0, z1, op_id),
+        [outline] => {
+            crate::curves::check_extrude2d_holes(outline, holes)?;
+            crate::curves::make_extrude_2d_with_holes(outline, holes, z0, z1, op_id)
+        }
+        _ => extrude_region_with_holes_2d(loops, holes, z0, z1, op_id),
+    }
+}
+
 /// `extrude_region_2d`, also cutting `holes` out of the region. Each hole must lie in the
 /// region's solid part, with no other hole or outline inside it.
 ///

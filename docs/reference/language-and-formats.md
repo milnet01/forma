@@ -64,12 +64,33 @@ apples = sphere(0.04, at=[(0.3 * rand(i, 1), 0.2 * rand(i, 2), 0.04) for i in ra
 | `arc_tube` | `arc_tube(center=(x, y, z), rx=, rz=, start=-90, end=90, r=0.08)` | Swept tube along an XZ elliptical arc (degrees). |
 | `tube` | `tube([(x, y, z), ...], r=0.08)` | Circular tube along a 3D polyline or `bezier()`/`nurbs()` path. |
 | `extrude2d` | `extrude2d([(x, y), ...], z0, z1, holes=)` | Watertight 2D polygon extrusion with optional inner hole loops. |
+| `card` | `card(w, h, uv=(0, 0, 1, 1), rot=, at=, z0=)` | Flat one-sided rectangle for foliage and decals. See [Flat shapes](#flat-shapes). |
+| `poly2d` | `poly2d([(x, y), ...], holes=, uv=(0, 0, 1, 1), rot=, at=, z0=)` | Flat one-sided filled outline. Also takes a 2D sketch: `circle2d(1) \| poly2d()`. |
 | `pipe` | `pipe(ro, ri, h)` | Hollow cylinder (outer radius `ro`, inner radius `ri`); `segs=32`, range 3-128. |
 | `gear` | `gear(teeth, module=1.0, h=1.0, pressure_angle=20, bore=0)` | Involute spur gear with tooth 0 on `+X`. Use center distance `m*(z1+z2)/2` and rotate the second gear by `180/z2` degrees for even `z2` or zero for odd `z2`. The 32-sided bore rotates with the gear. For a flush fit, rotate `cyl(bore, h)` by the same angle. Offsets of a whole facet (11.25°) also align. Otherwise use a smaller shaft to avoid `PART_INTERSECTION`. |
 | `loft` | `loft([(z, [(x, y), ...]), ...])` | Equal-size profiles connect their original corners directly. With different vertex counts, `segs` (default 24, range 8–128) sets the ring size. Shorter profiles gain points along edges, longer ones are resampled by perimeter and may lose corners. Use `exact=true` to reject mismatched counts. |
 | `thread` | `thread(r0, r1, pitch, turns)` | Helical screw thread solid (`r0`/`r_minor`, `r1`/`r_major`). |
 | `sweep` | `sweep(profile2d, path3d, scale_end=1.0, twist=0.0, closed=false)` | Parallel-transport 3D rail sweep with optional taper and twist. |
 | `text3d` | `text3d("TEXT", height=0.5, depth=0.1, font="file.ttf")` | Watertight 3D extruded vector text (`size=` alias). The built-in font has capitals only; `font=` loads a `.ttf` or `.otf` file. |
+
+### Flat shapes
+
+`card()` and `poly2d()` make surfaces with no thickness. They lie in the XY plane, face +Z and carry UVs, so they need no `unwrap()`. The summary line shows `WT=open`, and strict mode accepts them.
+
+- **Picture area.** `uv=(left, top, right, bottom)` picks a tile of an atlas, measured from the picture's top-left corner. The picture's top is at +Y. A game that repeats textures can show a line from the opposite edge, so keep the rectangle a few pixels inside the tile.
+- **Standing plants.** `rot=(90, 0, 0), z0=0` stands a card up with its bottom edge at the origin's height, so wind that bends by height moves the whole card.
+- **Crossed cards.** `add()`, `radial()` and `array()` join flat shapes into one mesh and keep every face.
+- **Seen from behind.** Faces are one-sided. Use `mat("leaf", double_sided=true)`; `sculta-texture` adds the picture and its cut-out alpha.
+- **Decals.** Lift a decal a few millimetres off the surface with `at=`, or the two flicker.
+- **Drooping leaves.** `deform("bend", ...)` and the other deforms bend a flat shape and keep its picture in place.
+- **Not solids.** Booleans with a solid, `.step` and `.3mf` are refused until `solidify(t)` gives the shape thickness. Thicken crossed cards one by one, before `add()`. `extrude()` and the smooth blends refuse them too.
+
+```text
+tree = card(1, 2, uv=(0.01, 0.01, 0.49, 0.99), rot=(90, 0, 0), z0=0)
+  | add(card(1, 2, uv=(0.01, 0.01, 0.49, 0.99), rot=(90, 0, 90), z0=0))
+  | mat("leaf", double_sided=true)
+assert tris(tree) <= 4
+```
 
 ## Core `Sculta-Pipe` operators and queries
 
@@ -82,7 +103,7 @@ apples = sphere(0.04, at=[(0.3 * rand(i, 1), 0.2 * rand(i, 2), 0.04) for i in ra
 | Transforms and placement | `move(x, y, z)`, `rot(rx, ry, rz)`, `scale(sx, sy, sz)`, `align(x\|y\|z, min\|center\|max, val)`, `on(base, gap=0)`, `align_z0(z)` |
 | Materials | `mat(name, color=(r, g, b[, a]), metallic=0.0, roughness=0.5, alpha=1.0, emissive=(r, g, b), emissive_strength=1.0, transmission=0.0, ior=1.5, double_sided=false, faces=)`, `color(r, g, b[, a], alpha=)` (display sRGB converted to linear RGB in glTF `.glb` export) |
 | Export pivots & smoothing | `pivot("origin"\|"center"\|"base")` and `smooth(50)` / `flat()` as bare statements set scene export defaults (parts are auto-smoothed at 35 degrees otherwise); `part \| pivot("base")` or `part \| pivot((x, y, z))` sets one part's glTF node origin |
-| Queries, contracts, state & units | `assert <expr> [, "msg"]` (`== != < <= > >=`; rolls back on failure), `clearance(a, b)`, `swing_clear(moving, obstacle, origin=, axis=, deg=, steps=24, tol=0)`, `slide_clear(moving, obstacle, dir=, dist=, steps=24, tol=0)`, `grounded(part, z=0, tol=1e-4)`, `connected([part], tol=1e-4)`, `section(part, z)`, `section_loops(part, z)`, `section_area(part, z)`, `volume(part)`, `size_x/y/z(part)`, `units("m\|cm\|mm\|um\|in\|ft")`, `checkpoint(tag)`, `rollback(tag)`, `undo()`, `del(name)` |
+| Queries, contracts, state & units | `assert <expr> [, "msg"]` (`== != < <= > >=`; rolls back on failure), `clearance(a, b)`, `swing_clear(moving, obstacle, origin=, axis=, deg=, steps=24, tol=0)`, `slide_clear(moving, obstacle, dir=, dist=, steps=24, tol=0)`, `grounded(part, z=0, tol=1e-4)`, `connected([part], tol=1e-4)`, `section(part, z)`, `section_loops(part, z)`, `section_area(part, z)`, `volume(part)`, `size_x/y/z(part)`, `tris(part)` (triangles once exported; `tris()` counts the whole scene with every `inst()` copy), `units("m\|cm\|mm\|um\|in\|ft")`, `checkpoint(tag)`, `rollback(tag)`, `undo()`, `del(name)` |
 
 > **`on(base, gap=0)` is a Z-only, absolute placement.** It sets the part's lowest point to `base`'s highest point plus `gap`, and leaves the part's own X/Y untouched — it does **not** centre the part on `base`. Chain `| move(x, y, 0)` afterwards to offset or centre it. Because the placement is absolute, a part authored at `z=100` and one authored at `z=-100` land in the same place.
 

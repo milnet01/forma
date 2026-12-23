@@ -23,6 +23,7 @@ pub mod deform;
 pub mod export;
 pub mod export_opts;
 pub mod features;
+pub mod flat;
 pub mod font;
 pub(crate) mod formats;
 pub mod fs_roots;

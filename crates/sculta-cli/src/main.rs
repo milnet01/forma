@@ -27,7 +27,7 @@ pub(crate) fn write_stdout_line(line: &str) -> bool {
     }
 }
 
-const SCRIPT_OPTIONS: &str = "[--dialect|-d pipe|compact] [--unit|-u UNIT] [--strict|--no-strict] [--no-fs] [--allow-import-dir|--fs-root DIR] [--json] [--critique] [--profile general|mechanical|print] [--raw-box] [--contact-tolerance LEN] [--report-disjoint] [--scene] [--pivot origin|center|base] [--smooth DEG]";
+const SCRIPT_OPTIONS: &str = "[--dialect|-d pipe|compact] [--unit|-u UNIT] [--strict|--no-strict] [--no-fs] [--allow-import-dir|--fs-root DIR] [--json] [--critique] [--profile general|mechanical|print] [--raw-box] [--contact-tolerance LEN] [--report-disjoint] [--scene] [--max-tris N] [--pivot origin|center|base] [--smooth DEG]";
 const PREVIEW_OPTIONS: &str =
     "[--size PX] [--view quad|front|back|right|left|top|iso] [--mode shaded|section|wire|scale] [--aa]";
 const DRAW_OPTIONS: &str = "[--callouts] [--fit SPEC]";
@@ -86,6 +86,8 @@ fn print_help() {
            --contact-tolerance L Absolute NEAR_GAP window in model units\n\
                                  (default: {general_gap:e} * each pair's bounding-box diagonal, {mechanical_gap:e} with --profile mechanical|print)\n\
            --report-disjoint     Also list DISJOINT pairs in the contact graph\n\
+           --max-tris N          Fail before writing any file if the export holds more than N triangles\n\
+                                 (every part and copy with --scene, else the last part)\n\
            --json                Emit machine-readable JSON observation to stdout\n\
            --pivot MODE          glTF node origin for every part: origin|center|base (default: origin)\n\
            --smooth DEG          Default auto-smooth angle for parts that never call smooth()/flat() (0 = flat)\n\
@@ -558,6 +560,7 @@ fn main() {
     let mut report_disjoint = false;
     let mut as_json = false;
     let mut export_scene = false;
+    let mut max_tris: Option<usize> = None;
     let mut out_paths: Vec<PathBuf> = Vec::new();
     let mut render_path: Option<PathBuf> = None;
     let mut draw_path: Option<PathBuf> = None;
@@ -779,6 +782,14 @@ fn main() {
                 export_scene = true;
                 i += 1;
             }
+            "--max-tris" => {
+                max_tris = option_value(&args, i).and_then(|v| v.parse().ok());
+                if max_tris.is_none() {
+                    eprintln!("ERR: --max-tris requires a whole number of triangles (e.g. 5000)");
+                    process::exit(2);
+                }
+                i += 2;
+            }
             "--pivot" => {
                 if option_value(&args, i).is_none() {
                     eprintln!("ERR: --pivot requires value (origin|center|base)");
@@ -936,6 +947,11 @@ fn main() {
                 }
                 process::exit(1);
             };
+            if let Some(max) = max_tris {
+                if let Err(e) = scene.check_triangle_budget(max, export_scene) {
+                    fail_output(format!("--max-tris: {e}"));
+                }
+            }
             // Reject an unsupported later format before replacing any earlier output.
             if out_paths.len() > 1 {
                 for out in &out_paths {

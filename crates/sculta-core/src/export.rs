@@ -2418,6 +2418,19 @@ fn package_3mf_zip(model: &str) -> Vec<u8> {
     zip
 }
 
+/// STEP and 3MF declare every body a closed solid, so a flat shape would make an invalid file.
+pub fn refuse_open_surfaces<'a>(
+    parts: impl IntoIterator<Item = (&'a str, &'a PolyMesh)>,
+    format: &str,
+) -> Result<(), String> {
+    match parts.into_iter().find(|(_, m)| m.is_open_surface()) {
+        Some((name, _)) => Err(format!(
+            "{name} is a flat card()/poly2d() shape and {format} holds only solids: export .glb, or give it thickness with solidify(t)"
+        )),
+        None => Ok(()),
+    }
+}
+
 /// Export a PolyMesh to 3MF bytes (3D Manufacturing Format: pure-Rust OPC ZIP + XML, zero crates).
 /// Vertices are written in model units and `model/@unit` declares `unit`, so slicers and CAD
 /// tools interpret the coordinates at the right physical size.
@@ -2425,6 +2438,7 @@ pub fn write_3mf_bytes_with_unit(mesh: &PolyMesh, unit: Unit) -> Result<Vec<u8>,
     if mesh.faces.is_empty() || mesh.verts.is_empty() {
         return Err("cannot export empty mesh to 3MF".into());
     }
+    refuse_open_surfaces([("this part", mesh)], "3MF")?;
     let mut model = String::with_capacity(mesh.verts.len() * 48 + mesh.faces.len() * 40 + 512);
     model.push_str(&format!(
         r#"<?xml version="1.0" encoding="UTF-8"?><model unit="{}" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources><object id="1" type="model"><mesh><vertices>"#,
@@ -2461,6 +2475,7 @@ pub fn write_scene_3mf_bytes_with_unit(
     if non_empty.is_empty() {
         return Err("cannot export empty scene to 3MF".into());
     }
+    refuse_open_surfaces(non_empty.iter().copied(), "3MF")?;
     let est_v: usize = non_empty.iter().map(|(_, m)| m.verts.len()).sum();
     let est_f: usize = non_empty.iter().map(|(_, m)| m.faces.len()).sum();
     let mut model = String::with_capacity(est_v * 48 + est_f * 40 + 512 + non_empty.len() * 128);
@@ -3055,6 +3070,7 @@ pub fn write_grouped_scene_step_bytes_with_unit(
     if non_empty.is_empty() {
         return Err("cannot export empty scene to STEP".into());
     }
+    refuse_open_surfaces(non_empty.iter().map(|&(name, _, m)| (name, m)), "STEP")?;
     let est_v: usize = non_empty.iter().map(|(_, _, m)| m.verts.len()).sum();
     let est_f: usize = non_empty.iter().map(|(_, _, m)| m.faces.len()).sum();
     let has_groups = non_empty.iter().any(|(_, g, _)| {
@@ -3319,6 +3335,7 @@ pub fn write_step_bytes_with_unit(mesh: &PolyMesh, unit: Unit) -> Result<Vec<u8>
     if mesh.faces.is_empty() || mesh.verts.is_empty() {
         return Err("cannot export empty mesh to STEP".into());
     }
+    refuse_open_surfaces([("this part", mesh)], "STEP")?;
     write_scene_step_bytes_with_unit(&[("sculta_solid", mesh)], unit)
 }
 

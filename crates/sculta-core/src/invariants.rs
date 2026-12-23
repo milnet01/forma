@@ -71,6 +71,9 @@ pub struct MeshInvariants {
     pub bbox_min: [f64; 3],
     pub bbox_max: [f64; 3],
     pub size: [f64; 3],
+    /// A sound flat shape (`card`, `poly2d`): free edges are expected, and nothing else is wrong.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open_surface: bool,
     pub tags: BTreeMap<String, usize>,
 }
 
@@ -550,6 +553,15 @@ impl MeshInvariants {
             && non_manifold_verts == 0
             && nan_verts == 0
             && consistent_winding;
+        let open_surface = mesh.open_surface
+            && boundary_edges > 0
+            && topo_invalid_faces == 0
+            && non_manifold_edges == 0
+            && non_manifold_verts == 0
+            && nan_verts == 0
+            && consistent_winding
+            && surface_area.is_finite()
+            && surface_area > 0.0;
         let genus = if watertight {
             ((2 * (components as i64) - euler) / 2).max(0)
         } else {
@@ -582,6 +594,7 @@ impl MeshInvariants {
             bbox_min: bmin,
             bbox_max: bmax,
             size: sz,
+            open_surface,
             tags: mesh.tag_histogram(),
         })
     }
@@ -616,8 +629,12 @@ impl MeshInvariants {
     }
 
     pub fn summary_line(&self, name: &str) -> String {
-        let ok = self.watertight && self.consistent_winding;
-        let wt = if ok { "ok" } else { "BAD" };
+        let ok = self.open_surface || (self.watertight && self.consistent_winding);
+        let wt = match (self.open_surface, ok) {
+            (true, _) => "open",
+            (_, true) => "ok",
+            _ => "BAD",
+        };
         // `NM` and `B` are always shown; on a bad line, also the other reasons a mesh is not watertight.
         let mut why = String::new();
         if !ok {
@@ -891,6 +908,10 @@ pub(crate) fn lint_part(
     opts: LintOptions,
     out: &mut Vec<LintFinding>,
 ) {
+    // The checks below are about solids: walls, volume and loose shells.
+    if inv.open_surface {
+        return;
+    }
     if !inv.is_valid_solid() {
         out.push(LintFinding {
             severity: LintSeverity::Warn,

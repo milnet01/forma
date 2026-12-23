@@ -33,6 +33,9 @@ pub fn extrude_faces(
     dir: Option<Vec3>,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
+    if mesh.is_open_surface() {
+        return Err("extrude: a card() or poly2d() shape has no back, so this would leave an open box: use solidify(t)".into());
+    }
     let mut sorted_selected: Vec<usize> = sel.select(mesh);
     sorted_selected.sort_unstable();
     sorted_selected.dedup();
@@ -3704,10 +3707,31 @@ pub fn mirror_mesh(
         _ => return Err(format!("invalid mirror axis '{axis}' (use x, y, z)")),
     }
     if union_with_orig {
+        if mesh.is_open_surface() && has_face_across(mesh, axis) {
+            return Err(format!(
+                "mirror: a flat face crosses {axis}=0, so its copy would lie on top of it and flicker; move the shape to one side first"
+            ));
+        }
         boolean_op(mesh, &m, BoolOp::Union, Some("mirror"), op_id)
     } else {
         Ok(m)
     }
+}
+
+/// Whether a face lies along `axis` and has corners on both sides of its zero plane: its mirror
+/// image then covers part of the face itself.
+fn has_face_across(mesh: &PolyMesh, axis: char) -> bool {
+    let along = |v: Vec3| match axis.to_ascii_lowercase() {
+        'x' => v.x,
+        'y' => v.y,
+        _ => v.z,
+    };
+    let eps = 1e-9 * mesh.aabb().size().len().max(1e-9);
+    mesh.faces.iter().enumerate().any(|(fi, f)| {
+        let sides = f.verts.iter().map(|&v| along(mesh.verts[v]));
+        let (lo, hi) = sides.fold((f64::MAX, f64::MIN), |(lo, hi), t| (lo.min(t), hi.max(t)));
+        lo < -eps && hi > eps && along(mesh.face_normal(fi)).abs() < 1e-6
+    })
 }
 
 /// Repeat a mesh linearly (defaulting to union for overlapping instances; pairwise-disjoint

@@ -762,7 +762,8 @@ fn validate_mesh_bounds(mesh: &PolyMesh, label: &str) -> crate::Result<()> {
             "mesh '{label}' contains out-of-bounds vertex index"
         )));
     }
-    Ok(())
+    let name = if label.trim().is_empty() { "this part" } else { label };
+    sculta_core::export::refuse_open_surfaces([(name, mesh)], "3MF").map_err(PrintError::InvalidMesh)
 }
 
 fn xml_escape(s: &str) -> String {
@@ -1267,6 +1268,7 @@ pub fn export_3mf_scene_bytes(
         if node.mesh.verts.is_empty() || node.mesh.faces.is_empty() {
             continue;
         }
+        validate_mesh_bounds(node.mesh, node.name)?;
         let mut part = node.world_mesh().into_owned();
         if options.scale_to_mm != 1.0 {
             part.scale(Vec3::splat(options.scale_to_mm));
@@ -1749,6 +1751,20 @@ pub(crate) mod tests {
             serde_json::from_slice(&entries["Metadata/plate_1.json"].data).unwrap();
         assert_eq!(plate["plate_id"], 1);
         assert_eq!(plate["printer_id"], "bambu_p1s");
+    }
+
+    #[test]
+    fn flat_shapes_are_refused() {
+        let printer = get_printer("bambu-a1").unwrap();
+        let material = get_material("pla").unwrap();
+        let options = Export3mfOptions::default();
+        let card = sculta_core::flat::make_card(1.0, 1.0, sculta_core::flat::FULL_UV, 1).unwrap();
+        let e = export_3mf_bytes(&card, printer, material, &options).unwrap_err().to_string();
+        assert!(e.contains("solidify"), "{e}");
+        let mut scene = Scene::new();
+        scene.set_part("leaf", card).unwrap();
+        let e = export_3mf_scene_bytes(&scene, printer, material, &options).unwrap_err().to_string();
+        assert!(e.contains("leaf is a flat"), "{e}");
     }
 
     #[test]

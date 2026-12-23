@@ -326,6 +326,7 @@ pub fn smooth_boolean(
             "smooth boolean: voxel_size must be finite and >= 0 (got {voxel_size})"
         ));
     }
+    crate::boolean::check_flat_operands(a, b, false)?;
     let sdf_a = SdfMesh::build(a)?;
     let sdf_b = SdfMesh::build(b)?;
 

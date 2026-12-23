@@ -1409,6 +1409,36 @@ impl Scene {
         out
     }
 
+    /// Triangles each part and each `inst()` set exports, largest first. A set counts every copy.
+    pub fn triangle_counts(&self) -> Vec<(&str, usize)> {
+        let parts = self.parts.iter().map(|(name, p)| (name.as_str(), p.mesh.triangle_count()));
+        let sets = self.instances.iter().filter_map(|(name, set)| {
+            let first = set.first()?;
+            Some((name.as_str(), first.mesh.triangle_count().saturating_mul(set.len())))
+        });
+        let mut counts: Vec<_> = parts.chain(sets).collect();
+        counts.sort_by_key(|&(_, n)| std::cmp::Reverse(n));
+        counts
+    }
+
+    /// Error if an export would hold more than `max` triangles. `whole_scene` counts every part and
+    /// copy; otherwise only the last part, which is what an export without `--scene` writes.
+    pub fn check_triangle_budget(&self, max: usize, whole_scene: bool) -> Result<(), SceneError> {
+        let mut counts = self.triangle_counts();
+        if let Some(last) = self.last_part_name().filter(|_| !whole_scene) {
+            counts.retain(|&(name, _)| name == last);
+        }
+        let total = counts.iter().fold(0usize, |sum, &(_, n)| sum.saturating_add(n));
+        if total <= max {
+            return Ok(());
+        }
+        let largest: Vec<String> = counts.iter().take(3).map(|(name, n)| format!("{name} {n}")).collect();
+        Err(SceneError::OpFailed(format!(
+            "{total} triangles, over the budget of {max} (largest: {}). Lower segs/subsurf levels or use decimate()",
+            largest.join(", ")
+        )))
+    }
+
     /// Faces held in memory: every part, plus each instance prototype once.
     fn stored_faces(&self) -> usize {
         let parts = self.parts.values().map(|p| p.mesh.faces.len());
@@ -1960,6 +1990,10 @@ impl Scene {
                 part: name.to_string(),
                 reason,
             });
+        }
+        // Flat shapes enclose nothing, and crossed cards in one mesh are normal for foliage.
+        if inv.open_surface {
+            return Ok((None, None));
         }
         if !inv.watertight
             || !inv.consistent_winding
@@ -3035,6 +3069,7 @@ impl Scene {
         let mut all_manifold = true;
         let collapse_unchanged = prev.is_some() && self.parts.len() > 1;
         let mut unchanged_names: Vec<&str> = Vec::new();
+        let mut has_open_surface = false;
         for (name, entry) in &self.parts {
             let inv = &entry.inv;
             let mut part_has_issue = false;
@@ -3046,6 +3081,8 @@ impl Scene {
                     "part '{name}' is empty: no geometry is left (for cut/intersect the tool contains the part, \
                      the operands do not overlap, or what remains is thinner than the boolean tolerance)"
                 ));
+            } else if inv.open_surface {
+                has_open_surface = true;
             } else if !inv.watertight
                 || !inv.consistent_winding
                 || inv.non_manifold_edges > 0
@@ -3080,7 +3117,11 @@ impl Scene {
                 }
                 warnings.push(warning);
             }
-            let overlap = entry.overlap_check();
+            let overlap = if inv.open_surface {
+                OverlapCheck::Clear
+            } else {
+                entry.overlap_check()
+            };
             if overlap == OverlapCheck::Overlap {
                 all_manifold = false;
                 part_has_issue = true;
@@ -3096,7 +3137,7 @@ impl Scene {
                     inv.components
                 ));
             }
-            if overlap != OverlapCheck::Overlap {
+            if overlap != OverlapCheck::Overlap && !inv.open_surface {
                 match entry.self_ix_check() {
                     OverlapCheck::Clear => {}
                     OverlapCheck::Overlap => {
@@ -3149,9 +3190,10 @@ impl Scene {
                 )
             };
             lines.push(format!(
-                "unchanged({}): {} (all WT=ok)",
+                "unchanged({}): {} (all WT={})",
                 unchanged_names.len(),
-                preview
+                preview,
+                if has_open_surface { "ok|open" } else { "ok" }
             ));
         }
 

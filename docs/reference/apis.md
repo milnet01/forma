@@ -62,7 +62,7 @@ Zero runtime dependencies and zero top-level `node:*` imports.
 - `EngineSpecOptions`: `{ dialect?: ScultaDialect; gbnf?: boolean }`; `SpecOptions extends EngineSpecOptions` adds `{ wasm?: WasmSource }`.
 - `TopicOptions`: `{ wasm?: WasmSource }`.
 - `ScultaObservation`: `{ ok: boolean; elapsed_ms: number; parts: Record<string, ScultaInvariants>; diff: string; warnings: string[]; text: string }`.
-- `ScultaInvariants`: `{ verts, edges, faces, tris, watertight, non_manifold_edges, boundary_edges, euler, genus, consistent_winding, degenerate_faces, nan_verts, components, signed_volume, volume, surface_area, bbox_min, bbox_max, size, tags }`.
+- `ScultaInvariants`: `{ verts, edges, faces, tris, watertight, non_manifold_edges, boundary_edges, euler, genus, consistent_winding, degenerate_faces, nan_verts, components, signed_volume, volume, surface_area, bbox_min, bbox_max, size, open_surface?, tags }`. `open_surface` is present, and true, only for a sound `card()`/`poly2d()` shape.
 
 ### `ScultaEngine`, `ScultaSession`, and isolate trap recovery
 

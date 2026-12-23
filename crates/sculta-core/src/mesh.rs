@@ -597,6 +597,10 @@ pub struct PolyMesh {
     /// This local lint hint is cleared when separate meshes are combined.
     #[serde(skip)]
     pub placement_count: usize,
+    /// Made as a flat surface with free edges (`card`, `poly2d`), so strict mode accepts those
+    /// edges. It allows an opening, it does not prove one: ask [`PolyMesh::is_open_surface`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open_surface: bool,
     next_lineage: LineageId,
     /// Geometry fingerprint (see [`PolyMesh::geometry_fingerprint`]) of the state in which this
     /// mesh was last proven free of self-intersections. Any later edit of `verts` or of a face's
@@ -666,6 +670,7 @@ impl PolyMesh {
             render_meta: None,
             surfaces: Vec::new(),
             placement_count: 1,
+            open_surface: false,
             next_lineage: 1,
             si_cert: None,
             manifold_cert: None,
@@ -1217,6 +1222,18 @@ impl PolyMesh {
         (0..self.faces.len())
             .map(|fi| flat[offsets[fi]..offsets[fi + 1]].to_vec())
             .collect()
+    }
+
+    /// True for a flat shape that still has free edges.
+    #[must_use]
+    pub fn is_open_surface(&self) -> bool {
+        self.open_surface && crate::MeshInvariants::compute(self).boundary_edges > 0
+    }
+
+    /// Triangles this mesh has once exported; a glTF, OBJ or STL file holds exactly these.
+    #[must_use]
+    pub fn triangle_count(&self) -> usize {
+        (0..self.faces.len()).map(|fi| self.triangulate_face_corners(fi).len()).sum()
     }
 
     /// Triangulate face `fi` returning local corner index triples `[ci0, ci1, ci2]` into `faces[fi].verts`
@@ -1931,6 +1948,7 @@ impl PolyMesh {
         let other_faces = other.faces.len();
         if other_faces > 0 {
             self.placement_count = 1;
+            self.open_surface = other.open_surface && (self.open_surface || base_faces == 0);
             if base_faces == 0 {
                 self.smooth_angle_deg = other.smooth_angle_deg;
                 self.weighted_normals = other.weighted_normals;

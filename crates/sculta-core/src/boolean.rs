@@ -5943,6 +5943,21 @@ fn mesh_effective_thickness(mesh: &PolyMesh) -> Option<f64> {
     (t > 0.0 && t.is_finite()).then_some(t)
 }
 
+/// `Ok(true)` when both operands are flat shapes that may be joined, `Ok(false)` when neither is
+/// flat or one is empty, and an error for every other pair: a flat shape has no inside to combine.
+pub(crate) fn check_flat_operands(a: &PolyMesh, b: &PolyMesh, joining: bool) -> Result<bool, String> {
+    if a.faces.is_empty() || b.faces.is_empty() {
+        return Ok(false);
+    }
+    match (a.is_open_surface(), b.is_open_surface()) {
+        (false, false) => Ok(false),
+        (true, true) if joining => Ok(true),
+        _ => Err("card() and poly2d() shapes are flat, not solid: add() joins them only to each other. \
+             Keep a flat shape as its own part, shape its outline with cut2d(), or give it thickness with solidify(t)"
+            .into()),
+    }
+}
+
 fn boolean_op_unchecked_core(
     a_op: OperandA<'_>,
     b: &PolyMesh,
@@ -5951,6 +5966,7 @@ fn boolean_op_unchecked_core(
     op_id: u32,
     arrangement: bool,
 ) -> Result<(PolyMesh, Provenance, Option<SavedSplice>), String> {
+    let both_flat = check_flat_operands(a_op.as_ref(), b, op == BoolOp::Union)?;
     let op_id = {
         let a = a_op.as_ref();
         if a.faces.is_empty() {
@@ -5960,6 +5976,16 @@ fn boolean_op_unchecked_core(
             op_id.max(max_a.saturating_add(1))
         }
     };
+    if both_flat {
+        // Flat shapes have no inside to merge, so joining them keeps every face as it is.
+        let mut out = a_op.as_ref().clone();
+        let base_faces = out.faces.len();
+        out.append_mesh(b);
+        for f in &mut out.faces[base_faces..] {
+            f.op_id = op_id;
+        }
+        return Ok((out, Provenance::default(), None));
+    }
     let (bb_a, a_valid) = {
         let a = a_op.as_ref();
         let bb = a.aabb();
@@ -6900,7 +6926,9 @@ fn boolean_batch_owned_certified_inner(
     if tools.len() == 1 {
         return boolean_op_owned_certified(acc, Some(acc_certs), &tools[0], op, b_name, op_id);
     }
-    if op == BoolOp::Intersect {
+    // Flat shapes go one at a time too: the grouping below skips or merges tools before
+    // `check_flat_operands` could refuse them.
+    if op == BoolOp::Intersect || acc.is_open_surface() || tools.iter().any(PolyMesh::is_open_surface) {
         for t in tools {
             (acc, acc_certs) =
                 boolean_op_owned_certified(acc, Some(acc_certs), t, op, b_name, op_id)?;

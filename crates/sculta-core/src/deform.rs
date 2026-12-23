@@ -5,7 +5,8 @@
 
 use crate::analytic::SurfaceRef;
 use crate::math::Vec3;
-use crate::mesh::{edge_key, PolyMesh};
+use crate::mesh::{edge_key, Face, PolyMesh};
+use crate::spatial::closest_barycentric_on_tri;
 use smallvec::{smallvec, SmallVec};
 use std::collections::HashMap;
 
@@ -16,14 +17,36 @@ fn triangulate_for_deform(mesh: &PolyMesh, op_id: u32) -> PolyMesh {
     cur.smooth_angle_deg = mesh.smooth_angle_deg;
     cur.weighted_normals = mesh.weighted_normals;
     cur.pivot = mesh.pivot;
+    cur.open_surface = mesh.open_surface;
     for (fi, f) in mesh.faces.iter().enumerate() {
+        // Only flat shapes keep their UVs: a solid is unwrapped again after a deform.
+        let keep_uvs = mesh.open_surface && f.uvs.len() == f.verts.len();
         for tri in mesh.triangulate_face(fi) {
             let nf = cur.add_face(SmallVec::from_slice(&tri), op_id, None);
             cur.faces[nf].mat_id = f.mat_id;
             cur.faces[nf].tags = f.tags.clone();
+            if keep_uvs {
+                cur.faces[nf].uvs =
+                    tri.iter().filter_map(|t| f.verts.iter().position(|v| v == t)).map(|k| f.uvs[k]).collect();
+            }
         }
     }
     cur
+}
+
+/// UVs for `piece`, a triangle cut out of `src` before any vertex moved. Empty when `src` has none.
+fn piece_uvs(src_verts: &[Vec3], src: &Face, verts: &[Vec3], piece: &[usize; 3]) -> Vec<[f32; 2]> {
+    if src.uvs.len() != 3 {
+        return Vec::new();
+    }
+    let tri = [src_verts[src.verts[0]], src_verts[src.verts[1]], src_verts[src.verts[2]]];
+    piece
+        .iter()
+        .map(|&v| {
+            let w = closest_barycentric_on_tri(verts[v], &tri).map_or([1.0, 0.0, 0.0], |(_, w)| w);
+            [0, 1].map(|k| (0..3).map(|i| w[i] * f64::from(src.uvs[i][k])).sum::<f64>() as f32)
+        })
+        .collect()
 }
 
 /// Subdivide edges longer than `max_edge_len` via midpoint triangle splitting (preserving watertightness).
@@ -59,6 +82,7 @@ pub fn subdivide_for_deform(mesh: &PolyMesh, axis: char, steps: usize, op_id: u3
         next.smooth_angle_deg = cur.smooth_angle_deg;
         next.weighted_normals = cur.weighted_normals;
         next.pivot = cur.pivot;
+        next.open_surface = cur.open_surface;
         let mut mid_cache: HashMap<(usize, usize), usize> = HashMap::with_capacity(cur.faces.len() * 2);
         let mut get_mid = |a: usize, b: usize, verts: &mut Vec<Vec3>| -> usize {
             let k = edge_key(a, b);
@@ -79,6 +103,7 @@ pub fn subdivide_for_deform(mesh: &PolyMesh, axis: char, steps: usize, op_id: u3
                 let nf = next.add_face(SmallVec::from_slice(&t), op_id, None);
                 next.faces[nf].mat_id = f.mat_id;
                 next.faces[nf].tags = f.tags.clone();
+                next.faces[nf].uvs = piece_uvs(&cur.verts, f, &next.verts, &t);
             }
         }
         cur = next;
@@ -141,6 +166,7 @@ fn subdivide_across_axis(mesh: &PolyMesh, axis: char, steps: usize, op_id: u32) 
     out.smooth_angle_deg = cur.smooth_angle_deg;
     out.weighted_normals = cur.weighted_normals;
     out.pivot = cur.pivot;
+    out.open_surface = cur.open_surface;
     // The cut points of an edge are consecutive vertices, in rising axis coordinate; keep the first.
     let mut first_cut: HashMap<(usize, usize), usize> = HashMap::new();
     let mut ring: Vec<(usize, f64)> = Vec::new();
@@ -201,6 +227,7 @@ fn subdivide_across_axis(mesh: &PolyMesh, axis: char, steps: usize, op_id: u32) 
             let nf = out.add_face(SmallVec::from_slice(t), op_id, None);
             out.faces[nf].mat_id = f.mat_id;
             out.faces[nf].tags = f.tags.clone();
+            out.faces[nf].uvs = piece_uvs(&cur.verts, f, &out.verts, t);
         }
     }
     out
@@ -1044,6 +1071,10 @@ fn component_signed_volume(mesh: &PolyMesh, faces: &[usize]) -> f64 {
 /// orientation (e.g. when `bend` pushes a shell past the bend center into negative radius),
 /// while preserving legitimate inward cavities that started with negative signed volume.
 fn restore_deformed_shell_winding(mesh: &mut PolyMesh, pre_shells: &[(Vec<usize>, f64)]) {
+    // A flat shape encloses nothing, so the sign of its volume says nothing about its front.
+    if mesh.open_surface {
+        return;
+    }
     if pre_shells.len() <= 1 {
         mesh.ensure_outward_winding();
         return;
