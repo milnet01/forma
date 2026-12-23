@@ -614,11 +614,17 @@ fn handle_tool_call_result(scene: &mut Scene, name: &str, args: &Value) -> Resul
                 "checkpoint" => {
                     let tag = tag_opt.unwrap_or("default");
                     scene.checkpoint(tag);
-                    format!(
+                    let mut msg = format!(
                         "OK checkpoint '{tag}' saved (parts={}, rev=r{})",
                         scene.part_names().len(),
                         scene.revision()
-                    )
+                    );
+                    // The next eval would clear these unseen.
+                    for warning in scene.take_warnings() {
+                        msg.push_str("\nWARN: ");
+                        msg.push_str(&warning);
+                    }
+                    msg
                 }
                 "rollback" => {
                     let rolled = match tag_opt {

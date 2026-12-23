@@ -463,11 +463,17 @@ pub unsafe extern "C" fn sculta_session_tx(
             "checkpoint" => {
                 let tag = tag_opt.as_deref().unwrap_or("default");
                 scene.checkpoint(tag);
-                Ok(format!(
+                let mut msg = format!(
                     "OK checkpoint '{tag}' saved (parts={}, rev=r{})",
                     scene.part_names().len(),
                     scene.revision()
-                ))
+                );
+                // The next eval would clear these unseen.
+                for warning in scene.take_warnings() {
+                    msg.push_str("\nWARN: ");
+                    msg.push_str(&warning);
+                }
+                Ok(msg)
             }
             "rollback" => {
                 let rolled = match tag_opt.as_deref() {

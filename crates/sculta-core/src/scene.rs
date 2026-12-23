@@ -166,10 +166,25 @@ struct SceneSnapshot {
     saved_seq: u64,
 }
 
+/// Faces that only undo steps and checkpoints still hold, as a multiple of `max_total_faces`.
+const HISTORY_FACE_FACTOR: usize = 2;
+
+/// Every mesh a scene state stores: its parts, and each instance prototype once.
+fn stored_meshes<'a>(
+    parts: &'a BTreeMap<String, Arc<CachedPart>>,
+    instances: &'a BTreeMap<String, Vec<SceneInstance>>,
+) -> impl Iterator<Item = &'a Arc<PolyMesh>> + 'a {
+    let protos = instances.values().filter_map(|set| set.first());
+    parts.values().map(|p| &p.mesh).chain(protos.map(|inst| &inst.mesh))
+}
+
 #[derive(Debug, Clone, Default)]
 struct SceneHistory {
     snapshots: BTreeMap<String, SceneSnapshot>,
     undo_stack: Vec<SceneSnapshot>,
+    /// Undo steps taken off the old end to fit the face budget. `commit_transaction` needs it to
+    /// tell them from steps the script undid.
+    trimmed_steps: usize,
 }
 
 /// Full transactional savepoint for `eval_script`, isolated from `undo_stack` and `snapshots`
@@ -1592,13 +1607,7 @@ impl Scene {
 
     /// Faces held in memory: every part, plus each instance prototype once.
     fn stored_faces(&self) -> usize {
-        let parts = self.parts.values().map(|p| p.mesh.faces.len());
-        let protos = self
-            .instances
-            .values()
-            .filter_map(|set| set.first())
-            .map(|inst| inst.mesh.faces.len());
-        parts.chain(protos).sum()
+        stored_meshes(&self.parts, &self.instances).map(|m| m.faces.len()).sum()
     }
 
     /// Refuse to store `added` more faces for `name`, replacing `replaced`, past the scene budget.
@@ -2023,7 +2032,8 @@ impl Scene {
     pub fn commit_transaction(&mut self, tx: SceneTransaction) {
         // Each undo pops a snapshot and advances the revision. Compare with
         // the last state restored by undo, or the starting state for a plain eval.
-        let remaining = self.history.undo_stack.len();
+        let trimmed = self.history.trimmed_steps - tx.history.trimmed_steps;
+        let remaining = self.history.undo_stack.len() + trimmed;
         let popped = tx.history.undo_stack.len().saturating_sub(remaining);
         let baseline = tx
             .history
@@ -2050,6 +2060,7 @@ impl Scene {
             if self.history.undo_stack.len() > 64 {
                 self.history.undo_stack.remove(0);
             }
+            self.trim_history();
         }
     }
 
@@ -2063,6 +2074,68 @@ impl Scene {
     }
 
     pub fn push_undo(&mut self) {
+        self.push_undo_frame();
+        self.trim_history();
+    }
+
+    /// Drop the oldest undo steps, then the oldest checkpoints, until the meshes only history
+    /// holds fit the face budget. The newest of each always stays, so the last edit can be undone.
+    /// Every drop leaves a warning.
+    fn trim_history(&mut self) {
+        if self.max_total_faces == 0 {
+            return;
+        }
+        let budget = self.max_total_faces.saturating_mul(HISTORY_FACE_FACTOR);
+        // States share the meshes they have in common, and those of the live scene cost nothing.
+        let mut seen: std::collections::HashSet<*const PolyMesh> =
+            stored_meshes(&self.parts, &self.instances).map(Arc::as_ptr).collect();
+        let mut held = 0usize;
+        // Adds a state and tells whether the total still fits. Once over, it stays over, so
+        // states are added in the order they are worth keeping.
+        let mut fits = |snap: &SceneSnapshot| {
+            for mesh in stored_meshes(&snap.parts, &snap.instances) {
+                if seen.insert(Arc::as_ptr(mesh)) {
+                    held = held.saturating_add(mesh.faces.len());
+                }
+            }
+            held <= budget
+        };
+        let undo = &self.history.undo_stack;
+        if let Some(newest) = undo.last() {
+            fits(newest);
+        }
+        let mut saved: Vec<(&String, &SceneSnapshot)> = self.history.snapshots.iter().collect();
+        saved.sort_by_key(|(_, snap)| std::cmp::Reverse(snap.saved_seq));
+        let mut old_tags: Vec<String> = Vec::new();
+        for (i, (tag, snap)) in saved.into_iter().enumerate() {
+            if !fits(snap) && i > 0 {
+                old_tags.push(tag.clone());
+            }
+        }
+        let mut old_steps = undo.len().saturating_sub(1);
+        while old_steps > 0 && fits(&undo[old_steps - 1]) {
+            old_steps -= 1;
+        }
+
+        if old_steps > 0 {
+            self.history.undo_stack.drain(..old_steps);
+            self.history.trimmed_steps += old_steps;
+            self.push_warning(format!(
+                "dropped the oldest {old_steps} undo step(s): history exceeds its safety budget ({budget} faces)"
+            ));
+        }
+        if !old_tags.is_empty() {
+            for tag in &old_tags {
+                self.history.snapshots.remove(tag);
+            }
+            self.push_warning(format!(
+                "dropped the oldest checkpoint(s) {}: history exceeds its safety budget ({budget} faces)",
+                old_tags.join(", ")
+            ));
+        }
+    }
+
+    fn push_undo_frame(&mut self) {
         let snap = self.capture_snapshot();
         self.history.undo_stack.push(snap);
         if self.history.undo_stack.len() > 64 {
@@ -2093,6 +2166,7 @@ impl Scene {
         let mut snap = self.capture_snapshot();
         snap.saved_seq = next_seq;
         self.history.snapshots.insert(name.to_string(), snap);
+        self.trim_history();
     }
 
     /// Tag of the most recently saved checkpoint, if any.
@@ -2124,13 +2198,15 @@ impl Scene {
             };
             SceneError::UnknownCheckpoint(name.to_string(), avail)
         })?;
-        self.push_undo();
+        self.push_undo_frame();
         self.restore_snapshot(snap);
         self.revision += 1;
         self.query_notes.clear();
         self.meta.section_reports.clear();
         self.eval_warnings.clear();
         self.subsurf_seam_warnings.clear();
+        // After the clear, so that its warnings are seen.
+        self.trim_history();
         Ok(())
     }
 

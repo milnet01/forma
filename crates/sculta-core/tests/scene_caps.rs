@@ -143,3 +143,57 @@ fn converting_a_scene_checks_the_unpacked_faces() {
     let err = convert(35).expect_err("over the budget").to_string();
     assert!(err.contains("36 faces, exceeding safety budget (35)"), "{err}");
 }
+
+#[test]
+fn checkpoints_stay_within_the_history_budget() {
+    // History may hold twice the scene cap: 12 faces, or two boxes that are no longer live.
+    let mut s = scene_with_face_cap(6);
+    s.set_part("a", cube()).expect("part");
+    for i in 0..10 {
+        s.checkpoint(&format!("same{i}"));
+    }
+    assert!(s.eval_warnings.is_empty(), "one shared mesh: {:?}", s.eval_warnings);
+    s.rollback("same0").expect("kept");
+
+    let mut s = scene_with_face_cap(6);
+    for i in 0..4 {
+        s.set_part("a", cube()).expect("part");
+        s.checkpoint(&format!("c{i}"));
+    }
+    assert_eq!(s.eval_warnings.len(), 1, "{:?}", s.eval_warnings);
+    let warning = &s.eval_warnings[0];
+    assert!(warning.contains("checkpoint(s) c0:") && warning.contains("(12 faces)"), "{warning}");
+    assert!(s.rollback("c0").is_err());
+    s.rollback("c1").expect("within the budget");
+}
+
+#[test]
+fn undo_steps_stay_within_the_history_budget() {
+    let mut s = scene_with_face_cap(6);
+    for _ in 0..5 {
+        s.with_transaction(|sc| sc.set_part("a", cube())).expect("edit");
+    }
+    assert!(s.eval_warnings.iter().any(|w| w.contains("undo step(s)")), "{:?}", s.eval_warnings);
+    s.undo().expect("newest");
+    s.undo().expect("second");
+    assert!(s.undo().is_err());
+}
+
+#[test]
+fn an_eval_that_trims_history_is_still_one_undo_step() {
+    let sized = |n: usize| make_box(n as f64, 1.0, 1.0, 1);
+    let mut s = scene_with_face_cap(6);
+    for n in 1..=5 {
+        s.with_transaction(|sc| sc.set_part("a", sized(n))).expect("edit");
+    }
+    s.with_transaction(|sc| {
+        sc.checkpoint("before");
+        sc.set_part("a", sized(6))?;
+        sc.checkpoint("after");
+        Ok::<(), sculta_core::SceneError>(())
+    })
+    .expect("edit with checkpoints");
+    s.undo().expect("the whole eval");
+    let width = s.get_part("a").expect("part").aabb().size().x;
+    assert!((width - 5.0).abs() < 1e-9, "{width}");
+}
