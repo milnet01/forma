@@ -303,7 +303,8 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
              - Statements per eval: 4,096 default (1,024 in sculta-server); split across eval calls or use comprehensions/at=[]/inst()\n\
              - Faces per part / prototype: 200,000 max (`subsurf` levels capped at 4; `icosphere` subdiv 0..5 = 20..20,480 faces)\n\
              - Scene: 4,096 `inst()` copies and 1,000,000 faces, each prototype counted once (2,048 and 500,000 in sculta-server); every copy counts when it is unpacked (all scene outputs but .glb/.gltf/.blend)\n\
-             - Lists, `range()`, `at=[...]`, and boolean batches: 512 items max per call (multi-tool boolean: `tools * placements <= 512`); 8,192 total comprehension steps/eval\n\
+             - Lists, `range()`, `at=[...]`, and boolean batches: 512 items max per call (multi-tool boolean: `tools * placements <= 512`); 8,192 total comprehension steps/eval, where an empty inner range counts as one\n\
+             - Values held at once: 1,000,000 over all variables, arguments and lists (a list, each item and each 32 bytes of text count as one); lists nest 128 deep\n\
              - Patterns: `array()` / `radial()` max 256 copies (64 overlapping CSG unions); use `inst(proto, at=[...])` for larger counts\n\
              - Macros & nesting: 16 call depth, 2,048 macro calls/eval, 128 parser levels (~63 nested parens/brackets), 16 MiB string joins/eval\n\
              - Segment ranges: `bevel` segs 1..8 (rims, vertical edges and shape= 1..32); `grid_on` 1,024 openings per face; `revolve`/`pipe` segs 3..128; `loft` segs 8..128; `torus` segs 3..96, rings 3..48; `sphere` rings 3..48\n\

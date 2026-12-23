@@ -1674,3 +1674,41 @@ louvres = facade | grid_on(back, dv=1.0, w=0.05, d=0.15)
     assert!(obs3.parts["mullions"].watertight);
     assert!(obs3.parts["louvres"].watertight);
 }
+
+#[test]
+fn comprehension_steps_count_empty_inner_ranges() {
+    let e = pipe_err("n = [0 for a in range(512) for b in range(17) for c in range(0)]");
+    assert!(e.contains("iterations exceed limit (8192)"), "{e}");
+    // A script within the limit still gives an empty list.
+    let mut s = Scene::new();
+    eval_script(&mut s, Dialect::Pipe, "n = len([0 for a in range(9) for b in range(0)])\nassert n == 0")
+        .expect("within the limit");
+}
+
+#[test]
+fn script_values_have_a_size_limit() {
+    let e = pipe_err(&format!("a = [1]\n{}", "a = [a, a]\n".repeat(20)));
+    assert!(e.contains("exceed limit (1000000 values held at once)"), "{e}");
+    let e = pipe_err(&format!("t = \"{}\"\na = [t for i in range(512)]", "x".repeat(64_000)));
+    assert!(e.contains("exceed limit (1000000 values held at once)"), "{e}");
+}
+
+#[test]
+fn released_values_free_the_limit() {
+    // Each value is far below the limit, but all of them together are above it.
+    let mut s = Scene::new();
+    let src = format!(
+        "def n(xs) = len(xs)\na = [(i, i, i) for i in range(512)]\n{}",
+        "b = [n(a) + len(a) + a[i][0] for i in range(16)]\nb = [p for p in a]\n".repeat(10)
+    );
+    eval_script(&mut s, Dialect::Pipe, &src).expect("released values");
+}
+
+#[test]
+fn list_nesting_has_a_limit() {
+    let wrap = format!("a = {}a{}\n", "[".repeat(50), "]".repeat(50));
+    let mut s = Scene::new();
+    eval_script(&mut s, Dialect::Pipe, &format!("a = [1]\n{}", wrap.repeat(2))).expect("101 levels");
+    let e = pipe_err(&format!("a = [1]\n{}", wrap.repeat(3)));
+    assert!(e.contains("list nesting exceeds limit (128 levels)"), "{e}");
+}

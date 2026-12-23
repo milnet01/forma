@@ -241,7 +241,7 @@ Sculta exports `.3mf` for slicers. To load the geometry back into Sculta at the 
 
 Import safety budgets (`crates/sculta-core/src/import.rs`): 32 MB max file size, 200,000 faces per import, 4,096 mesh instances, and 16,384 node visits.
 
-Sculta-Pipe allows 512 items per `range()`, 8,192 comprehension steps and 2,048 macro calls per evaluation. The default statement limit is 4,096 (1,024 on the server). Macro calls can nest 16 deep. The parser allows 128 levels, or about 63 nested brackets or calls.
+Sculta-Pipe allows 512 items per `range()`, 8,192 comprehension steps and 2,048 macro calls per evaluation. The default statement limit is 4,096 (1,024 on the server). Macro calls can nest 16 deep. The parser allows 128 levels, or about 63 nested brackets or calls. A script can hold 1,000,000 values at once in its variables, arguments and lists: a list, each of its items and each 32 bytes of text count as one. Lists can nest 128 deep.
 
 A scene holds up to 4,096 `inst()` copies and 1,000,000 faces (2,048 and 500,000 on the server). Each instance prototype counts once, because its copies share it. A whole-scene `.glb`, `.gltf` or `.blend` export keeps them shared. The other scene outputs, `sculta convert`, `sculta-print` and `sculta-texture --scene --render` unpack the copies, and then each copy counts towards the same face limit. A STEP import counts all its solids towards that limit too.
 

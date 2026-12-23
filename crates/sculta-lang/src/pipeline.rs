@@ -475,6 +475,23 @@ impl Val {
             _ => Err(format!("{ctx}: expected mesh")),
         }
     }
+    /// Size and list nesting depth. A list, each of its items and each 32 bytes of text count
+    /// as one value; a mesh is one, since it is shared and its faces have their own limits.
+    fn measure(&self) -> (usize, usize) {
+        match self {
+            Val::List(items) => {
+                let (mut values, mut depth) = (1usize, 0usize);
+                for item in items {
+                    let (v, d) = item.measure();
+                    values += v;
+                    depth = depth.max(d);
+                }
+                (values, depth + 1)
+            }
+            Val::Str(s) | Val::BareAxis(s) => (1 + s.len() / 32, 0),
+            Val::Num(_) | Val::Bool(_) | Val::Mesh(_) => (1, 0),
+        }
+    }
     fn contains_mesh(&self) -> bool {
         match self {
             Val::Mesh(_) => true,
@@ -515,6 +532,11 @@ const MAX_TOTAL_COMP_STEPS: usize = 8192;
 /// Faces the lists of one script may take in all, as a multiple of what one part may have. The part cap
 /// is checked when a part is stored, which a mesh kept in a list never is.
 const LIST_FACE_FACTOR: usize = 20;
+/// Values a script may hold at once in variables, arguments and unfinished lists. Reading a list
+/// copies it, so its own length does not bound the memory. See `Val::measure` for the units.
+const MAX_HELD_VALUES: usize = 1_000_000;
+/// Copying, dropping and measuring a list recurse once per level.
+const MAX_LIST_DEPTH: usize = 128;
 const MAX_MACRO_DEPTH: usize = 16;
 const MAX_MACRO_CALLS: usize = 2048;
 
@@ -1419,6 +1441,8 @@ struct Parser<'a> {
     comp_steps: usize,
     /// Faces of meshes put in lists so far (see `LIST_FACE_FACTOR`).
     list_faces: usize,
+    /// Values held now (see `MAX_HELD_VALUES`).
+    held_values: usize,
     join_bytes_left: usize,
     macro_depth: usize,
     macro_calls: usize,
@@ -1611,6 +1635,63 @@ impl<'a> Parser<'a> {
                 self.peek().describe()
             ))
         }
+    }
+
+    /// Counts `val` as held and returns its size, for `release` once it is dropped or handed on.
+    fn hold(&mut self, val: &Val) -> Result<usize, String> {
+        let (values, depth) = val.measure();
+        if depth > MAX_LIST_DEPTH {
+            return Err(format!(
+                "line {}: list nesting exceeds limit ({MAX_LIST_DEPTH} levels). Use flatter lists",
+                self.line()
+            ));
+        }
+        self.held_values = self.held_values.saturating_add(values);
+        if self.held_values > MAX_HELD_VALUES {
+            return Err(format!(
+                "line {}: the lists and strings of this script exceed limit ({MAX_HELD_VALUES} values held at once). \
+                 Use fewer points or shorter lists",
+                self.line()
+            ));
+        }
+        Ok(values)
+    }
+    fn release(&mut self, values: usize) {
+        self.held_values = self.held_values.saturating_sub(values);
+    }
+    /// Turns items held one by one into a list, which its next owner holds as a whole.
+    fn finish_list(&mut self, items: Vec<Val>) -> Val {
+        self.release(items.iter().map(|v| v.measure().0).sum());
+        Val::List(items)
+    }
+    // Every variable goes in and out through these four, so `held_values` stays exact.
+    fn set_var(&mut self, name: String, val: Val) -> Result<Option<Val>, String> {
+        let old = self.take_var(&name);
+        self.hold(&val)?;
+        self.vars.insert(name, val);
+        Ok(old)
+    }
+    fn take_var(&mut self, name: &str) -> Option<Val> {
+        let old = self.vars.remove(name)?;
+        self.release(old.measure().0);
+        Some(old)
+    }
+    /// Restores a shadowed variable. It was within the limit before, so this cannot fail and
+    /// hide the error of the expression that shadowed it.
+    fn restore_var(&mut self, name: String, old: Option<Val>) {
+        self.take_var(&name);
+        if let Some(v) = old {
+            self.held_values = self.held_values.saturating_add(v.measure().0);
+            self.vars.insert(name, v);
+        }
+    }
+    fn reset_vars_to_scalars(&mut self) {
+        self.release(self.vars.values().map(|v| v.measure().0).sum());
+        self.vars.clear();
+        for (k, &v) in self.scene.scalars() {
+            self.vars.insert(k.clone(), Val::Num(v));
+        }
+        self.held_values = self.held_values.saturating_add(self.vars.len());
     }
 
     fn run_stmts(&mut self) -> Result<(), String> {
@@ -1839,7 +1920,7 @@ impl<'a> Parser<'a> {
                     }
                     other => other,
                 };
-                self.vars.insert(name, stored_val);
+                self.set_var(name, stored_val)?;
                 return Ok(());
             }
         }
@@ -2119,7 +2200,9 @@ impl<'a> Parser<'a> {
                 if is_bool {
                     self.bool_read_depth += 1;
                 }
+                let held = self.hold(&cur)?;
                 let args_res = self.parse_call_args();
+                self.release(held);
                 if is_bool {
                     self.bool_read_depth = self.bool_read_depth.saturating_sub(1);
                     used_bool_op = true;
@@ -2196,7 +2279,9 @@ impl<'a> Parser<'a> {
             if allow_cmp && is_cmp_tok(self.peek()) {
                 let cmp_line = self.line();
                 let op = self.bump();
+                let held = self.hold(&cur)?;
                 let (rhs, _, _) = self.parse_pipe_impl(false)?;
+                self.release(held);
                 let (ok, _) =
                     eval_comparison(&op, &cur, &rhs, &format!("line {cmp_line}: comparison"))?;
                 return Ok((Val::Bool(ok), None, (None, None)));
@@ -2212,7 +2297,9 @@ impl<'a> Parser<'a> {
         while matches!(self.peek(), Tok::Plus | Tok::Minus) {
             let line = self.line();
             let op = self.bump();
+            let held = self.hold(&lhs)?;
             let rhs = self.parse_mul()?;
+            self.release(held);
             let ctx = format!("line {line}: arithmetic");
             // `"book_" + n` joins strings (and numbers) so a palette macro can
             // mint a distinct material name per colour (#445). `-` never joins.
@@ -2252,7 +2339,9 @@ impl<'a> Parser<'a> {
         ) {
             let line = self.line();
             let op = self.bump();
+            let held = self.hold(&lhs)?;
             let rhs = self.parse_unary()?;
+            self.release(held);
             let ctx = format!("line {line}: arithmetic");
             let a = lhs.as_num(&ctx)?;
             let b = rhs.as_num(&ctx)?;
@@ -2296,7 +2385,9 @@ impl<'a> Parser<'a> {
         while matches!(self.peek(), Tok::LBracket) {
             let line = self.line();
             self.bump(); // '['
+            let held = self.hold(&val)?;
             let idx_val = self.parse_pipe()?;
+            self.release(held);
             self.expect(&Tok::RBracket)?;
             let idx_f = idx_val.as_num(&format!("line {line}: list index"))?;
             if !idx_f.is_finite() || idx_f.fract() != 0.0 || idx_f.abs() > 1e12 {
@@ -2334,9 +2425,11 @@ impl<'a> Parser<'a> {
         Ok(val)
     }
 
-    /// Counts the faces of a mesh about to be kept in a list. A mesh a variable or part still
-    /// holds costs the list nothing, and the items of an inner list were counted already.
+    /// Holds an item about to be kept in a list, and counts its faces if it is a mesh. A mesh a
+    /// variable or part still holds costs the list nothing, and the items of an inner list were
+    /// counted already.
     fn charge_list_item(&mut self, item: &Val, ctx: &str) -> Result<(), String> {
+        self.hold(item)?;
         let Val::Mesh(m) = item else { return Ok(()) };
         if Arc::strong_count(m) > 1 {
             return Ok(());
@@ -2375,7 +2468,7 @@ impl<'a> Parser<'a> {
                         items.push(item);
                     }
                     self.expect(&Tok::RParen)?;
-                    Ok(Val::List(items))
+                    Ok(self.finish_list(items))
                 } else {
                     self.expect(&Tok::RParen)?;
                     Ok(first)
@@ -2397,7 +2490,7 @@ impl<'a> Parser<'a> {
                     }
                 }
                 self.expect(&Tok::RBracket)?;
-                Ok(Val::List(items))
+                Ok(self.finish_list(items))
             }
             Tok::Ident(id) => {
                 if matches!(self.peek(), Tok::LParen) {
@@ -2491,6 +2584,17 @@ impl<'a> Parser<'a> {
             k += 1;
         }
         None
+    }
+
+    fn charge_comp_step(&mut self, ctx: &str) -> Result<(), String> {
+        self.comp_steps += 1;
+        if self.comp_steps > MAX_TOTAL_COMP_STEPS {
+            return Err(format!(
+                "{ctx}: total list comprehension iterations exceed limit ({MAX_TOTAL_COMP_STEPS}). \
+                 Reduce nested comprehension size, use array()/radial()/inst(), or split across eval calls"
+            ));
+        }
+        Ok(())
     }
 
     fn parse_list_comp(
@@ -2592,13 +2696,7 @@ impl<'a> Parser<'a> {
             out: &mut Vec<Val>,
         ) -> Result<(), String> {
             if clause_idx == clauses.len() {
-                parser.comp_steps += 1;
-                if parser.comp_steps > MAX_TOTAL_COMP_STEPS {
-                    return Err(format!(
-                        "{ctx}: total list comprehension iterations exceed limit ({MAX_TOTAL_COMP_STEPS}). \
-                         Reduce nested comprehension size, use array()/radial()/inst(), or split across eval calls"
-                    ));
-                }
+                parser.charge_comp_step(ctx)?;
                 parser.pos = body_start;
                 let item_val = parser.parse_pipe()?;
                 if parser.pos != for_pos {
@@ -2637,16 +2735,24 @@ impl<'a> Parser<'a> {
                 pipe_expr::expect_comp_list(iter_val, MAX_COMP_ITERS, ctx)?
             };
 
+            // The body counts the steps of a loop. An empty inner range never reaches it.
+            if items.is_empty() && clause_idx > 0 {
+                parser.charge_comp_step(ctx)?;
+            }
+            let mut held = 0usize;
+            for item in &items {
+                held += parser.hold(item)?;
+            }
             let prev_vars: Vec<(String, Option<Val>)> = cl
                 .var_names
                 .iter()
-                .map(|n| (n.clone(), parser.vars.get(n).cloned()))
+                .map(|n| (n.clone(), parser.take_var(n)))
                 .collect();
             let item_count = items.len();
             let step_res: Result<(), String> = (|| {
                 for (idx, item) in items.into_iter().enumerate() {
                     if !cl.unpack {
-                        parser.vars.insert(cl.var_names[0].clone(), item);
+                        parser.set_var(cl.var_names[0].clone(), item)?;
                     } else {
                         let values = pipe_expr::unpack_comp_item(
                             item,
@@ -2656,7 +2762,7 @@ impl<'a> Parser<'a> {
                             ctx,
                         )?;
                         for (name, v) in cl.var_names.iter().zip(values) {
-                            parser.vars.insert(name.clone(), v);
+                            parser.set_var(name.clone(), v)?;
                         }
                     }
                     eval_clauses(parser, clauses, clause_idx + 1, body_start, for_pos, ctx, out)?;
@@ -2664,15 +2770,9 @@ impl<'a> Parser<'a> {
                 Ok(())
             })();
 
+            parser.release(held);
             for (name, prev) in prev_vars {
-                match prev {
-                    Some(v) => {
-                        parser.vars.insert(name, v);
-                    }
-                    None => {
-                        parser.vars.remove(&name);
-                    }
-                }
+                parser.restore_var(name, prev);
             }
             step_res
         }
@@ -2681,7 +2781,7 @@ impl<'a> Parser<'a> {
         let eval_res = eval_clauses(self, &clauses, 0, body_start, for_pos, &ctx, &mut out);
         self.pos = after_bracket;
         eval_res?;
-        Ok(Val::List(out))
+        Ok(self.finish_list(out))
     }
 
     /// Loop targets after `for`: `x`, `x, z`, `(x, z)`, `(x, z,)` or `(x,)`.
@@ -2795,7 +2895,7 @@ impl<'a> Parser<'a> {
                 } else {
                     return Err(format!("{ctx}: missing required argument '{}'", param.name));
                 };
-                let old = self.vars.insert(param.name.clone(), val);
+                let old = self.set_var(param.name.clone(), val)?;
                 shadowed.push((param.name.clone(), old));
             }
             self.pos = mdef.body_start;
@@ -2811,14 +2911,7 @@ impl<'a> Parser<'a> {
         })();
 
         for (pname, old) in shadowed.into_iter().rev() {
-            match old {
-                Some(v) => {
-                    self.vars.insert(pname, v);
-                }
-                None => {
-                    self.vars.remove(&pname);
-                }
-            }
+            self.restore_var(pname, old);
         }
         self.toks = saved_toks;
         self.pos = saved_pos;
@@ -2836,6 +2929,7 @@ impl<'a> Parser<'a> {
         let mut pos_args = Vec::new();
         let mut kw_args = HashMap::new();
         let mut names = ArgNames::default();
+        let mut held = 0usize;
         while !matches!(self.peek(), Tok::RParen | Tok::Eof) {
             if let Tok::Ident(k) = self.peek().clone() {
                 if self.pos + 1 < self.toks.len() && matches!(self.toks[self.pos + 1].0, Tok::Eq) {
@@ -2849,6 +2943,7 @@ impl<'a> Parser<'a> {
                     self.bump();
                     let arg_start = self.pos;
                     let v = self.parse_pipe()?;
+                    held += self.hold(&v)?;
                     if self.pos == arg_start + 1 {
                         if let Tok::Ident(ref id) = self.toks[arg_start].0 {
                             names.kw.insert(k.clone(), id.clone());
@@ -2858,6 +2953,7 @@ impl<'a> Parser<'a> {
                 } else {
                     let arg_start = self.pos;
                     let v = self.parse_pipe()?;
+                    held += self.hold(&v)?;
                     let arg_name = if self.pos == arg_start + 1 {
                         if let Tok::Ident(ref id) = self.toks[arg_start].0 {
                             Some(id.clone())
@@ -2873,6 +2969,7 @@ impl<'a> Parser<'a> {
             } else {
                 let arg_start = self.pos;
                 let v = self.parse_pipe()?;
+                held += self.hold(&v)?;
                 let arg_name = if self.pos == arg_start + 1 {
                     if let Tok::Ident(ref id) = self.toks[arg_start].0 {
                         Some(id.clone())
@@ -2892,6 +2989,7 @@ impl<'a> Parser<'a> {
             }
         }
         self.expect(&Tok::RParen)?;
+        self.release(held);
         Ok((pos_args, kw_args, names))
     }
 
@@ -3280,10 +3378,7 @@ impl<'a> Parser<'a> {
                 self.scene
                     .rollback(tag)
                     .map_err(|e| format!("{ctx}: {e}"))?;
-                self.vars.clear();
-                for (k, &v) in self.scene.scalars() {
-                    self.vars.insert(k.clone(), Val::Num(v));
-                }
+                self.reset_vars_to_scalars();
                 return Ok(Val::Bool(true));
             }
             "units" | "unit" => {
@@ -3321,10 +3416,7 @@ impl<'a> Parser<'a> {
                     ),
                     e => format!("{ctx}: {e}"),
                 })?;
-                self.vars.clear();
-                for (k, &v) in self.scene.scalars() {
-                    self.vars.insert(k.clone(), Val::Num(v));
-                }
+                self.reset_vars_to_scalars();
                 return Ok(Val::Bool(true));
             }
             "del" | "remove" => {
@@ -3337,7 +3429,7 @@ impl<'a> Parser<'a> {
                 self.scene
                     .remove_part(target)
                     .map_err(|e| format!("{ctx}: {e}"))?;
-                self.vars.remove(target);
+                self.take_var(target);
                 return Ok(Val::Bool(true));
             }
             // Scene-wide glTF export defaults: `pivot("base")`, `smooth(50)`, `flat()` (no mesh argument).
@@ -4244,7 +4336,7 @@ impl<'a> Parser<'a> {
                         self.scene.push_warning(format!("{ctx}: {w}"));
                     }
                     for part in names {
-                        self.vars.remove(&part);
+                        self.take_var(&part);
                     }
                     return Ok(Val::Bool(true));
                 }
@@ -6528,6 +6620,7 @@ pub(crate) fn eval_pipe_inner(scene: &mut Scene, src: &str) -> Result<(), crate:
         stmts: 0,
         comp_steps: 0,
         list_faces: 0,
+        held_values: vars.len(),
         join_bytes_left: MAX_JOIN_BYTES,
         macro_depth: 0,
         macro_calls: 0,

@@ -27,7 +27,7 @@ Pure-Rust headless 3D modeling engine (~1.7 MB native / ~0.8 MB WASM). Evaluates
 
 - **Statements / eval:** `4,096` (`1,024` on `sculta-server`)
 - **Faces / part or prototype:** `200,000` (`subsurf` levels ≤ 4, `icosphere` subdiv 0..5)
-- **Lists / `range()` / `at=[...]` / boolean batches:** `512` items/call (`tools * placements <= 512`), `8,192` total comprehension steps/eval
+- **Lists / `range()` / `at=[...]` / boolean batches:** `512` items/call (`tools * placements <= 512`), `8,192` total comprehension steps/eval, `1,000,000` values held at once
 - **Patterns:** `array()` / `radial()` max `256` copies (`64` overlapping CSG unions) — use `inst(proto, at=[...])` for large repeated counts
 - **Macros & nesting:** `16` call depth, `2,048` calls/eval, `128` parser levels (~63 nested parens/brackets), `16 MiB` string joins
 
