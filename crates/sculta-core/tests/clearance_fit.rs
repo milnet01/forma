@@ -1,7 +1,7 @@
 use sculta_core::{
     boolean::{boolean_op, BoolOp},
     math::Vec3,
-    primitives::{make_box, make_cylinder, make_pipe},
+    primitives::{make_box, make_cylinder, make_pipe, make_sphere},
     spatial::{clearance, clearance_analytic, ClearanceSource},
     PolyMesh,
 };
@@ -250,4 +250,92 @@ fn analytic_clearance_reports_eccentricity_interference_shielding_and_mesh_fallb
     assert!(mesh_fallback.axis_offset.is_none());
     assert!((mesh_fallback.min_distance - 2.5).abs() <= 1e-9);
     assert!(mesh_fallback.summary("b1", "b2").contains("[mesh]"));
+}
+
+/// A 60 x 60 x 10 plate with a 32-segment bore of radius 10.
+fn bored_plate() -> PolyMesh {
+    let plate = make_box(60.0, 60.0, 10.0, 1);
+    boolean_op(&plate, &make_cylinder(10.0, 20.0, 32, 2), BoolOp::Difference, None, 13).unwrap()
+}
+
+fn analytic_gap(bore: &PolyMesh, shaft: &PolyMesh) -> f64 {
+    let gaps = [(bore, shaft), (shaft, bore)].map(|(a, b)| {
+        let rep = clearance_analytic(a, b);
+        assert_eq!(rep.source, ClearanceSource::Analytic);
+        assert!(!rep.intersecting && !rep.flush_contact);
+        rep.min_distance
+    });
+    assert!((gaps[0] - gaps[1]).abs() < 1e-9, "the order of the parts changes the gap: {gaps:?}");
+    gaps[0]
+}
+
+#[test]
+fn analytic_gap_of_a_loose_shaft_ignores_the_chords_of_the_bore() {
+    let plate = bored_plate();
+    // Through the plate, and ending level with its top face.
+    for (r, length) in [(2.0, 40.0), (2.0, 10.0), (4.9, 40.0), (6.0, 40.0), (9.0, 40.0)] {
+        for (offset, turn) in [(0.0, 0.0), (0.0, 5.625), (0.5, 0.0)] {
+            let mut shaft = make_cylinder(r, length, 32, 3);
+            shaft.rotate_deg(0.0, 0.0, turn);
+            shaft.translate(Vec3::new(offset, 0.0, 0.0));
+            let gap = analytic_gap(&plate, &shaft);
+            let expected = 10.0 - r - offset;
+            assert!((gap - expected).abs() < 1e-9, "r={r} length={length} offset={offset}: {gap}, expected {expected}");
+        }
+    }
+}
+
+#[test]
+fn analytic_gap_keeps_a_nearer_contact_that_is_not_the_bore_wall() {
+    // A lug on the bore wall, reaching in to x = 9.
+    let mut lug = make_box(3.0, 1.0, 2.0, 4);
+    lug.translate(Vec3::new(10.5, 0.0, 0.0));
+    let lugged = boolean_op(&bored_plate(), &lug, BoolOp::Union, None, 14).unwrap();
+    for (r, expected) in [(2.0, 7.0), (6.0, 3.0)] {
+        let gap = analytic_gap(&lugged, &make_cylinder(r, 40.0, 32, 3));
+        assert!((gap - expected).abs() < 1e-9, "r={r}: {gap}, expected {expected}");
+    }
+
+    // A shallow flat along the bore, at x = 9.97: nearer than the bore's radius, but not as near
+    // as the middle of its facets.
+    let mut flat = make_box(3.0, 1.0, 2.0, 7);
+    flat.translate(Vec3::new(11.47, 0.0, 0.0));
+    let flatted = boolean_op(&bored_plate(), &flat, BoolOp::Union, None, 15).unwrap();
+    let gap = analytic_gap(&flatted, &make_cylinder(2.0, 40.0, 32, 3));
+    assert!((gap - 7.97).abs() < 1e-9, "flat: {gap}, expected 7.97");
+
+    // A collar just wider than the bore, 0.25 above the plate.
+    let mut shaft = make_cylinder(2.0, 40.0, 32, 3);
+    let mut collar = make_cylinder(10.03, 2.0, 32, 5);
+    collar.translate(Vec3::new(0.0, 0.0, 6.25));
+    shaft.append_mesh(&collar);
+    let gap = analytic_gap(&bored_plate(), &shaft);
+    assert!((gap - 0.25).abs() < 1e-9, "collar: {gap}, expected 0.25");
+}
+
+#[test]
+fn analytic_gap_of_parts_with_many_faces_is_quick() {
+    // About 140,000 triangles a side: every pair of them is minutes of work.
+    let mut plate = bored_plate();
+    let mut shaft = make_cylinder(2.0, 40.0, 32, 3);
+    for i in 0..16 {
+        let mut ball = make_sphere(5.0, 96, 48, 6);
+        ball.translate(Vec3::new(100.0 + 12.0 * i as f64, 0.0, 0.0));
+        plate.append_mesh(&ball);
+        ball.translate(Vec3::new(-400.0, 0.0, 0.0));
+        shaft.append_mesh(&ball);
+    }
+    // Processor time where Linux reports it: on a busy machine the clock also counts waiting.
+    let cpu_secs = || {
+        let stat = std::fs::read_to_string("/proc/thread-self/schedstat").ok()?;
+        Some(stat.split(' ').next()?.parse::<f64>().ok()? / 1e9)
+    };
+    let (cpu0, t0) = (cpu_secs(), std::time::Instant::now());
+    let rep = clearance_analytic(&plate, &shaft);
+    let secs = match (cpu0, cpu_secs()) {
+        (Some(a), Some(b)) if b > a => b - a,
+        _ => t0.elapsed().as_secs_f64(),
+    };
+    assert!((rep.min_distance - 8.0).abs() < 1e-9, "gap {}", rep.min_distance);
+    assert!(secs < 20.0, "took {secs:.1} s");
 }

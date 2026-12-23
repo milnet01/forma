@@ -146,21 +146,21 @@ struct FastTri {
     aabb: Aabb,
 }
 
+fn fast_tri(m: &PolyMesh, ids: [usize; 3]) -> FastTri {
+    let v = ids.map(|i| m.verts[i]);
+    FastTri {
+        v,
+        aabb: Aabb {
+            min: v[0].min(v[1]).min(v[2]),
+            max: v[0].max(v[1]).max(v[2]),
+        },
+    }
+}
+
 fn mesh_tris(m: &PolyMesh) -> Vec<FastTri> {
     let mut out = Vec::with_capacity(m.faces.len() * 2);
     for fi in 0..m.faces.len() {
-        for [a, b, c] in m.triangulate_face(fi) {
-            let va = m.verts[a];
-            let vb = m.verts[b];
-            let vc = m.verts[c];
-            out.push(FastTri {
-                v: [va, vb, vc],
-                aabb: Aabb {
-                    min: va.min(vb).min(vc),
-                    max: va.max(vb).max(vc),
-                },
-            });
-        }
+        out.extend(m.triangulate_face(fi).into_iter().map(|ids| fast_tri(m, ids)));
     }
     out
 }
@@ -992,7 +992,9 @@ pub fn clearance_analytic(a: &PolyMesh, b: &PolyMesh) -> AnalyticClearanceReport
             let chord_clearance = bore_rec.inner_poly_r - m.axis_offset;
             let safe_r = (chord_clearance - 2.0 * m.signed_gap.max(0.0))
                 .min(chord_clearance * 0.99);
-            let need_shrink = m.shaft_radius > safe_r && chord_clearance > 1e-6 * scale;
+            // A shaft clear of the chords keeps its true shape, so its other contacts stay exact.
+            let need_shrink =
+                m.shaft_radius > 0.99 * chord_clearance && chord_clearance > 1e-6 * scale;
             let shrunk_shaft: Option<PolyMesh> = if need_shrink {
                 let target_r = safe_r.max(0.5 * chord_clearance).max(1e-6 * scale);
                 let factor = (target_r / m.shaft_radius).clamp(0.01, 0.999);
@@ -1032,13 +1034,9 @@ pub fn clearance_analytic(a: &PolyMesh, b: &PolyMesh) -> AnalyticClearanceReport
                 closest_b = whole.closest_b;
             } else if whole.min_distance < min_distance {
                 // Exclude distance solely between the matched bore and shaft cylindrical walls
-                // when `shrunk_shaft` wasn't needed (those already use the exact analytic gap).
-                let non_cyl_dist = non_coaxial_min_dist(
-                    bore_mesh,
-                    &bore_rec.faces,
-                    shaft_check,
-                    &shaft_rec.faces,
-                );
+                // (those already use the exact analytic gap).
+                let non_cyl_dist =
+                    non_coaxial_min_dist(bore_mesh, bore_rec, shaft_check, shaft_rec, min_distance);
                 if let Some((d, pb, ps)) = non_cyl_dist {
                     if d < min_distance {
                         min_distance = d;
@@ -1085,70 +1083,93 @@ pub fn clearance_analytic(a: &PolyMesh, b: &PolyMesh) -> AnalyticClearanceReport
     }
 }
 
-/// Minimum surface distance between `bore_mesh` and `shaft_mesh` excluding pairs where
-/// a triangle on `bore_faces` meets a triangle on `shaft_faces` (whose radial gap is already
-/// evaluated analytically).
+/// Minimum surface distance between `bore_mesh` and `shaft_mesh`, up to `limit`, excluding the
+/// matched `bore` and `shaft` walls, whose radial gap is already evaluated analytically.
+///
+/// A face that ends at the bore (the plate around it, a chamfer) follows the chords of the
+/// polygon, which lie inside the true radius. Reaching such a chord from inside the shaft
+/// radius measures the same wall gap again, short by the chord error, so it is left out too.
+/// The dip of a flat cut along the bore (a D-shaped bore) is real, and is kept.
 fn non_coaxial_min_dist(
     bore_mesh: &PolyMesh,
-    bore_faces: &[usize],
+    bore: &AnalyticCylRecord,
     shaft_mesh: &PolyMesh,
-    shaft_faces: &[usize],
+    shaft: &AnalyticCylRecord,
+    limit: f64,
 ) -> Option<(f64, Vec3, Vec3)> {
+    let radial = |c: &AnalyticCylRecord, p: Vec3| {
+        let d = p - c.origin;
+        (d - c.axis * d.dot(c.axis)).len()
+    };
     let mut is_bore_f = vec![false; bore_mesh.faces.len()];
-    for &fi in bore_faces {
-        if fi < is_bore_f.len() {
-            is_bore_f[fi] = true;
+    let mut is_bore_v = vec![false; bore_mesh.verts.len()];
+    for &fi in &bore.faces {
+        is_bore_f[fi] = true;
+        for &vi in &bore_mesh.faces[fi].verts {
+            is_bore_v[vi] = true;
         }
     }
     let mut is_shaft_f = vec![false; shaft_mesh.faces.len()];
-    for &fi in shaft_faces {
-        if fi < is_shaft_f.len() {
-            is_shaft_f[fi] = true;
+    for &fi in &shaft.faces {
+        is_shaft_f[fi] = true;
+    }
+    let mut shaft_tris = Vec::with_capacity(shaft_mesh.faces.len() * 2);
+    let mut shaft_wall = Vec::with_capacity(shaft_mesh.faces.len() * 2);
+    for (fi, &on_wall) in is_shaft_f.iter().enumerate() {
+        for ids in shaft_mesh.triangulate_face(fi) {
+            shaft_tris.push(fast_tri(shaft_mesh, ids));
+            shaft_wall.push(on_wall);
         }
     }
-    let collect_tagged = |m: &PolyMesh, mask: &[bool]| -> Vec<(FastTri, bool)> {
-        let mut out = Vec::with_capacity(m.faces.len() * 2);
-        for (fi, &tagged) in mask.iter().enumerate() {
-            for [i0, i1, i2] in m.triangulate_face(fi) {
-                let v0 = m.verts[i0];
-                let v1 = m.verts[i1];
-                let v2 = m.verts[i2];
-                out.push((
-                    FastTri {
-                        v: [v0, v1, v2],
-                        aabb: Aabb {
-                            min: v0.min(v1).min(v2),
-                            max: v0.max(v1).max(v2),
-                        },
-                    },
-                    tagged,
-                ));
-            }
-        }
-        out
-    };
-    let ta = collect_tagged(bore_mesh, &is_bore_f);
-    let tb = collect_tagged(shaft_mesh, &is_shaft_f);
-    let mut best_d2 = f64::INFINITY;
-    let mut best_pa = Vec3::ZERO;
-    let mut best_pb = Vec3::ZERO;
-    for (fa, a_cyl) in &ta {
-        for (fb, b_cyl) in &tb {
-            if *a_cyl && *b_cyl {
-                continue;
-            }
-            if aabb_dist_sq(&fa.aabb, &fb.aabb) >= best_d2 {
-                continue;
-            }
-            let (d2, pa, pb) = tri_tri_closest(&fa.v, &fb.v);
-            if d2 < best_d2 {
-                best_d2 = d2;
-                best_pa = pa;
-                best_pb = pb;
-            }
+    let bvh = SpatialBvh::build(&shaft_tris);
+    let tol = 1e-6 * bore.radius.max(shaft.radius);
+    let mut best_d2 = limit * limit;
+    let mut best = None;
+    for (fi, &on_bore) in is_bore_f.iter().enumerate() {
+        let face = &bore_mesh.faces[fi];
+        let round = face.surface.is_some_and(|sr| {
+            matches!(bore_mesh.surfaces.get(sr.id as usize), Some(AnalyticSurface::Cylinder { .. }))
+        });
+        let flat_along_bore = !on_bore && !round && bore_mesh.face_normal(fi).dot(bore.axis).abs() < 1e-6;
+        for ids in bore_mesh.triangulate_face(fi) {
+            let tb = fast_tri(bore_mesh, ids);
+            // With no corner inside the bore, only flattening brings the face within its radius.
+            let outside = ids
+                .iter()
+                .all(|&vi| is_bore_v[vi] || radial(bore, bore_mesh.verts[vi]) >= bore.radius - tol);
+            // A flat along the bore may be short only by what its corners are.
+            let chord_r = if flat_along_bore {
+                ids.iter().map(|&vi| radial(bore, bore_mesh.verts[vi])).fold(bore.radius, f64::min)
+            } else {
+                bore.inner_poly_r
+            };
+            // Of equally near shaft triangles the first one wins, whatever order the tree gives.
+            let mut hit = 0u32;
+            bvh.0.traverse_closest(&tb.aabb, &mut best_d2, true, |leaf, cur| {
+                for &si in leaf {
+                    let ts = &shaft_tris[si as usize];
+                    if (on_bore && shaft_wall[si as usize]) || aabb_dist_sq(&tb.aabb, &ts.aabb) > *cur {
+                        continue;
+                    }
+                    let (d2, pb, ps) = tri_tri_closest(&tb.v, &ts.v);
+                    if !(d2 < *cur || (d2 == *cur && si < hit)) {
+                        continue;
+                    }
+                    if outside
+                        && radial(bore, pb) >= chord_r - tol
+                        && radial(shaft, ps) <= shaft.radius + tol
+                    {
+                        continue;
+                    }
+                    *cur = d2;
+                    hit = si;
+                    best = Some((pb, ps));
+                }
+                false
+            });
         }
     }
-    best_d2.is_finite().then_some((best_d2.sqrt(), best_pa, best_pb))
+    best.map(|(pb, ps)| (best_d2.sqrt(), pb, ps))
 }
 
 /// Pairwise assembly contact classification for Layer A deterministic critique.
