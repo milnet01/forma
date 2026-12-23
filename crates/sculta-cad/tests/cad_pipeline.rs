@@ -1055,7 +1055,8 @@ END-ISO-10303-21;"
 #900021=MAPPED_ITEM('',#900022,#900005);
 #900022=REPRESENTATION_MAP(#900002,{part});"
     );
-    for links in [related(900030, "#900002") + &related(900040, "#900005"), mapped] {
+    let twice_related = [related(900030, "#900002"), related(900040, "#900005")].concat();
+    for links in [twice_related, mapped] {
         let twice = with(&links);
         assert_eq!(twice.defect_summary(), None);
         let centres: Vec<Vec3> =

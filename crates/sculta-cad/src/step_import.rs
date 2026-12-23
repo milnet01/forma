@@ -1282,7 +1282,7 @@ impl ParsedStep {
             return None;
         }
         if let Some(c) = colours.get(&id) {
-            return Some(c.clone());
+            return Some(Rc::clone(c));
         }
         if dead_depth.get(&id).is_some_and(|&d| d <= depth) {
             return None;
@@ -1294,7 +1294,7 @@ impl ParsedStep {
             if let Some(c) =
                 self.find_color_recursive(child, colours, depth + 1, dead_depth, visits)
             {
-                colours.insert(id, c.clone());
+                colours.insert(id, Rc::clone(&c));
                 return Some(c);
             }
         }
