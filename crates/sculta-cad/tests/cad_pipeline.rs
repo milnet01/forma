@@ -1070,6 +1070,24 @@ END-ISO-10303-21;"
     let lost = with(&related(900030, "#900099"));
     assert_eq!(lost.unplaced_parts, lost.scene.part_names());
     assert!(lost.defect_summary().is_some_and(|note| note.contains("unread placement")));
+
+    // So is one whose assembly is not in the file. It adds no copy.
+    let orphan = related(900030, "#900005").replace("#900010)", "#900098)");
+    let orphan = with(&orphan);
+    assert_eq!(orphan.unplaced_parts, orphan.scene.part_names());
+    assert_eq!(orphan.scene.total_instance_count(), 0);
+}
+
+#[test]
+fn the_import_tool_names_every_defect_it_reports() {
+    let req = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
+    let resp = mcp::handle_request(&req).expect("tools/list response");
+    let tools = resp["result"]["tools"].as_array().expect("tool list");
+    let tool = tools.iter().find(|t| t["name"] == "cad_import_step").expect("cad_import_step");
+    let text = tool["description"].as_str().expect("description");
+    for field in ["skipped_faces", "open_parts", "approximated_edges", "unplaced_parts", "omitted_copies"] {
+        assert!(text.contains(field), "{field} is missing: {text}");
+    }
 }
 
 /// An assembly of a part made of `balls` spheres, each level placing the one below it twice: the

@@ -207,6 +207,8 @@ struct Assembly {
     same: HashMap<usize, usize>,
     /// A representation → each one that holds it, with its place there if that could be read.
     parents: HashMap<usize, Vec<(usize, Option<Trs>)>>,
+    /// Representations with a placement whose other side is not in the file.
+    unread: BTreeSet<usize>,
     /// Representations whose placements are worked out.
     done: HashMap<usize, Rc<Placements>>,
     placed: usize,
@@ -252,7 +254,7 @@ impl Assembly {
             return Rc::clone(known);
         }
         let Some(parents) = self.parents.get(&rep).cloned() else {
-            return Placements::at_origin(true);
+            return Placements::at_origin(!self.unread.contains(&rep));
         };
         if depth >= MAX_ASSEMBLY_DEPTH {
             return Placements::at_origin(false);
@@ -262,7 +264,7 @@ impl Assembly {
         let mut out = Placements {
             places: Vec::new(),
             count: 0,
-            all_read: true,
+            all_read: !self.unread.contains(&rep),
         };
         for (parent, step) in parents {
             let above = self.placements(parent, depth + 1);
@@ -943,6 +945,7 @@ impl ParsedStep {
         let mut assembly = Assembly::default();
         let mut links: Vec<(usize, usize, Option<Trs>)> = Vec::new();
         let mut related = Vec::new();
+        let mut unread = Vec::new();
 
         for (&id, ent) in &self.entities {
             let recs = match ent.kind.as_str() {
@@ -954,21 +957,28 @@ impl ParsedStep {
                 }
                 _ => continue,
             };
-            let Some(relationship) = recs.get("REPRESENTATION_RELATIONSHIP") else {
-                continue;
-            };
-            let parts = split_top_level(relationship);
-            let [Some(a), Some(b)] = [2, 3].map(|i: usize| {
+            let parts = recs
+                .get("REPRESENTATION_RELATIONSHIP")
+                .map(|r| split_top_level(r))
+                .unwrap_or_default();
+            let [a, b] = [2, 3].map(|i: usize| {
                 parts.get(i).and_then(|s| parse_ref(s)).filter(|rep| reps.contains_key(rep))
-            }) else {
-                continue;
-            };
-            match recs.get("REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION") {
-                Some(transformation) => related.push((id, a, b, parse_ref(transformation))),
+            });
+            match (a, b, recs.get("REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION")) {
+                (Some(a), Some(b), Some(transformation)) => {
+                    related.push((id, a, b, parse_ref(transformation)));
+                }
                 // Two representations of one thing, in the same coordinates.
-                None => assembly.join(a, b),
+                (Some(a), Some(b), None) => assembly.join(a, b),
+                // Report the component, where the product structure or the first place names it.
+                (_, _, Some(_)) => {
+                    let named = child_reps.get(&id).copied().filter(|rep| reps.contains_key(rep));
+                    unread.extend(named.or(a));
+                }
+                _ => {}
             }
         }
+        assembly.unread = unread.into_iter().map(|rep| assembly.shared(rep)).collect();
 
         for (id, a, b, transformation) in related {
             // The first representation is the component, unless the product structure names the second.
