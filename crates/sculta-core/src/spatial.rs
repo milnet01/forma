@@ -1733,7 +1733,8 @@ pub fn slide_clearance(
 }
 
 /// Check whether a list of named assembly parts forms a single connected contact graph
-/// (treating `FlushContact` and `Intersecting` part pairs as connected). Returns `(is_connected, component_count)`.
+/// (treating `FlushContact` and `Intersecting` part pairs as connected, and with `tol` also pairs less
+/// than `tol` apart). Returns `(is_connected, component_count)`.
 #[must_use]
 pub fn is_assembly_connected(parts: &[(&str, &PolyMesh)], tol: Option<f64>) -> (bool, usize) {
     let n = parts.len();
@@ -1744,7 +1745,10 @@ pub fn is_assembly_connected(parts: &[(&str, &PolyMesh)], tol: Option<f64>) -> (
     for i in 0..n {
         for j in (i + 1)..n {
             let (kind, _) = classify_contact(parts[i].1, parts[j].1, 1e-3, tol);
-            if matches!(kind, ContactKind::FlushContact | ContactKind::Intersecting) {
+            // `classify_contact` calls a gap near only when it is below `tol`.
+            if matches!(kind, ContactKind::FlushContact | ContactKind::Intersecting)
+                || (tol.is_some() && kind == ContactKind::NearGap)
+            {
                 crate::invariants::dsu_union(&mut parents, i as u32, j as u32);
             }
         }

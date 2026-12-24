@@ -2010,7 +2010,6 @@ struct SavedSplice {
     kept_len: usize,
     kept_to_orig_v: Option<Vec<usize>>,
     removed_patch: Vec<(usize, Face)>,
-    kept_op_ids: Vec<u32>,
     saved_attrs: Vec<SavedFaceAttr>,
     materials: Vec<crate::mesh::Material>,
     surfaces: Vec<crate::analytic::AnalyticSurface>,
@@ -2037,7 +2036,6 @@ impl SavedSplice {
                         *vi = inv_v[*vi];
                     }
                 }
-                f.op_id = self.kept_op_ids[ki];
                 if let Some((_, uvs)) = attr_it.next_if(|(aki, _)| *aki == ki) {
                     f.uvs = uvs.clone();
                 }
@@ -2438,7 +2436,7 @@ impl LocalPatch {
         })
     }
 
-    fn finish_splice_borrowed(&self, a: &PolyMesh, prep: PreparedSplice, op_id: u32) -> PolyMesh {
+    fn finish_splice_borrowed(&self, a: &PolyMesh, prep: PreparedSplice) -> PolyMesh {
         let mut out = prep.shell;
         out.verts.reserve_exact(a.verts.len() + prep.new_world_verts.len());
         out.verts.extend_from_slice(&a.verts);
@@ -2446,8 +2444,8 @@ impl LocalPatch {
         out.faces.reserve_exact(self.keep.len() + prep.patch_faces.len());
         for &fi in &self.keep {
             let mut f = a.faces[fi].clone();
-            // Same attributes a global boolean gives every surviving face of A: its colors, and no UVs.
-            f.op_id = op_id;
+            // Same attributes a global boolean gives every surviving face of A: its colors and its
+            // operation, and no UVs.
             f.uvs.clear();
             out.faces.push(f);
         }
@@ -2463,7 +2461,6 @@ impl LocalPatch {
         &self,
         a: &mut PolyMesh,
         prep: PreparedSplice,
-        op_id: u32,
     ) -> (PolyMesh, Vec<u128>, SavedSplice) {
         let old_sigs: Vec<u128> = self.patch.iter().map(|&fi| face_geom_signature(a, fi)).collect();
         let orig_nv = a.verts.len();
@@ -2475,7 +2472,6 @@ impl LocalPatch {
         out.verts = verts;
 
         let kept_len = self.keep.len();
-        let mut kept_op_ids = Vec::with_capacity(kept_len);
         let mut removed_patch = Vec::with_capacity(self.patch.len());
         let mut saved_attrs: Vec<SavedFaceAttr> = Vec::new();
         let mut a_faces = std::mem::take(&mut a.faces);
@@ -2487,11 +2483,9 @@ impl LocalPatch {
                     a_faces.swap(ki, fi);
                 }
                 let f = &mut a_faces[ki];
-                kept_op_ids.push(f.op_id);
                 if !f.uvs.is_empty() {
                     saved_attrs.push((ki, std::mem::take(&mut f.uvs)));
                 }
-                f.op_id = op_id;
                 ki += 1;
             } else {
                 let f = std::mem::replace(&mut a_faces[fi], Face::new(SmallVec::new(), 0, 0));
@@ -2538,7 +2532,6 @@ impl LocalPatch {
             kept_len,
             kept_to_orig_v,
             removed_patch,
-            kept_op_ids,
             saved_attrs,
             materials,
             surfaces,
@@ -6549,7 +6542,7 @@ fn boolean_op_unchecked_core(
                 let kept = lp.keep.len();
                 return Ok(match a_op {
                     OperandA::Owned(a_mut) => {
-                        let (r, old_sigs, saved) = lp.finish_splice_owned(a_mut, ps, op_id);
+                        let (r, old_sigs, saved) = lp.finish_splice_owned(a_mut, ps);
                         (
                             r,
                             Provenance {
@@ -6563,7 +6556,7 @@ fn boolean_op_unchecked_core(
                         )
                     }
                     OperandA::Borrowed(a_ref) => {
-                        let r = lp.finish_splice_borrowed(a_ref, ps, op_id);
+                        let r = lp.finish_splice_borrowed(a_ref, ps);
                         (
                             r,
                             Provenance {
@@ -6684,7 +6677,7 @@ fn boolean_op_unchecked_core(
             perturb_tool(b_ref, k, &mut bp, norm);
             if let Ok((lp, ps)) = local_attempt(a, &bp) {
                 let kept = lp.keep.len();
-                let r = lp.finish_splice_borrowed(a, ps, op_id);
+                let r = lp.finish_splice_borrowed(a, ps);
                 let mut prov = Provenance {
                     kept_prefix: kept,
                     rebuilt_from: lp.patch,
@@ -7294,6 +7287,22 @@ fn boolean_batch_owned_certified_inner(
     let mut used: Vec<bool> = bbs.iter()
         .map(|bb| op == BoolOp::Difference && !bounds_share_volume(&target_bounds, bb))
         .collect();
+    // A turned cylinder's facets lie inside its true surface, so a shallow cutter can miss them and
+    // still cut the cylinder. A single cut refines it first; grouped with a deep tool, or after
+    // another cut has refined the part, the shallow one would go unnoticed. So find them all now.
+    let outer_cylinder = acc.faces.iter().filter_map(|f| f.surface).any(|s| {
+        s.same_sense
+            && matches!(acc.surfaces.get(s.id as usize), Some(crate::analytic::AnalyticSurface::Cylinder { .. }))
+    });
+    if op == BoolOp::Difference && outer_cylinder {
+        let shallow: Vec<usize> = (0..tools.len())
+            .filter(|&i| refine_analytic_cylinders_for_tool(&acc, &tools[i]).is_some())
+            .collect();
+        for i in shallow {
+            used[i] = true;
+            (acc, acc_certs) = boolean_op_owned_certified(acc, Some(acc_certs), &tools[i], op, b_name, op_id)?;
+        }
+    }
     for i in 0..tools.len() {
         if used[i] {
             continue;
@@ -7610,9 +7619,14 @@ pub fn has_overlapping_components(mesh: &PolyMesh) -> bool {
 /// enclosed by the other shells (their winding number at one of its vertices is about 1).
 /// They belong to the body around them, so lint does not count them as floating shells.
 pub(crate) fn count_sealed_cavities(mesh: &PolyMesh) -> usize {
+    sealed_cavities(mesh).len()
+}
+
+/// The faces of each shell `count_sealed_cavities` counts.
+pub(crate) fn sealed_cavities(mesh: &PolyMesh) -> Vec<Vec<usize>> {
     let groups = connected_face_groups(mesh);
     if groups.len() < 2 {
-        return 0;
+        return Vec::new();
     }
     let shells: Vec<(Vec<[Vec3; 3]>, Aabb)> = groups
         .iter()
@@ -7650,7 +7664,8 @@ pub(crate) fn count_sealed_cavities(mesh: &PolyMesh) -> usize {
                 .sum();
             angle / (2.0 * PI) > 0.5
         })
-        .count()
+        .map(|ci| groups[ci].clone())
+        .collect()
 }
 
 /// Multi-shell overlap check in near-linear time: shells are labelled by union-find, then a
@@ -8691,6 +8706,8 @@ pub(crate) fn certify_from_operand(prev: &PolyMesh, prev_certified: bool, res: &
     };
     let prev_ok = prev_certified
         || (prev.faces.len() <= SI_CERTIFY_SMALL_FACES
+            // An operand consumed in place is empty here, which proves nothing.
+            && !prev.faces.is_empty()
             && self_intersection_pass(prev, None, OVERLAP_WORLD_BUDGET).0 == OverlapCheck::Clear);
     if !prev_ok {
         return prove_small(res);

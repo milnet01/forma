@@ -4,7 +4,9 @@
 //! self-intersection check from scratch.
 
 use sculta_core::analytic::SurfaceRef;
-use sculta_core::boolean::{boolean_batch, boolean_op, check_self_intersections, BoolOp, OverlapCheck};
+use sculta_core::boolean::{
+    boolean_batch, boolean_op, boolean_op_owned_certified, check_self_intersections, BoolOp, OverlapCheck,
+};
 use sculta_core::invariants::MeshInvariants;
 use sculta_core::math::Vec3;
 use sculta_core::mesh::{Material, Pivot, PolyMesh, TangentMode};
@@ -324,4 +326,40 @@ fn flush_coplanar_boss_stays_single_component() {
     let want_area = before.surface_area + perim * bh;
     assert!((inv.surface_area - want_area).abs() <= 1e-5 * want_area, "area {} != {want_area}", inv.surface_area);
     assert_no_self_intersections(&part, "flush boss");
+}
+
+#[test]
+fn a_local_cut_marks_only_its_own_walls_with_its_operation() {
+    let ball = make_sphere(1.0, 48, 24, 1);
+    let cut = boolean_op(&ball, &make_cylinder(0.1, 4.0, 16, 0), BoolOp::Difference, None, 9).expect("cut");
+    for (fi, face) in cut.faces.iter().enumerate() {
+        let c = cut.face_centroid(fi);
+        let wall = c.x.hypot(c.y) < 0.1;
+        assert_eq!(face.op_id, if wall { 9 } else { 1 }, "face {fi} at {c:?}");
+    }
+}
+
+#[test]
+fn a_cut_does_not_certify_a_part_that_folds_through_itself() {
+    let mut pair = uncertified(&make_sphere(1.0, 48, 24, 1));
+    let mut other = make_sphere(1.0, 48, 24, 1);
+    other.translate(Vec3::new(0.7, 0.0, 0.0));
+    pair.append_mesh(&other);
+    let mut tool = make_box(0.1, 0.1, 0.1, 2);
+    tool.translate(Vec3::new(-1.0, 0.0, 0.0));
+    let (out, certs) = boolean_op_owned_certified(uncertified(&pair), None, &tool, BoolOp::Difference, None, 2).expect("cut");
+    assert_eq!(check_self_intersections(&out, u64::MAX), OverlapCheck::Overlap);
+    assert!(!certs.0, "certified as free of self-intersections");
+}
+
+#[test]
+fn a_shallow_flat_is_cut_beside_a_deep_bore() {
+    let shaft = rod(6.25, 20.0, 32, Vec3::ZERO, 5.625);
+    let mut flat = make_box(1.0, 1.0, 30.0, 1);
+    flat.translate(Vec3::new(6.72, 0.0, 0.0));
+    let tools = [rod(1.0, 30.0, 32, Vec3::new(-2.0, 0.0, 0.0), 0.0), flat];
+    let cut = boolean_batch(&shaft, &tools, BoolOp::Difference, None, 5).expect("batch");
+    let bored = cut.verts.iter().any(|v| (v.x + 2.0).hypot(v.y) < 1.0 + 1e-6);
+    let flattened = (0..cut.faces.len()).any(|fi| (cut.face_centroid(fi).x - 6.22).abs() < 1e-9 && cut.face_normal(fi).x > 0.999);
+    assert!(bored && flattened, "bored {bored}, flattened {flattened}");
 }

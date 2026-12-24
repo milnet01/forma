@@ -379,28 +379,43 @@ pub fn repair_mesh(mesh: &PolyMesh, opts: &RepairOptions) -> (PolyMesh, RepairRe
     if opts.fix_winding && !out.faces.is_empty() {
         let loops: Vec<&[usize]> = out.faces.iter().map(|f| f.verts.as_slice()).collect();
         let plan = crate::boundary::compute_best_effort_winding(&loops);
-        for comp in plan.components {
-            for &fi in &comp.faces {
-                if plan.flip[fi] {
-                    out.faces[fi].verts.reverse();
-                    rep.flipped_faces += 1;
-                }
-            }
-            if comp.closed {
-                let mut vol6 = 0.0f64;
-                for &fi in &comp.faces {
-                    for [a, b, c] in out.triangulate_face(fi) {
-                        vol6 += out.verts[a].dot(out.verts[b].cross(out.verts[c]));
-                    }
-                }
-                if vol6 < 0.0 {
-                    for &fi in &comp.faces {
-                        out.faces[fi].verts.reverse();
-                        rep.flipped_faces += 1;
-                    }
-                }
+        let mut flip = plan.flip;
+        let closed: Vec<Vec<usize>> = plan.components.into_iter().filter(|c| c.closed).map(|c| c.faces).collect();
+        // The plan follows the first face of each shell. Follow most of its faces instead, so one
+        // reversed face does not hide which way the shell was meant to face.
+        for faces in &closed {
+            if 2 * faces.iter().filter(|&&fi| flip[fi]).count() > faces.len() {
+                faces.iter().for_each(|&fi| flip[fi] = !flip[fi]);
             }
         }
+        for (fi, _) in flip.iter().enumerate().filter(|(_, flip)| **flip) {
+            out.faces[fi].verts.reverse();
+        }
+        let volume6 = |mesh: &PolyMesh, faces: &[usize]| -> f64 {
+            faces
+                .iter()
+                .flat_map(|&fi| mesh.triangulate_face(fi))
+                .map(|[a, b, c]| mesh.verts[a].dot(mesh.verts[b].cross(mesh.verts[c])))
+                .sum()
+        };
+        let mut turn = |mesh: &mut PolyMesh, faces: &[usize]| {
+            for &fi in faces {
+                mesh.faces[fi].verts.reverse();
+                flip[fi] = !flip[fi];
+            }
+        };
+        // An inside-out model is turned whole, so that its cavities stay cavities.
+        if closed.iter().map(|faces| volume6(&out, faces)).sum::<f64>() < 0.0 {
+            closed.iter().for_each(|faces| turn(&mut out, faces));
+        }
+        // The wall of a sealed cavity faces into it, which is right.
+        let cavity_faces: HashSet<usize> = crate::boolean::sealed_cavities(&out).into_iter().flatten().collect();
+        for faces in &closed {
+            if !faces.iter().all(|fi| cavity_faces.contains(fi)) && volume6(&out, faces) < 0.0 {
+                turn(&mut out, faces);
+            }
+        }
+        rep.flipped_faces += flip.iter().filter(|flipped| **flipped).count();
     }
 
     // Stage 6: Trace open boundary loops and fill with Newell-projected ear-clipping triangles.
@@ -1321,6 +1336,23 @@ mod tests {
         let verts = flat(&[(0.0, 0.0), (1.0, 0.0), (3.0, 0.0), (2.0, 0.0)]);
         let tris = ear_clip_hole_3d(&verts, &[0, 1, 2, 3], &HashSet::new());
         assert_eq!(tris.len(), 2);
+    }
+
+    // One reversed face, on either wall, or a model that is inside out, does not fill the cavity.
+    #[test]
+    fn a_sealed_cavity_survives_wrong_winding() {
+        let outer = crate::primitives::make_box(4.0, 4.0, 4.0, 1);
+        let mut hollow = outer.clone();
+        let mut inner = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
+        inner.faces.iter_mut().for_each(|f| f.verts.reverse());
+        hollow.append_mesh(&inner);
+        for wrong in [vec![0], vec![outer.faces.len()], (0..hollow.faces.len()).collect::<Vec<_>>()] {
+            let mut mesh = hollow.clone();
+            wrong.iter().for_each(|&fi| mesh.faces[fi].verts.reverse());
+            let (fixed, _) = repair_mesh(&mesh, &RepairOptions::default());
+            let volume = crate::invariants::MeshInvariants::compute(&fixed).volume;
+            assert!((volume - 56.0).abs() < 1e-9, "faces {wrong:?} reversed: volume {volume}");
+        }
     }
 
     // A hole far smaller than the clippers' tolerances, far from the origin, still fills exactly.

@@ -510,6 +510,76 @@ pub fn offset_2d(
     Ok(loops)
 }
 
+/// Offset a region of outlines and holes: outlines grow by `delta` and holes shrink by it, or the
+/// other way round for a negative `delta`. A hole that closes is dropped.
+///
+/// # Errors
+/// As `offset_2d` for the outlines, or if nothing is left.
+pub fn offset_region_2d(
+    loops: &[Vec<Pt2>],
+    delta: f64,
+    join: JoinStyle2d,
+    segs: usize,
+) -> Result<Vec<Vec<Pt2>>, String> {
+    if let [outline] = loops {
+        return offset_2d(outline, delta, join, segs);
+    }
+    // A loop inside an odd number of others is a hole. Its first point may lie on another loop,
+    // so its edge midpoints vote.
+    let depth_in = |lp: &[Pt2], other: &[Pt2]| {
+        let mid = |i: usize| {
+            let (a, b) = (lp[i], lp[(i + 1) % lp.len()]);
+            (0.5 * (a.0 + b.0), 0.5 * (a.1 + b.1))
+        };
+        2 * (0..lp.len()).filter(|&i| point_in_loop_2d(mid(i), other)).count() > lp.len()
+    };
+    let bounds = |lp: &[Pt2]| {
+        lp.iter().fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], |b, p| {
+            [b[0].min(p.0), b[1].min(p.1), b[2].max(p.0), b[3].max(p.1)]
+        })
+    };
+    let apart = |a: &[f64; 4], b: &[f64; 4]| a[2] < b[0] || b[2] < a[0] || a[3] < b[1] || b[3] < a[1];
+    let boxes: Vec<[f64; 4]> = loops.iter().map(|lp| bounds(lp)).collect();
+    let depth = |i: usize| {
+        (0..loops.len())
+            .filter(|&j| j != i && !apart(&boxes[i], &boxes[j]) && depth_in(&loops[i], &loops[j]))
+            .count()
+    };
+    let mut order: Vec<(usize, usize)> = (0..loops.len()).map(|i| (depth(i), i)).collect();
+    order.sort_unstable();
+    let mut region: Vec<Vec<Pt2>> = Vec::new();
+    // Loops of one level that lie apart go through one boolean, so many holes stay cheap.
+    let mut start = 0;
+    while start < order.len() {
+        let level = order[start].0;
+        let hole = level % 2 == 1;
+        let mut batch: Vec<Vec<Pt2>> = Vec::new();
+        let mut batch_boxes: Vec<[f64; 4]> = Vec::new();
+        while start < order.len() && order[start].0 == level {
+            let grown = match offset_2d(&loops[order[start].1], if hole { -delta } else { delta }, join, segs) {
+                Ok(grown) => grown,
+                // A hole narrower than twice the offset closes.
+                Err(_) if hole => {
+                    start += 1;
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            let grown_box = bounds(&grown.concat());
+            if batch_boxes.iter().any(|b| !apart(b, &grown_box)) {
+                break;
+            }
+            batch.extend(grown);
+            batch_boxes.push(grown_box);
+            start += 1;
+        }
+        if !batch.is_empty() {
+            region = boolean_2d(&region, &batch, if hole { BoolOp2d::Difference } else { BoolOp2d::Union })?;
+        }
+    }
+    Ok(region)
+}
+
 fn dist_pt_to_seg_2d(p: Pt2, a: Pt2, b: Pt2) -> f64 {
     let dx = b.0 - a.0;
     let dy = b.1 - a.1;

@@ -3660,6 +3660,8 @@ impl<'a> Parser<'a> {
         }
 
         let op_id = self.scene.next_op();
+        // `arc_tube` also takes its place by position; it is set after `rot=`, like `at=`.
+        let mut arc_center = Vec3::ZERO;
         let mut mesh = match name {
             "box" => {
                 let sx = get_num_any(0, &["sx", "x", "w", "width"], None)?;
@@ -3822,8 +3824,9 @@ impl<'a> Parser<'a> {
                     &ctx,
                 )?;
                 warn_if_clamped(self.scene, "arc_tube", "segs", segs, 4, 128);
+                arc_center = center;
                 sculta_core::primitives::make_arc_tube(
-                    center, rx, rz, start, end, r, segs, 12, op_id,
+                    Vec3::ZERO, rx, rz, start, end, r, segs, 12, op_id,
                 )
                 .map_err(|e| format!("{ctx}: {e}"))?
             }
@@ -4282,7 +4285,9 @@ impl<'a> Parser<'a> {
             let rv = rot.as_vec3(&ctx)?;
             mesh.rotate_deg(rv.x, rv.y, rv.z);
         }
-        if name != "arc_tube" {
+        if name == "arc_tube" {
+            mesh.translate(arc_center);
+        } else {
             if let Some(at) = kw.get("at").or_else(|| kw.get("center")) {
                 let pts = at.as_vec3_list(&ctx)?;
                 if pts.len() > MAX_BATCH_POINTS {
@@ -4541,7 +4546,8 @@ impl<'a> Parser<'a> {
                     .collect();
                 let refs: Vec<(&str, &PolyMesh)> =
                     meshes.iter().map(|(n, m)| (n.as_str(), m.as_ref())).collect();
-                let (ok, _) = sculta_core::spatial::is_assembly_connected(&refs, tol);
+                let tol = tol.unwrap_or(1e-4);
+                let (ok, _) = sculta_core::spatial::is_assembly_connected(&refs, Some(tol));
                 Ok(Val::Bool(ok))
             }
             "section_loops" | "section_area" => {
@@ -4813,12 +4819,8 @@ impl<'a> Parser<'a> {
                         .unwrap_or(6.0),
                     &ctx,
                 )?;
-                let mut out = Vec::new();
-                for lp in &region_a {
-                    let loops = sculta_core::sketch2d::offset_2d(lp, d, join, segs)
-                        .map_err(|e| format!("{ctx}: {e}"))?;
-                    out.extend(loops);
-                }
+                let out = sculta_core::sketch2d::offset_region_2d(&region_a, d, join, segs)
+                    .map_err(|e| format!("{ctx}: {e}"))?;
                 Ok(region_2d_to_val(out))
             }
             "union2d" | "cut2d" | "intersect2d" => {
