@@ -2708,6 +2708,9 @@ fn extract_tris_geom_only(
 /// moves and no near-miss vertex is pulled in.
 fn conform_touching_edges(mesh: &mut PolyMesh, fz: &Frozen) {
     let frozen = fz.mask(&mesh.verts);
+    // As in `eliminate_t_junctions`: where most vertices lie on one line, every edge would be
+    // split at all of them, which mends nothing and leaves the later repairs a huge mesh.
+    let max_faces = mesh.faces.len() + (mesh.faces.len() * 3 + 2048).min(250_000);
     for _ in 0..4 {
         let mut keys: Vec<(u64, i32)> = Vec::with_capacity(mesh.faces.len() * 3);
         for f in &mesh.faces {
@@ -2785,6 +2788,9 @@ fn conform_touching_edges(mesh: &mut PolyMesh, fz: &Frozen) {
                 hits.sort_shared_by(|x, y| x.0.total_cmp(&y.0).then_with(|| x.1.cmp(&y.1)));
                 // Coincident hits (unwelded duplicates) would emit a zero-area triangle.
                 hits.dedup_by(|x, y| mesh.verts[x.1] == mesh.verts[y.1]);
+                if mesh.faces.len() + hits.len() > max_faces {
+                    return;
+                }
                 let f = mesh.faces[fi].clone();
                 let mut prev = a_id;
                 for &(_, w) in &hits {
