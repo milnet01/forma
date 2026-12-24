@@ -1878,5 +1878,6 @@ fn a_circle_outline_still_cuts_as_a_cylinder() {
     let mut s = Scene::new();
     eval_script(&mut s, Dialect::Pipe, "a = circle2d(50, segs=32) | extrude2d(0, 10)").expect("disc");
     let m = s.get_part("a").expect("part");
-    assert_eq!(m.faces.iter().filter(|f| f.surface.is_some()).count(), 32);
+    let is_round = |id: u32| matches!(m.surfaces[id as usize], sculta_core::analytic::AnalyticSurface::Cylinder { .. });
+    assert_eq!(m.faces.iter().filter(|f| f.surface.is_some_and(|sr| is_round(sr.id))).count(), 32);
 }

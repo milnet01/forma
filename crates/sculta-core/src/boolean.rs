@@ -535,6 +535,21 @@ fn split_poly_by_plane_guarded(
     }
 }
 
+/// Most work one side of a boolean may spend on cutting triangles by planes: one step is one piece
+/// tried against one plane, or one plane compared with one already found. The limit of pieces in
+/// `subdivide_tri_local` is for one triangle; long thin parts can reach it for thousands of them.
+const MAX_SPLIT_STEPS: u64 = 100_000_000;
+/// Steps charged for finding whether one piece lies inside the other operand.
+const CLASSIFY_STEPS: u64 = 32;
+
+/// Takes `steps` from `left`, or says the operands are too complex once they are used up.
+fn spend_split_steps(left: &mut u64, steps: u64) -> Result<(), String> {
+    *left = left.checked_sub(steps).ok_or_else(|| {
+        "the parts cross in too many places to cut. Use fewer segments, or a simpler tool".to_string()
+    })?;
+    Ok(())
+}
+
 struct CutPlane {
     n: Vec3,
     w: f64,
@@ -554,12 +569,14 @@ fn subdivide_tri_local(
     scratch_b: &mut Vec<(PolyVerts, Aabb)>,
     cuts: &mut Vec<CutPlane>,
     coplanar_cands: &mut Vec<u32>,
-) -> bool {
+    steps_left: &mut u64,
+) -> Result<(), String> {
     scratch_a.clear();
     cuts.clear();
     coplanar_cands.clear();
 
     for &ci in cands {
+        spend_split_steps(steps_left, 1 + cuts.len() as u64)?;
         let tb = &other_tris[ci as usize];
         let d0 = ta.normal.dot(tb.v[0]) - ta.w;
         let d1 = ta.normal.dot(tb.v[1]) - ta.w;
@@ -624,30 +641,26 @@ fn subdivide_tri_local(
     }
 
     if cuts.is_empty() {
-        return false;
+        return Ok(());
     }
 
     let mut init: PolyVerts = SmallVec::new();
     init.extend_from_slice(&ta.v);
     scratch_a.push((init, ta.aabb));
 
-    let mut did_split = false;
     for cut in cuts.iter() {
         // Hard OOM guard on pathological/self-intersecting fuzzed meshes
         if scratch_a.len() >= 4096 {
             break;
         }
-        let prev_len = scratch_a.len();
+        spend_split_steps(steps_left, scratch_a.len() as u64)?;
         scratch_b.clear();
         for (p, p_bb) in scratch_a.drain(..) {
             split_poly_by_plane_guarded(p, p_bb, cut.n, cut.w, cut.line_dir, cut.seg_lo, cut.seg_hi, &cut.aabb, scratch_b);
         }
-        if scratch_b.len() > prev_len {
-            did_split = true;
-        }
         std::mem::swap(scratch_a, scratch_b);
     }
-    did_split
+    Ok(())
 }
 
 #[inline]
@@ -1533,7 +1546,8 @@ fn process_csg_side(
     split_len: f64,
     fz: &Frozen,
     arrangement: bool,
-) -> Vec<OutTri> {
+) -> Result<Vec<OutTri>, String> {
+    let mut steps_left = MAX_SPLIT_STEPS;
     let mut out_tris: Vec<OutTri> = Vec::with_capacity(src_tris.len());
     let mut cands: Vec<u32> = Vec::with_capacity(32);
     let mut scratch_a: Vec<(PolyVerts, Aabb)> = Vec::with_capacity(16);
@@ -1585,7 +1599,7 @@ fn process_csg_side(
         {
             continue;
         }
-        subdivide_tri_local(t, &cands, other_tris, &mut scratch_a, &mut scratch_b, &mut cuts, &mut coplanar_cands);
+        subdivide_tri_local(t, &cands, other_tris, &mut scratch_a, &mut scratch_b, &mut cuts, &mut coplanar_cands, &mut steps_left)?;
         if scratch_a.is_empty() {
             // No cutting plane intersected `t` — classify `t.centroid()` directly without polygon emission
             let loc = classify_point_vs_mesh(t.centroid(), t.normal, other_tris, other_bvh, &coplanar_cands);
@@ -1595,6 +1609,7 @@ fn process_csg_side(
             continue;
         }
         for (poly, _) in &scratch_a {
+            spend_split_steps(&mut steps_left, CLASSIFY_STEPS)?;
             let mut c = Vec3::ZERO;
             for &v in poly {
                 c += v;
@@ -1615,7 +1630,7 @@ fn process_csg_side(
             }
         }
     }
-    out_tris
+    Ok(out_tris)
 }
 
 /// Precomputed operand-A state (`tris_a`, `meta_a`, `bvh_a`, material remap, tag table prefix) so
@@ -1776,7 +1791,7 @@ impl<'a> PreparedCsgA<'a> {
         m.surfaces.extend_from_slice(b_surfaces);
     }
 
-    fn run(&mut self, b: &PolyMesh, op: BoolOp, b_tag: Option<&str>, op_id: u32) -> (PolyMesh, usize) {
+    fn run(&mut self, b: &PolyMesh, op: BoolOp, b_tag: Option<&str>, op_id: u32) -> Result<(PolyMesh, usize), String> {
         let b_surf_offset = self.a.surfaces.len() as u32;
         let b_mat_remap: &[u16] = if b.materials.is_empty() && !self.merged_mats.is_empty() {
             // With no palette of its own, B uses the default slot even if a face has a stale ID.
@@ -1803,12 +1818,12 @@ impl<'a> PreparedCsgA<'a> {
                     // The empty patch will be spliced onto A's untouched faces.
                     let mut m = PolyMesh::new();
                     self.set_output_metadata(&mut m, None);
-                    return (m, 0);
+                    return Ok((m, 0));
                 }
                 BoolOp::Difference | BoolOp::Intersect => PolyMesh::new(),
             };
             let bad = count_bad_edges(&m, &NO_FROZEN);
-            return (m, bad);
+            return Ok((m, bad));
         }
 
         self.color_srcs.truncate(self.color_srcs_a_len);
@@ -1826,7 +1841,7 @@ impl<'a> PreparedCsgA<'a> {
         if tris_b.is_empty() {
             if self.localized {
                 // The patch alone is not a result; let the global boolean decide.
-                return (PolyMesh::new(), usize::MAX);
+                return Ok((PolyMesh::new(), usize::MAX));
             }
             let m = match op {
                 BoolOp::Union | BoolOp::Difference => {
@@ -1841,7 +1856,7 @@ impl<'a> PreparedCsgA<'a> {
                 BoolOp::Intersect => PolyMesh::new(),
             };
             let bad = count_bad_edges(&m, &NO_FROZEN);
-            return (m, bad);
+            return Ok((m, bad));
         }
 
         let bvh_b = TriBvh::build(&tris_b);
@@ -1877,16 +1892,16 @@ impl<'a> PreparedCsgA<'a> {
                         arr,
                     )
                 });
-                let mut out_a =
-                    process_csg_side(src_a, meta_a, &tris_b, &bvh_b, op, true, split_len, fz, arr);
+                let out_a = process_csg_side(src_a, meta_a, &tris_b, &bvh_b, op, true, split_len, fz, arr);
                 // A panic on the worker side must not turn into a silently missing half of the result.
                 let out_b = h_b.join().unwrap_or_else(|p| std::panic::resume_unwind(p));
-                out_a.extend(out_b);
-                out_a
-            })
+                let mut out_a = out_a?;
+                out_a.extend(out_b?);
+                Ok::<_, String>(out_a)
+            })?
         } else {
             let mut out_a =
-                process_csg_side(src_a, meta_a, &tris_b, &bvh_b, op, true, split_len, fz, arr);
+                process_csg_side(src_a, meta_a, &tris_b, &bvh_b, op, true, split_len, fz, arr)?;
             let out_b = process_csg_side(
                 &tris_b,
                 &meta_b,
@@ -1897,14 +1912,14 @@ impl<'a> PreparedCsgA<'a> {
                 f64::INFINITY,
                 &NO_FROZEN,
                 arr,
-            );
+            )?;
             out_a.extend(out_b);
             out_a
         };
         #[cfg(target_arch = "wasm32")]
         let out_tris = {
             let mut out_a =
-                process_csg_side(src_a, meta_a, &tris_b, &bvh_b, op, true, split_len, fz, arr);
+                process_csg_side(src_a, meta_a, &tris_b, &bvh_b, op, true, split_len, fz, arr)?;
             let out_b = process_csg_side(
                 &tris_b,
                 &meta_b,
@@ -1915,14 +1930,14 @@ impl<'a> PreparedCsgA<'a> {
                 f64::INFINITY,
                 &NO_FROZEN,
                 arr,
-            );
+            )?;
             out_a.extend(out_b);
             out_a
         };
 
         let (mut m, bad) = assemble_clean_mesh(out_tris, &self.tag_table, &self.color_srcs, op_id, &self.frozen);
         self.set_output_metadata(&mut m, Some(b));
-        (m, bad)
+        Ok((m, bad))
     }
 }
 
@@ -6704,7 +6719,10 @@ fn boolean_op_unchecked_core(
             };
             let mut prep = PreparedCsgA::with_faces(a_ref, tool, &nf_frame, Some(&lp));
             prep.arrangement = arr;
-            let (m, bad) = prep.run(tool, op, tag_str.as_deref(), op_id);
+            // Too much work for the patch is too much for the whole part, which then says so.
+            let (m, bad) = prep
+                .run(tool, op, tag_str.as_deref(), op_id)
+                .map_err(|_| LocalFail::CannotLocalize)?;
             if prep
                 .bvh_a
                 .needed_fallback
@@ -6809,21 +6827,21 @@ fn boolean_op_unchecked_core(
         (PolyMesh::new(), usize::MAX)
     } else {
         let mut prep_a = make_global_prep(arrangement);
-        let global_exact = |prep_a: &mut PreparedCsgA, tool: &PolyMesh| {
-            let (res, mut bad) = prep_a.run(tool, op, tag_str.as_deref(), op_id);
+        let global_exact = |prep_a: &mut PreparedCsgA, tool: &PolyMesh| -> Result<(PolyMesh, usize), String> {
+            let (res, mut bad) = prep_a.run(tool, op, tag_str.as_deref(), op_id)?;
             if bad == 0 && !res.faces.is_empty() {
                 // Edge counts miss pinched (bow-tie) vertices; those deserve the retries too.
                 bad = pinched_vertex_count(&res, None);
             }
-            (res, bad)
+            Ok((res, bad))
         };
-        let (mut r, mut b0) = global_exact(&mut prep_a, b_ref);
+        let (mut r, mut b0) = global_exact(&mut prep_a, b_ref)?;
         if b0 != 0 && arrangement {
             // The exact split hands what it cannot prove to the plane splitter triangle by
             // triangle; where the two meet badly, plane-split everything (and keep doing so for
             // the global retries below).
             prep_a.arrangement = false;
-            (r, b0) = global_exact(&mut prep_a, b_ref);
+            (r, b0) = global_exact(&mut prep_a, b_ref)?;
         }
         // A mesh edge can graze a box face's internal diagonal (#455, #805).
         // Retry with opposite box diagonals before perturbation moves the requested cut planes.
@@ -6831,7 +6849,7 @@ fn boolean_op_unchecked_core(
             if let Some(alt) = boxes::alternate_diagonals(b_ref) {
                 for use_arr in [arrangement, false] {
                     prep_a.arrangement = use_arr;
-                    let (candidate, bad) = global_exact(&mut prep_a, &alt);
+                    let (candidate, bad) = global_exact(&mut prep_a, &alt)?;
                     if bad == 0 && !candidate.faces.is_empty() {
                         r = candidate;
                         b0 = 0;
@@ -6920,7 +6938,7 @@ fn boolean_op_unchecked_core(
     let mut best_moved: Option<ToolNudge> = None;
     for k in 0..TOOL_PERTURBATIONS.len() {
         perturb_tool(b_ref, k, &mut bp, norm);
-        let (cand, mut bad) = prep_a.run(&bp, op, tag_str.as_deref(), op_id);
+        let (cand, mut bad) = prep_a.run(&bp, op, tag_str.as_deref(), op_id)?;
         if bad == 0 && !cand.faces.is_empty() {
             bad = pinched_vertex_count(&cand, None);
         }
@@ -9444,7 +9462,7 @@ mod tests {
             boolean_op_unchecked_core(OperandA::Borrowed(&a), &b, BoolOp::Union, Some("box"), 3, true).unwrap();
         assert!(prov.kept_prefix > 0, "the local splice ran");
         let mut prep = PreparedCsgA::with_faces(&a, &b, &NormFrame::IDENTITY, None);
-        let (global, bad) = prep.run(&b, BoolOp::Union, Some("bool:box"), 3);
+        let (global, bad) = prep.run(&b, BoolOp::Union, Some("bool:box"), 3).unwrap();
         assert_eq!(bad, 0);
         // Every corner of a face from the sphere has a color, and both results give each position
         // the same one.
