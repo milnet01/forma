@@ -561,6 +561,10 @@ struct CutPlane {
 
 /// Clip a single triangle `ta` against ONLY the deduplicated local planes of opposing triangles
 /// `other_tris[cand]` that ACTUALLY intersect `ta` in 3D (Möller 1997 interval test + plane merge).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal triangle splitter receives reused scratch buffers and the cut's remaining step budget"
+)]
 fn subdivide_tri_local(
     ta: &Tri,
     cands: &[u32],
