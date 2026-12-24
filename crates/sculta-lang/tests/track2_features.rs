@@ -228,6 +228,43 @@ fn chord_tol_reaches_gear_bores_and_the_compact_dialect() {
 }
 
 #[test]
+fn chord_tol_reaches_tubes_ellipses_and_slots() {
+    // Each is held against its true size: the cut a flat side makes must stay within the tolerance.
+    let tol = 0.001;
+    let shapes = [
+        ("tube([(0,0,0),(0,0,50)], r=5)", std::f64::consts::PI * 25.0 * 50.0),
+        ("arc_tube(rx=20, r=5, start=0, end=180)", std::f64::consts::PI * 25.0 * std::f64::consts::PI * 20.0),
+        ("extrude2d(ellipse2d(20, 10), 0, 5)", std::f64::consts::PI * 200.0 * 5.0),
+        ("extrude2d(slot2d(40, 10), 0, 5)", (300.0 + std::f64::consts::PI * 25.0) * 5.0),
+    ];
+    for (shape, true_volume) in shapes {
+        let missing = |tol: Option<f64>| {
+            let mut s = strict_scene();
+            s.set_chord_tol(tol);
+            let obs = eval_script_typed(&mut s, Dialect::Pipe, &format!("units(\"mm\")\np = {shape}")).expect(shape);
+            assert!(obs.ok, "{shape}: {:?}", obs.warnings);
+            1.0 - s.get_part("p").expect("part").signed_volume() / true_volume
+        };
+        let (plain, fine) = (missing(None), missing(Some(tol)));
+        assert!(plain > 0.001 && (0.0..0.0006).contains(&fine), "{shape}: {plain} without, {fine} with");
+    }
+
+    let mut s = strict_scene();
+    let out_of_reach = "units(\"mm\")\nchord_tol(0.0000001)\np = tube([(0,0,0),(0,0,50)], r=5)";
+    let obs = eval_script_typed(&mut s, Dialect::Pipe, out_of_reach).expect("tube");
+    assert!(!obs.ok && obs.warnings.iter().any(|w| w.contains("tube: chord_tol")), "{:?}", obs.warnings);
+
+    let faces = |tol: Option<f64>| {
+        let mut s = strict_scene();
+        s.set_chord_tol(tol);
+        eval_script(&mut s, Dialect::Compact, "units mm\nnew t tube 5 0,0,0 0,0,50\nnew a arc 0 0 0 20 20 0 180 5").expect("compact");
+        ["t", "a"].map(|p| s.get_part(p).expect("part").faces.len())
+    };
+    let (plain, fine) = (faces(None), faces(Some(tol)));
+    assert!(plain.iter().zip(&fine).all(|(p, f)| f > p), "{plain:?} against {fine:?}");
+}
+
+#[test]
 fn a_clamped_count_warns_with_the_limit_in_force() {
     let warnings = |script: &str| {
         let mut s = Scene::new();

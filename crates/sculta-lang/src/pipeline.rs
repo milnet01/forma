@@ -773,6 +773,48 @@ pub(crate) fn resolve_segs_up_to(
     }
 }
 
+/// The most points along an `arc_tube`; its path has one fewer segment.
+const MAX_ARC_TUBE_POINTS: usize = 256;
+
+/// The most wall faces that `chord_tol` may give a tube.
+const MAX_TUBE_FACES: usize = 200_000;
+
+/// Segments along an `arc_tube` over `span_deg` whose outermost circle has `radius`, and round
+/// its tube. Without a `chord_tol` these are `requested` within 4..=128, and 12.
+pub(crate) fn resolve_arc_tube_segs(
+    scene: &mut Scene,
+    radius: f64,
+    span_deg: f64,
+    tube_r: f64,
+    requested: usize,
+) -> (usize, usize) {
+    if scene.chord_tol().is_none() || !span_deg.is_finite() || span_deg <= 1e-6 {
+        return (requested.clamp(4, 128), 12);
+    }
+    let most = MAX_ARC_TUBE_POINTS - 1;
+    // The tolerance is about whole circles, so ask for one and take the arc's share of it.
+    let turns = span_deg / 360.0;
+    let whole = |arc: usize| (arc as f64 / turns).floor() as usize;
+    let circle = resolve_segs_up_to(
+        scene,
+        "arc_tube",
+        radius,
+        whole(requested.clamp(4, most)),
+        1,
+        whole(most),
+        whole(most),
+    );
+    let along = ((circle as f64 * turns).ceil() as usize).clamp(4, most);
+    let round = resolve_segs_up_to(scene, "arc_tube", tube_r, 12, 6, 64, MAX_TUBE_FACES / MAX_ARC_TUBE_POINTS);
+    (along, round)
+}
+
+/// Sides of a tube along `points` points: `requested` within 6..=64, or what `chord_tol` needs.
+pub(crate) fn resolve_tube_segs(scene: &mut Scene, radius: f64, points: usize, requested: usize) -> usize {
+    let most = (MAX_TUBE_FACES / points.max(1)).clamp(64, sculta_core::primitives::MAX_CHORD_SEGS);
+    resolve_segs_up_to(scene, "tube", radius, requested, 6, 64, most)
+}
+
 fn warn_if_clamped(
     scene: &mut Scene,
     op: &str,
@@ -3960,9 +4002,11 @@ impl<'a> Parser<'a> {
                     &ctx,
                 )?;
                 warn_if_clamped(self.scene, "arc_tube", "segs", segs, 4, 128);
+                let (segs, sides) =
+                    resolve_arc_tube_segs(self.scene, rx.abs().max(rz.abs()) + r, (end - start).abs(), r, segs);
                 arc_center = center;
                 sculta_core::primitives::make_arc_tube(
-                    Vec3::ZERO, rx, rz, start, end, r, segs, 12, op_id,
+                    Vec3::ZERO, rx, rz, start, end, r, segs, sides, op_id,
                 )
                 .map_err(|e| format!("{ctx}: {e}"))?
             }
@@ -3975,7 +4019,6 @@ impl<'a> Parser<'a> {
                     .as_vec3_list(&ctx)?;
                 let r = get_num_any(1, &["r", "radius"], Some(0.08))?;
                 let segs = whole_count(get_num_any(2, &["segs", "segments"], Some(12.0))?, &ctx)?;
-                warn_if_clamped(self.scene, "tube", "segs", segs, 6, 64);
                 let closed = kw
                     .get("closed")
                     .map(|v| v.as_bool(&ctx))
@@ -3995,6 +4038,8 @@ impl<'a> Parser<'a> {
                     ));
                 }
                 let cap = parse_sweep_cap(kw.get("cap"), &ctx)?;
+                let widest = scales.iter().flatten().copied().fold(scale_end.max(1.0), f64::max);
+                let segs = resolve_tube_segs(self.scene, r * widest, pts.len(), segs);
                 if scales.is_some()
                     || cap != sculta_core::curves::SweepCap::Flat
                     || (scale_end - 1.0).abs() > 1e-6
@@ -4819,12 +4864,25 @@ impl<'a> Parser<'a> {
                 let rx = get_num(0, "rx", None)?;
                 let ry = get_num(1, "ry", None)?;
                 let segs = whole_count(get_num_any(2, &["segs", "segments"], Some(32.0))?, ctx)?;
+                // No chord of an ellipse strays further than one of the circle round it.
+                let segs = if self.scene.chord_tol().is_some() {
+                    resolve_circular_segs(self.scene, "ellipse2d", rx.max(ry), segs, 6, 256)
+                } else {
+                    segs
+                };
                 sculta_core::sketch2d::ellipse_2d(rx, ry, at, segs)
             }
             "slot2d" => {
                 let length = get_num_any(0, &["length", "len", "l"], None)?;
                 let width = get_num_any(1, &["width", "w"], None)?;
                 let segs = whole_count(get_num_any(2, &["segs", "segments"], Some(16.0))?, ctx)?;
+                // `segs` counts one round end, which is half a circle.
+                let segs = if self.scene.chord_tol().is_some() {
+                    let circle = segs.saturating_mul(2);
+                    resolve_circular_segs(self.scene, "slot2d", 0.5 * width, circle, 8, 128).div_ceil(2)
+                } else {
+                    segs
+                };
                 sculta_core::sketch2d::slot_2d(length, width, at, segs)
             }
             _ => {

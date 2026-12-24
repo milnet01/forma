@@ -5,7 +5,9 @@ use sculta_core::math::Vec3;
 use sculta_core::selector::{EdgeSelector, FaceSelector};
 use sculta_core::{PolyMesh, Scene};
 
-use crate::pipeline::{resolve_ball_segs, resolve_segs_up_to, MAX_BATCH_POINTS};
+use crate::pipeline::{
+    resolve_arc_tube_segs, resolve_ball_segs, resolve_segs_up_to, resolve_tube_segs, MAX_BATCH_POINTS,
+};
 
 /// `segs` of a circle of `radius`, raised to what an active `chord_tol` needs, and the most the
 /// primitive may use. Without one the primitive limits `segs` itself.
@@ -254,7 +256,8 @@ fn parse_prim(
                 idx += 1;
             }
             arc_center = c;
-            sculta_core::primitives::make_arc_tube(Vec3::ZERO, rx, rz, a0, a1, r, segs, 12, op_id)
+            let (segs, sides) = resolve_arc_tube_segs(scene, rx.abs().max(rz.abs()) + r, (a1 - a0).abs(), r, segs);
+            sculta_core::primitives::make_arc_tube(Vec3::ZERO, rx, rz, a0, a1, r, segs, sides, op_id)
                 .map_err(|e| format!("line {line}: {e}"))?
         }
         "tube" => {
@@ -268,7 +271,8 @@ fn parse_prim(
                 pts.push(parse_triple(tokens[idx], line)?);
                 idx += 1;
             }
-            sculta_core::primitives::make_tube(&pts, r, 12, false, op_id)
+            let sides = resolve_tube_segs(scene, r, pts.len(), 12);
+            sculta_core::primitives::make_tube(&pts, r, sides, false, op_id)
                 .map_err(|e| format!("line {line}: {e}"))?
         }
         "ext2" => {

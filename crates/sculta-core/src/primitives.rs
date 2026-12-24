@@ -1223,7 +1223,7 @@ pub fn make_tube(points: &[Vec3], radius: f64, ring_segs: usize, closed: bool, o
         ));
     }
     let points: &[Vec3] = &cleaned;
-    let ring_segs = ring_segs.clamp(6, 64);
+    let ring_segs = ring_segs.clamp(6, MAX_CHORD_SEGS);
     let n = points.len();
     let circle: Vec<(f64, f64)> = (0..ring_segs)
         .map(|j| {
@@ -1319,8 +1319,9 @@ pub fn make_arc_tube(
     if !(end_deg - start_deg).is_finite() || (end_deg - start_deg).abs() <= 1e-6 {
         return Err("arc_tube requires non-zero angular span".into());
     }
-    let arc_segs = arc_segs.clamp(4, 128);
-    let ring_segs = ring_segs.clamp(6, 64);
+    // Any other arc is a tube, whose path has at most 256 points.
+    let arc_segs = arc_segs.clamp(4, 255);
+    let ring_segs = ring_segs.clamp(6, MAX_CHORD_SEGS);
 
     // Exact circular arc in XZ plane -> build directly on the true torus surface so vertices sit
     // on `TOROIDAL_SURFACE(center, +Y, rx, tube_r)` with exact circular planar end caps.

@@ -218,7 +218,7 @@ pub fn slot_2d(length: f64, width: f64, center: Pt2, segs: usize) -> Result<Vec<
     if half_straight <= 1e-9 {
         return circle_2d(r, center, segs.max(12) * 2);
     }
-    let arc_steps = segs.clamp(4, 64);
+    let arc_steps = segs.clamp(4, crate::primitives::MAX_CHORD_SEGS / 2);
     let mut pts = Vec::with_capacity(arc_steps * 2 + 2);
     // Right semicircle: -pi/2 -> +pi/2 around (cx + half_straight, cy)
     for i in 0..=arc_steps {

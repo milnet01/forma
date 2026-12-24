@@ -1795,7 +1795,7 @@ pub fn make_tube_tapered(
             cleaned.len()
         ));
     }
-    let ring_segs = ring_segs.clamp(6, 64);
+    let ring_segs = ring_segs.clamp(6, crate::primitives::MAX_CHORD_SEGS);
     let circle: Vec<(f64, f64)> = (0..ring_segs)
         .map(|j| {
             let a = std::f64::consts::TAU * (j as f64) / (ring_segs as f64);
