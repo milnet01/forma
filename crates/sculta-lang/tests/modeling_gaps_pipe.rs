@@ -195,6 +195,14 @@ fn arc_tube_turns_in_place() {
 }
 
 #[test]
+fn a_compact_arc_turns_in_place() {
+    let mut s = Scene::new();
+    eval_script(&mut s, Dialect::Compact, "new t arc 5 0 0 1 1 0 180 0.1 rot 0 0 90").unwrap();
+    let turned = s.get_part("t").unwrap().aabb();
+    assert!((turned.max.y - 1.1).abs() < 0.02 && (turned.max.x - 5.1).abs() < 0.02, "{turned:?}");
+}
+
+#[test]
 fn moved_instances_keep_exact_cylinders_in_step() {
     let s = eval_ok("_p = cyl(5,10)\npins = inst(_p, at=[(20,0,0),(40,0,0)])");
     let step = String::from_utf8(s.export_scene_bytes("step").unwrap()).unwrap();

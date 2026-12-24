@@ -96,6 +96,8 @@ fn parse_prim(
     idx += 1;
     let op_id = scene.next_op();
     let mut axis = 'z';
+    // An arc is made at the origin and moved once it is turned, so that it turns in place.
+    let mut arc_center = Vec3::ZERO;
     let mut mesh = match kind {
         "box" => {
             if idx + 3 > tokens.len() {
@@ -251,7 +253,8 @@ fn parse_prim(
                 segs = parse_f(tokens[idx], line)? as usize;
                 idx += 1;
             }
-            sculta_core::primitives::make_arc_tube(c, rx, rz, a0, a1, r, segs, 12, op_id)
+            arc_center = c;
+            sculta_core::primitives::make_arc_tube(Vec3::ZERO, rx, rz, a0, a1, r, segs, 12, op_id)
                 .map_err(|e| format!("line {line}: {e}"))?
         }
         "tube" => {
@@ -365,6 +368,7 @@ fn parse_prim(
     if let Some(r) = rot_opt {
         mesh.rotate_deg(r.x, r.y, r.z);
     }
+    mesh.translate(arc_center);
     if let Some(z0) = z0_opt {
         let bb = mesh.aabb();
         if bb.is_valid() {
