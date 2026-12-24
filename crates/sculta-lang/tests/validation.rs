@@ -1,5 +1,5 @@
 //! Input validation of both dialects: nothing the user typed may be dropped silently.
-use sculta_core::Scene;
+use sculta_core::{MeshInvariants, Scene};
 use sculta_lang::{eval_script, Dialect};
 
 fn pipe_err(src: &str) -> String {
