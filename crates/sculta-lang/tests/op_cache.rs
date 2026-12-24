@@ -55,3 +55,18 @@ fn a_full_cache_evicts_and_stays_correct() {
         assert!(state(&mut plain) == state(&mut cached), "radius {r}");
     }
 }
+
+#[test]
+fn a_repeated_operation_drops_custom_normals_again() {
+    let mut plain = Scene::new();
+    let mut cached = Scene::new();
+    cached.enable_op_cache(64 << 20);
+    let src = "p = card(1, 2) | normals(\"up\") | deform(\"noise\", amount=0.05, scale=1)";
+    for run in 0..2 {
+        for scene in [&mut plain, &mut cached] {
+            eval_script(scene, Dialect::Pipe, src).expect("valid script");
+            assert!(!scene.get_part("p").expect("part").has_custom_normals(), "run {run}");
+        }
+        assert!(state(&mut plain) == state(&mut cached), "run {run}");
+    }
+}

@@ -418,9 +418,12 @@ section(flange, 0.0)
   const mmSvg = join(tmp, "mm.svg");
   const mmOut = execFileSync(
     process.execPath,
-    [cli, "eval", "--strict", "--unit", "mm", "--draw", mmSvg],
+    [cli, "eval", "--strict", "--unit", "mm", "--draw", mmSvg, "--draw", join(tmp, "mm2.svg"), "--render", cliPng, "--render", join(tmp, "cli2.png")],
     { input: "p = box(100, 50, 20)\n", encoding: "utf-8" }
   );
+  for (const [first, second] of [[mmSvg, "mm2.svg"], [cliPng, "cli2.png"]]) {
+    assert.deepEqual(readFileSync(join(tmp, second)), readFileSync(first), "a repeated picture flag writes every file");
+  }
   assert.ok(mmOut.includes("unit=mm"), mmOut);
   const mmSvgText = readFileSync(mmSvg, "utf-8");
   assert.ok(mmSvgText.includes("100.000 mm") && mmSvgText.includes("mm^3"), "SVG labels reflect --unit mm");

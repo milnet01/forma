@@ -6851,7 +6851,10 @@ fn boolean_op_unchecked_core(
             // triangle; where the two meet badly, plane-split everything (and keep doing so for
             // the global retries below).
             prep_a.arrangement = false;
-            (r, b0) = global_exact(&mut prep_a, b_ref)?;
+            // A retry that takes too much work leaves the result at hand, here and below.
+            if let Ok(retry) = global_exact(&mut prep_a, b_ref) {
+                (r, b0) = retry;
+            }
         }
         // A mesh edge can graze a box face's internal diagonal (#455, #805).
         // Retry with opposite box diagonals before perturbation moves the requested cut planes.
@@ -6859,7 +6862,7 @@ fn boolean_op_unchecked_core(
             if let Some(alt) = boxes::alternate_diagonals(b_ref) {
                 for use_arr in [arrangement, false] {
                     prep_a.arrangement = use_arr;
-                    let (candidate, bad) = global_exact(&mut prep_a, &alt)?;
+                    let Ok((candidate, bad)) = global_exact(&mut prep_a, &alt) else { break };
                     if bad == 0 && !candidate.faces.is_empty() {
                         r = candidate;
                         b0 = 0;
@@ -6948,7 +6951,12 @@ fn boolean_op_unchecked_core(
     let mut best_moved: Option<ToolNudge> = None;
     for k in 0..TOOL_PERTURBATIONS.len() {
         perturb_tool(b_ref, k, &mut bp, norm);
-        let (cand, mut bad) = prep_a.run(&bp, op, tag_str.as_deref(), op_id)?;
+        let (cand, mut bad) = match prep_a.run(&bp, op, tag_str.as_deref(), op_id) {
+            Ok(tried) => tried,
+            // With no result at all to fall back on, say why.
+            Err(e) if best.faces.is_empty() => return Err(e),
+            Err(_) => break,
+        };
         if bad == 0 && !cand.faces.is_empty() {
             bad = pinched_vertex_count(&cand, None);
         }

@@ -1904,31 +1904,28 @@ impl PolyMesh {
         idx
     }
 
-    /// Takes the cylinder off every closed ring of walls that has one of the `sides` counts.
+    /// Takes the cylinder off every run of upright walls that `is_side(radius, width)` calls sides
+    /// of a polygon.
     ///
     /// An extruded outline whose corners lie on a circle is tagged as a cylinder, and a cut or an
-    /// export then rounds it. That is wrong for an outline drawn as a polygon. The walls of an
-    /// open arc keep their cylinder.
-    pub fn flatten_polygon_walls(&mut self, sides: &std::collections::BTreeSet<usize>) {
-        if sides.is_empty() {
-            return;
-        }
-        let mut walls: std::collections::BTreeMap<u32, Vec<usize>> = std::collections::BTreeMap::new();
-        for (fi, f) in self.faces.iter().enumerate() {
-            if let Some(sr) = f.surface {
-                if matches!(self.surfaces.get(sr.id as usize), Some(crate::analytic::AnalyticSurface::Cylinder { .. })) {
-                    walls.entry(sr.id).or_default().push(fi);
-                }
+    /// export then rounds it. That is wrong for an outline drawn as a polygon. One matching wall is
+    /// enough: where the polygon was cut in 2D, the walls at the cut are narrower.
+    pub fn flatten_polygon_walls(&mut self, is_side: impl Fn(f64, f64) -> bool) {
+        let mut flat: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
+        for f in &self.faces {
+            let Some(id) = f.surface.map(|sr| sr.id).filter(|id| !flat.contains(id)) else { continue };
+            let Some(&crate::analytic::AnalyticSurface::Cylinder { radius, .. }) = self.surfaces.get(id as usize) else {
+                continue;
+            };
+            let first = self.verts[f.verts[0]];
+            let width = f.verts.iter().map(|&v| (self.verts[v].x - first.x).hypot(self.verts[v].y - first.y));
+            if is_side(radius, width.fold(0.0, f64::max)) {
+                flat.insert(id);
             }
         }
-        for faces in walls.into_values().filter(|faces| sides.contains(&faces.len())) {
-            let corners: std::collections::BTreeSet<usize> =
-                faces.iter().flat_map(|&fi| self.faces[fi].verts.iter().copied()).collect();
-            // A closed ring shares both ends; an open arc has one more pair of corners.
-            if corners.len() == 2 * faces.len() {
-                for fi in faces {
-                    self.faces[fi].surface = None;
-                }
+        for f in &mut self.faces {
+            if f.surface.is_some_and(|sr| flat.contains(&sr.id)) {
+                f.surface = None;
             }
         }
     }

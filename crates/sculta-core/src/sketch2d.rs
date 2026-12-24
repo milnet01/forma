@@ -735,7 +735,7 @@ fn project_pt_on_seg_param(p: Pt2, a: Pt2, b: Pt2, eps: f64) -> Option<f64> {
 }
 
 /// The most steps that finding or sorting the crossings of 2D edges may take: some seconds.
-const MAX_ARRANGEMENT_STEPS: usize = 4_000_000_000;
+const MAX_ARRANGEMENT_STEPS: u64 = 4_000_000_000;
 
 /// The most places where 2D edges may meet.
 const MAX_ARRANGEMENT_SPLITS: usize = 1_000_000;
@@ -755,7 +755,7 @@ fn extract_arrangement_loops(
         return Ok(Vec::new());
     }
     let too_many = || Err("2D shape is too complex: too many edges, or edges that cross".to_string());
-    if raw_segs.len().saturating_mul(raw_segs.len()) / 2 > MAX_ARRANGEMENT_STEPS {
+    if (raw_segs.len() as u64).saturating_mul(raw_segs.len() as u64) / 2 > MAX_ARRANGEMENT_STEPS {
         return too_many();
     }
     let mut min_x = f64::INFINITY;
@@ -863,7 +863,7 @@ fn extract_arrangement_loops(
 
     // 3. Classify each atomic edge by probing left and right of its midpoint.
     //    Keep directed edge (u -> v) when left is INSIDE and right is OUTSIDE.
-    if undir_edges.len().saturating_mul(2 * n) > MAX_ARRANGEMENT_STEPS {
+    if (undir_edges.len() as u64).saturating_mul(2 * n as u64) > MAX_ARRANGEMENT_STEPS {
         return too_many();
     }
     let mut dir_edges: Vec<(usize, usize)> = Vec::new();

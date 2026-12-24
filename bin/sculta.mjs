@@ -129,12 +129,6 @@ function printHelp() {
 
 class UsageError extends Error {}
 
-// Each picture is written to a single file, so a repeated flag would otherwise drop the earlier path silently.
-function setPathOnce(prev, flag, val) {
-  if (prev !== null) usageErr(`${flag} given more than once ('${prev}' and '${val}'); each picture takes one path`);
-  return val;
-}
-
 function usageErr(msg) {
   throw new UsageError(msg);
 }
@@ -319,8 +313,8 @@ async function main() {
   let pivot = null;
   let smoothDeg = null;
   const outPaths = [];
-  let renderPath = null;
-  let drawPath = null;
+  const renderPaths = [];
+  const drawPaths = [];
   let renderSize = 512;
   let renderView = "quad";
   let inFile = null;
@@ -343,8 +337,8 @@ async function main() {
       unit = requireVal(args, i++, a, "value (m|cm|mm|um|in|ft)");
     } else if (a === "--out" || a === "-o") {
       const val = requireVal(args, i++, a, "output path");
-      if (cmd === "render") renderPath = setPathOnce(renderPath, "--out", val);
-      else if (cmd === "draw") drawPath = setPathOnce(drawPath, "--out", val);
+      if (cmd === "render") renderPaths.push(val);
+      else if (cmd === "draw") drawPaths.push(val);
       else {
         for (const part of val.split(",")) {
           const trimmed = part.trim();
@@ -353,9 +347,9 @@ async function main() {
         }
       }
     } else if (a === "--render") {
-      renderPath = setPathOnce(renderPath, a, requireVal(args, i++, a, "PNG path"));
+      renderPaths.push(requireVal(args, i++, a, "PNG path"));
     } else if (a === "--draw") {
-      drawPath = setPathOnce(drawPath, a, requireVal(args, i++, a, "SVG path"));
+      drawPaths.push(requireVal(args, i++, a, "SVG path"));
     } else if (a === "--size") {
       const raw = requireVal(args, i++, a, "positive pixel integer");
       const parsed = Number.parseInt(raw, 10);
@@ -403,18 +397,18 @@ async function main() {
   }
 
   if (inFile === "") usageErr("empty input path (use - for stdin)");
-  if (cmd === "render" && !renderPath) {
+  if (cmd === "render" && renderPaths.length === 0) {
     usageErr("'sculta render' requires '--out preview.png'");
   }
-  if (cmd === "draw" && !drawPath) {
+  if (cmd === "draw" && drawPaths.length === 0) {
     usageErr("'sculta draw' requires '--out blueprint.svg'");
   }
   // The render path always gets PNG bytes and the draw path always gets SVG, whatever the file is called.
   const requireExt = (flag, p, ext) => {
     if (extname(p).toLowerCase() !== `.${ext}`) usageErr(`${flag} expects a .${ext} path (got '${p}')`);
   };
-  if (renderPath) requireExt(cmd === "render" ? "--out" : "--render", renderPath, "png");
-  if (drawPath) requireExt(cmd === "draw" ? "--out" : "--draw", drawPath, "svg");
+  for (const p of renderPaths) requireExt(cmd === "render" ? "--out" : "--render", p, "png");
+  for (const p of drawPaths) requireExt(cmd === "draw" ? "--out" : "--draw", p, "svg");
 
   let session;
   let obs;
@@ -457,7 +451,7 @@ async function main() {
     const instMatch = /\binsts=(\d+)/.exec(obs.text ?? "");
     const instCount = Number(sync.instances ?? (instMatch ? Number.parseInt(instMatch[1], 10) : 0));
     const totalObjs = partCount + instCount;
-    const wroteAny = outPaths.length > 0 || Boolean(renderPath || drawPath);
+    const wroteAny = outPaths.length + renderPaths.length + drawPaths.length > 0;
     if (!exportScene && wroteAny && partCount > 0 && totalObjs > 1) {
       const last = sync.last_part || "last";
       const omitted = Array.isArray(sync.omitted_parts) ? sync.omitted_parts : [];
@@ -479,7 +473,7 @@ async function main() {
       }
     }
 
-    if (renderPath) outPaths.push(renderPath);
+    outPaths.push(...renderPaths);
     // Render PNG bytes before writing any file so an invalid --view never clobbers earlier outputs (#842).
     let pngBytes;
     if (outPaths.some((p) => extname(p).replace(/^\./, "").toLowerCase() === "png")) {
@@ -498,9 +492,9 @@ async function main() {
         else await writeFile(outPath, bytes);
       }
     }
-    if (drawPath) {
+    if (drawPaths.length > 0) {
       const svgData = exportScene ? session.exportSceneSvg() : session.exportBytes("svg");
-      await writeFile(drawPath, svgData);
+      for (const p of drawPaths) await writeFile(p, svgData);
     }
 
     const lintRep = critique ? session.lint({ includeRawBox, profile: lintProfile }) : null;

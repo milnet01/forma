@@ -1334,7 +1334,7 @@ fn keeps_custom_normals(op_name: &str) -> bool {
         "normals" | "add" | "union" | "move" | "translate" | "rot" | "rotate" | "scale" | "align_z0"
             | "align" | "on" | "place_on" | "mirror" | "pattern_linear" | "array" | "pattern_radial"
             | "radial" | "mat" | "material" | "color" | "vcolor" | "bake_color" | "unwrap" | "uv"
-            | "tangents" | "decal_anchor" | "anchor" | "pivot" | "group"
+            | "tangents" | "decal_anchor" | "anchor" | "pivot" | "group" | "intent" | "merge" | "box_uv"
     )
 }
 
@@ -1682,6 +1682,48 @@ struct NameOnlyMaterial {
 
 const MAX_INCLUDE_DEPTH: usize = 16;
 
+/// Regular polygons, by the radius of the circle through their corners and their number of sides.
+#[derive(Default)]
+struct Polygons(std::collections::BTreeSet<(u64, usize)>);
+
+impl Polygons {
+    fn add(&mut self, sides: usize, radius: f64) {
+        // The bits of positive numbers sort as the numbers do.
+        self.0.insert((radius.to_bits(), sides));
+    }
+
+    fn has(&self, sides: usize, radius: f64) -> bool {
+        let (lo, hi) = (radius * (1.0 - 1e-5), radius * (1.0 + 1e-5));
+        lo > 0.0 && self.0.range((lo.to_bits(), 0)..=(hi.to_bits(), usize::MAX)).any(|&(_, n)| n == sides)
+    }
+
+    /// Whether a wall this wide, with its corners on a circle of `radius`, is a side of one of them.
+    fn has_wall(&self, radius: f64, width: f64) -> bool {
+        let sides = std::f64::consts::PI / (width / (2.0 * radius)).min(1.0).asin();
+        let whole = sides.round();
+        (sides - whole).abs() < 1e-4 * whole && self.has(whole as usize, radius)
+    }
+
+    fn has_outline(&self, outline: &[(f64, f64)]) -> bool {
+        regular_outline(outline).is_some_and(|(n, r)| self.has(n, r))
+    }
+}
+
+/// The sides and radius of an outline whose corners all lie as far from its middle and as far apart.
+fn regular_outline(outline: &[(f64, f64)]) -> Option<(usize, f64)> {
+    let n = outline.len();
+    let sum = outline.iter().fold((0.0, 0.0), |s, p| (s.0 + p.0, s.1 + p.1));
+    let (x, y) = (sum.0 / n as f64, sum.1 / n as f64);
+    let r = outline.first().map(|p| (p.0 - x).hypot(p.1 - y))?;
+    let side = 2.0 * r * (std::f64::consts::PI / n as f64).sin();
+    let even = |len: f64, want: f64| (len - want).abs() <= 1e-6 * r;
+    let regular = (0..n).all(|i| {
+        let (p, q) = (outline[i], outline[(i + 1) % n]);
+        even((p.0 - x).hypot(p.1 - y), r) && even((q.0 - p.0).hypot(q.1 - p.1), side)
+    });
+    (n >= 3 && r > 0.0 && regular).then_some((n, r))
+}
+
 struct Parser<'a> {
     toks: Arc<[(Tok, usize)]>,
     pos: usize,
@@ -1692,8 +1734,8 @@ struct Parser<'a> {
     list_faces: usize,
     /// Values held now (see `MAX_HELD_VALUES`).
     held_values: usize,
-    /// Side counts of the `regpoly2d` outlines made so far: extruded, their sides stay flat.
-    polygon_sides: std::collections::BTreeSet<usize>,
+    /// The `regpoly2d` outlines made so far: extruded, their sides stay flat.
+    polygons: Polygons,
     join_bytes_left: usize,
     macro_depth: usize,
     macro_calls: usize,
@@ -5149,7 +5191,8 @@ impl<'a> Parser<'a> {
                     get_num_any(6, &["segs", "segments", "arc_segs"], Some(16.0))?,
                     &ctx,
                 )?;
-                warn_if_clamped(self.scene, "arc_tube", "segs", segs, 4, 128);
+                let most = if self.scene.chord_tol().is_some() { MAX_ARC_TUBE_POINTS - 1 } else { 128 };
+                warn_if_clamped(self.scene, "arc_tube", "segs", segs, 4, most);
                 let (segs, sides) =
                     resolve_arc_tube_segs(self.scene, rx.abs().max(rz.abs()) + r, (end - start).abs(), r, segs);
                 arc_center = center;
@@ -5212,7 +5255,7 @@ impl<'a> Parser<'a> {
                 let mut mesh =
                     sculta_core::sketch2d::extrude_loops_2d(&loops, &holes_kw(&kw, &ctx)?, z0, z1, op_id)
                         .map_err(|e| format!("{ctx}: {e}"))?;
-                mesh.flatten_polygon_walls(&self.polygon_sides);
+                mesh.flatten_polygon_walls(|r, width| self.polygons.has_wall(r, width));
                 mesh
             }
             "poly2d" => {
@@ -6342,8 +6385,11 @@ impl<'a> Parser<'a> {
                 let n = whole_count(get_num_any(0, &["n", "sides"], None)?, ctx)?;
                 let r = get_num_any(1, &["r", "radius"], None)?;
                 let rot = get_num_any(2, &["rot", "rotate"], Some(0.0))?;
-                self.polygon_sides.insert(n);
-                sculta_core::sketch2d::regpoly_2d(n, r, at, rot)
+                let outline = sculta_core::sketch2d::regpoly_2d(n, r, at, rot);
+                if outline.is_ok() {
+                    self.polygons.add(n, r);
+                }
+                outline
             }
         }
         .map_err(|e| format!("{ctx}: {e}"))?;
@@ -6447,6 +6493,12 @@ impl<'a> Parser<'a> {
                 )?;
                 let out = sculta_core::sketch2d::offset_region_2d(&region_a, d, join, segs)
                     .map_err(|e| format!("{ctx}: {e}"))?;
+                // A polygon made larger or smaller is still one.
+                if region_a.iter().any(|l| self.polygons.has_outline(l)) {
+                    for (n, r) in out.iter().filter_map(|l| regular_outline(l)) {
+                        self.polygons.add(n, r);
+                    }
+                }
                 Ok(region_2d_to_val(out))
             }
             "union2d" | "cut2d" | "intersect2d" => {
@@ -6480,7 +6532,7 @@ impl<'a> Parser<'a> {
                     sculta_core::sketch2d::extrude_loops_2d(&loops, &holes, z0, z1, op_id)
                 }
                 .map_err(|e| format!("{ctx}: {e}"))?;
-                mesh.flatten_polygon_walls(&self.polygon_sides);
+                mesh.flatten_polygon_walls(|r, width| self.polygons.has_wall(r, width));
                 if let Some(rot) = kw.get_any(&["rot", "rotate"]) {
                     let rv = rot.as_vec3(&ctx)?;
                     mesh.rotate_deg(rv.x, rv.y, rv.z);
@@ -6650,6 +6702,10 @@ impl<'a> Parser<'a> {
             }
         })
         .map_err(|err| attach_topic_usage_hint(op_name, err))?;
+        // Before the result is stored, so that a cache hit has neither the normals nor a missing note.
+        if had_normals && !keeps_custom_normals(op_name) {
+            self.scene.drop_custom_normals(&mut res.0, &format!("line {line}: {op_name}()"));
+        }
         if !events.is_empty() {
             let context = format!("line {line}: | {op_name}()");
             let target = self.current_target.as_deref().unwrap_or("result");
@@ -6668,9 +6724,6 @@ impl<'a> Parser<'a> {
             }
         } else if let Some(key) = key {
             self.scene.store_op(key, &mark, &res);
-        }
-        if had_normals && !keeps_custom_normals(op_name) {
-            self.scene.drop_custom_normals(&mut res.0, &format!("line {line}: {op_name}()"));
         }
         Ok(res)
     }
@@ -8430,7 +8483,7 @@ pub(crate) fn eval_pipe_inner(scene: &mut Scene, src: &str) -> Result<(), crate:
         comp_steps: 0,
         list_faces: 0,
         held_values: vars.len(),
-        polygon_sides: std::collections::BTreeSet::new(),
+        polygons: Polygons::default(),
         join_bytes_left: MAX_JOIN_BYTES,
         macro_depth: 0,
         macro_calls: 0,

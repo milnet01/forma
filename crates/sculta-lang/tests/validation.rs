@@ -1873,11 +1873,62 @@ fn a_slot_in_a_many_sided_prism_removes_only_the_slot() {
     }
 }
 
-#[test]
-fn a_circle_outline_still_cuts_as_a_cylinder() {
-    let mut s = Scene::new();
-    eval_script(&mut s, Dialect::Pipe, "a = circle2d(50, segs=32) | extrude2d(0, 10)").expect("disc");
-    let m = s.get_part("a").expect("part");
+fn round_walls(s: &Scene, part: &str) -> usize {
+    let m = s.get_part(part).expect("part");
     let is_round = |id: u32| matches!(m.surfaces[id as usize], sculta_core::analytic::AnalyticSurface::Cylinder { .. });
-    assert_eq!(m.faces.iter().filter(|f| f.surface.is_some_and(|sr| is_round(sr.id))).count(), 32);
+    m.faces.iter().filter(|f| f.surface.is_some_and(|sr| is_round(sr.id))).count()
+}
+
+#[test]
+fn a_polygon_leaves_a_circle_with_as_many_sides_round() {
+    let mut s = Scene::new();
+    let code = "a = regpoly2d(32, 5) | extrude2d(0, 1)\nb = circle2d(50, segs=32) | extrude2d(0, 10)\n\
+                c = regpoly2d(32, 5) | offset2d(1) | extrude2d(0, 1)";
+    eval_script(&mut s, Dialect::Pipe, code).expect("prism and disc");
+    assert_eq!((round_walls(&s, "a"), round_walls(&s, "b"), round_walls(&s, "c")), (0, 32, 0));
+}
+
+#[test]
+fn a_slot_in_a_notched_prism_removes_only_the_slot() {
+    let prism = "regpoly2d(16, 50, rot=11.25) | cut2d(rect2d(20, 20, at=(-50, 0))) | extrude2d(0, 10)";
+    let mut s = Scene::new();
+    let code = format!("a = {prism}\nb = {prism} | cut(box(0.4, 2, 30, at=(49.039264, 0, 5)))");
+    eval_script(&mut s, Dialect::Pipe, &code).expect("prism");
+    assert_eq!(round_walls(&s, "a"), 0);
+    let volume = |name: &str| s.get_part(name).expect("part").signed_volume();
+    let removed = volume("a") - volume("b");
+    assert!((removed - 4.0).abs() < 0.05, "removed {removed} of 4");
+}
+
+#[test]
+fn overlapping_holes_are_refused_among_many() {
+    let plate = |last: &str| {
+        format!("h = [circle2d(1, at=((i%20)*4-38, (i//20)*4-18)) for i in range(199)]\np = extrude2d(rect2d(100,100), 0, 1, holes=h + [{last}])")
+    };
+    let e = pipe_err(&plate("circle2d(1, at=(-37.5, -18))"));
+    assert!(e.contains("overlap"), "{e}");
+    let e = pipe_err(&plate("circle2d(1, at=(60, 0))"));
+    assert!(e.contains("not inside the outline"), "{e}");
+}
+
+#[test]
+fn a_label_keeps_the_normals_of_a_part() {
+    let mut s = Scene::new();
+    eval_script(&mut s, Dialect::Pipe, "a = card(1, 2) | normals(\"up\") | intent(\"sheet\")\nb = card(1, 2) | normals(\"up\") | box_uv()")
+        .expect("cards");
+    for name in ["a", "b"] {
+        assert!(s.get_part(name).expect("part").has_custom_normals(), "{name}");
+    }
+}
+
+#[test]
+fn an_arc_tube_warns_only_of_a_clamp_that_happens() {
+    let clamped = |code: &str| {
+        let mut s = Scene::new();
+        let obs = eval_script(&mut s, Dialect::Pipe, code).expect("tube");
+        obs.warnings.iter().any(|w| w.contains("clamped"))
+    };
+    let tube = "p = arc_tube(rx=5, rz=5, r=0.5, segs=200)";
+    assert!(clamped(tube));
+    assert!(!clamped(&format!("chord_tol(0.01)\n{tube}")));
 }

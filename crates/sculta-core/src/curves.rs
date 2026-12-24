@@ -706,9 +706,7 @@ pub fn check_extrude2d_holes(outer: &[Pt2], holes: &[Vec<Pt2>]) -> Result<(), St
 
 /// `check_extrude2d_holes`, calling `holes[i]` `names[i]` in its messages.
 pub(crate) fn check_named_holes(outer: &[Pt2], holes: &[Vec<Pt2>], names: &[String]) -> Result<(), String> {
-    let lens = || holes.iter().map(|h| h.len());
-    let work = lens().sum::<usize>().saturating_mul(outer.len() + lens().sum::<usize>());
-    if outer.len() < 3 || holes.len() > MAX_OUTLINE_HOLES || lens().any(|n| n < 3) || work > HOLE_CHECK_BUDGET {
+    if outer.len() < 3 || holes.len() > MAX_OUTLINE_HOLES || holes.iter().any(|h| h.len() < 3) {
         return Ok(());
     }
     let (mut lo, mut hi) = (outer[0], outer[0]);
@@ -718,6 +716,24 @@ pub(crate) fn check_named_holes(outer: &[Pt2], holes: &[Vec<Pt2>], names: &[Stri
     }
     let eps = 1e-9 * (hi.0 - lo.0).max(hi.1 - lo.1).max(1.0);
     let eps2 = eps * eps;
+    let boxes: Vec<(Pt2, Pt2)> = holes
+        .iter()
+        .map(|h| {
+            h.iter().fold((h[0], h[0]), |(lo, hi), p| ((lo.0.min(p.0), lo.1.min(p.1)), (hi.0.max(p.0), hi.1.max(p.1))))
+        })
+        .collect();
+    // Holes whose boxes are clear of each other can neither touch nor overlap.
+    let clear = |i: usize, j: usize| {
+        let ((a_lo, a_hi), (b_lo, b_hi)) = (boxes[i], boxes[j]);
+        a_lo.0 > b_hi.0 + eps || b_lo.0 > a_hi.0 + eps || a_lo.1 > b_hi.1 + eps || b_lo.1 > a_hi.1 + eps
+    };
+    let work = (0..holes.len()).fold(0usize, |sum, i| {
+        let near: usize = (0..i).filter(|&j| !clear(i, j)).map(|j| 2 * holes[j].len()).sum();
+        sum.saturating_add(holes[i].len().saturating_mul(outer.len() + near))
+    });
+    if work > HOLE_CHECK_BUDGET {
+        return Ok(());
+    }
     let not_inside = |i: usize| format!("extrude2d hole {} is not inside the outline (it crosses it or lies outside)", names[i]);
     for (i, h) in holes.iter().enumerate() {
         match loops_meet(h, outer, eps2) {
@@ -736,7 +752,7 @@ pub(crate) fn check_named_holes(outer: &[Pt2], holes: &[Vec<Pt2>], names: &[Stri
         if points_off(h, outer, eps2).any(|v| !inside_nonzero(v, outer)) {
             return Err(not_inside(i));
         }
-        for (j, g) in holes[..i].iter().enumerate() {
+        for (j, g) in holes[..i].iter().enumerate().filter(|&(j, _)| !clear(i, j)) {
             let (j, i) = (&names[j], &names[i]);
             let overlap =
                 || format!("extrude2d holes {j} and {i} overlap, or one lies inside the other; merge them into one hole");
