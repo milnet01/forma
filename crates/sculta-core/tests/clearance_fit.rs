@@ -314,6 +314,24 @@ fn analytic_gap_keeps_a_nearer_contact_that_is_not_the_bore_wall() {
 }
 
 #[test]
+fn analytic_clearance_sees_contact_on_the_flat_of_a_tight_shaft() {
+    // A shaft 0.1 smaller than its bore, with a flat at x = 9, and a lug that reaches in to it.
+    let mut flat = make_box(4.0, 30.0, 60.0, 4);
+    flat.translate(Vec3::new(11.0, 0.0, 0.0));
+    let shaft = boolean_op(&make_cylinder(9.9, 40.0, 32, 3), &flat, BoolOp::Difference, None, 16).unwrap();
+    let lugged = |reach: f64| {
+        let mut lug = make_box(3.0, 1.0, 2.0, 5);
+        lug.translate(Vec3::new(reach + 1.5, 0.0, 0.0));
+        boolean_op(&bored_plate(), &lug, BoolOp::Union, None, 17).unwrap()
+    };
+    let hit = clearance_analytic(&lugged(8.95), &shaft);
+    assert_eq!(hit.source, ClearanceSource::Analytic);
+    assert!(hit.intersecting, "the lug is 0.05 inside the flat: {hit:?}");
+    let gap = analytic_gap(&lugged(9.04), &shaft);
+    assert!((gap - 0.04).abs() < 1e-9, "{gap}, expected 0.04");
+}
+
+#[test]
 fn analytic_gap_of_parts_with_many_faces_is_quick() {
     // About 140,000 triangles a side: every pair of them is minutes of work.
     let mut plate = bored_plate();

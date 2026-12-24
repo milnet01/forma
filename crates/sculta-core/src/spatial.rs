@@ -8,6 +8,7 @@ use crate::bvh4::Bvh4;
 use crate::math::{Aabb, Vec3};
 use crate::mesh::PolyMesh;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::f64::consts::PI;
 
 /// Whether a clearance evaluation used exact analytic cylinder surfaces or fell back to mesh triangles.
@@ -997,21 +998,7 @@ pub fn clearance_analytic(a: &PolyMesh, b: &PolyMesh) -> AnalyticClearanceReport
                 m.shaft_radius > 0.99 * chord_clearance && chord_clearance > 1e-6 * scale;
             let shrunk_shaft: Option<PolyMesh> = if need_shrink {
                 let target_r = safe_r.max(0.5 * chord_clearance).max(1e-6 * scale);
-                let factor = (target_r / m.shaft_radius).clamp(0.01, 0.999);
-                let mut sm = shaft_mesh.clone();
-                let u = shaft_rec.axis;
-                let orig = shaft_rec.origin;
-                let r_tol = m.shaft_radius + 1e-4 * scale;
-                for p in &mut sm.verts {
-                    let d = *p - orig;
-                    let axial = u * d.dot(u);
-                    let radial = d - axial;
-                    let rl = radial.len();
-                    if rl > 1e-12 && rl <= r_tol {
-                        *p = orig + axial + radial * factor;
-                    }
-                }
-                Some(sm)
+                Some(shrink_round_wall(shaft_mesh, shaft_rec, target_r.min(0.999 * m.shaft_radius), 1e-4 * scale))
             } else {
                 None
             };
@@ -1081,6 +1068,47 @@ pub fn clearance_analytic(a: &PolyMesh, b: &PolyMesh) -> AnalyticClearanceReport
         closest_b: mesh_rep.closest_b,
         aabb_gap: mesh_rep.aabb_gap,
     }
+}
+
+/// `shaft_mesh` with its round outside brought in to radius `target_r`. What lies deeper stays where
+/// it is, and so does the plane of a flat or of a key's side: its corners on the round slide along it.
+fn shrink_round_wall(shaft_mesh: &PolyMesh, shaft: &AnalyticCylRecord, target_r: f64, tol: f64) -> PolyMesh {
+    let u = shaft.axis;
+    // The flat that each vertex is on; `None` where flats meet, as no slide keeps both.
+    let mut flat_at: HashMap<usize, Option<Vec3>> = HashMap::new();
+    for (fi, f) in shaft_mesh.faces.iter().enumerate() {
+        let round = f.surface.is_some_and(|sr| {
+            matches!(shaft_mesh.surfaces.get(sr.id as usize), Some(AnalyticSurface::Cylinder { .. }))
+        });
+        let n = shaft_mesh.face_normal(fi);
+        if round || n.dot(u).abs() >= 1e-6 {
+            continue;
+        }
+        for &vi in &f.verts {
+            let flat = flat_at.entry(vi).or_insert(Some(n));
+            if flat.is_some_and(|other| other.dot(n) < 1.0 - 1e-9) {
+                *flat = None;
+            }
+        }
+    }
+    let mut out = shaft_mesh.clone();
+    for (vi, p) in out.verts.iter_mut().enumerate() {
+        let d = *p - shaft.origin;
+        let axial = u * d.dot(u);
+        let radial = d - axial;
+        let r = radial.len();
+        if r <= target_r || r > shaft.radius + tol {
+            continue;
+        }
+        let slid = flat_at.get(&vi).copied().flatten().and_then(|n| {
+            let across = n * radial.dot(n);
+            let along = radial - across;
+            let room = target_r * target_r - across.len_sq();
+            (room > 0.0 && along.len() > 1e-12).then(|| across + along * (room.sqrt() / along.len()))
+        });
+        *p = shaft.origin + axial + slid.unwrap_or(radial * (target_r / r));
+    }
+    out
 }
 
 /// Minimum surface distance between `bore_mesh` and `shaft_mesh`, up to `limit`, excluding the
