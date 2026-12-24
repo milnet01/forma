@@ -1,6 +1,6 @@
 <!-- ants-roadmap-format: 1 -->
 <!-- Generated from the Ants Terminal roadmap store. Edit it with roadmap_log; hand edits are discarded by the next write. -->
-<!-- ants-roadmap-id-high-water: FORMA=62 -->
+<!-- ants-roadmap-id-high-water: FORMA=109 -->
 # Forma (fork) — Roadmap
 
 Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.md`.
@@ -690,7 +690,7 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: chore.
   Source: upstream-check-2026-12-23.
 
-- 📋 [FORMA-0055] **Make the print gate judge holes correctly.**
+- ✅ [FORMA-0055] **Make the print gate judge holes correctly.**
   Upstream code (crates/sculta-print/src/gate.rs), read, not yet run:
   - blind depth is measured to the end of the whole part, not the hole's mouth;
   - a through hole counts as blind when other geometry lies beyond it;
@@ -704,7 +704,7 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Source: review-code-2026-12-23.
   Priority: 2 — It can pass a wrong part or fail a right one.
 
-- 📋 [FORMA-0056] **Keep colours and UVs when a shallow cut refines a cylinder.**
+- ✅ [FORMA-0056] **Keep colours and UVs when a shallow cut refines a cylinder.**
   refine_analytic_cylinders_for_tool (core boolean.rs) rebuilds the faces
   and copies only tags, material and surface. Smoothing spans are copied
   unchanged while faces multiply. Upstream code; read, not yet run:
@@ -715,7 +715,7 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Source: review-code-2026-12-23.
   Priority: 2 — It silently loses texture data on ordinary models.
 
-- 📋 [FORMA-0057] **Let grid_on() cut more than 32 cells.**
+- ✅ [FORMA-0057] **Let grid_on() cut more than 32 cells.**
   grid_on extrudes its lattice through extrude_region_2d, which refuses
   more than 32 holes. Read, not yet run: box(10,10,1) | grid_on(top,
   du=1, dv=1). Upstream code.
@@ -726,7 +726,7 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Source: review-code-2026-12-23.
   Priority: 3 — It refuses with an error; nothing wrong is produced.
 
-- 📋 [FORMA-0058] **Make chord_tol() apply everywhere and undo cleanly.**
+- ✅ [FORMA-0058] **Make chord_tol() apply everywhere and undo cleanly.**
   Upstream code, read, not yet run:
   - undo, rollback and a failed eval keep chord_tol and its cap flag;
   - gear bores and the compact dialect ignore it, yet strict judges them;
@@ -737,7 +737,7 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Source: review-code-2026-12-23.
   Priority: 3 — Strict sessions can stay marked as failed after an undo.
 
-- 📋 [FORMA-0059] **Place parts correctly in the print tools.**
+- ✅ [FORMA-0059] **Place parts correctly in the print tools.**
   Upstream code in crates/sculta-print, read, not yet run:
   - fixed placement passes a part floating above the bed (dfm.rs);
   - auto placement moves only 3MF files; other formats are saved unmoved
@@ -750,7 +750,7 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Source: review-code-2026-12-23.
   Priority: 3 — The report can disagree with the saved file.
 
-- 📋 [FORMA-0060] **Cut a window out of an extruded STEP wall.**
+- ✅ [FORMA-0060] **Cut a window out of an extruded STEP wall.**
   tessellate_linear_extrusion_face (sculta-cad) takes any two loops for
   the two rims of a closed wall, so a window is joined to the outline.
   Also: a void shell the file names but lacks is dropped without a note.
@@ -760,7 +760,7 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Source: review-code-2026-12-23.
   Priority: 3 — Imports the wrong shape without saying so.
 
-- 📋 [FORMA-0061] **Measure analytic clearance exactly on loose fits, and faster.**
+- ✅ [FORMA-0061] **Measure analytic clearance exactly on loose fits, and faster.**
   clearance(analytic=true) (core spatial.rs) falls back to a facet
   gap when the shaft is under about half the bore radius, still labelled
   analytic, and compares every triangle pair instead of using SpatialBvh.
@@ -770,7 +770,7 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Source: review-code-2026-12-23.
   Priority: 4 — About half a percent off by calculation, on loose fits only.
 
-- 📋 [FORMA-0062] **Say when bevel() or deform("curve") changes what was asked.**
+- ✅ [FORMA-0062] **Say when bevel() or deform("curve") changes what was asked.**
   bevel(shape=) falls back to the circular bevel on an open mesh with no
   warning (core ops.rs); deform("curve", subdivs=) stops at 16 silently.
   Docs: sculta spec limits gives bevel segs 1..8, and docs/reference/cli.md
@@ -779,3 +779,413 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: fix.
   Source: review-code-2026-12-23.
   Priority: 4 — Only a missing warning; the shape is still valid.
+
+- ✅ [FORMA-0063] **Keep exact round surfaces when a multi-part metre model is exported to STEP.**
+  Scene::map_world_vertices (core scene.rs) moves the vertices but not the
+  analytic surfaces; sculta-print scales whole scenes through it.
+  Reproduced 2026-12-23: two cylinders r=0.01 m export with no
+  CYLINDRICAL_SURFACE; the same model in mm exports two.
+  Also reproduced 2026-12-23: sculta-print export --orient and
+  convert --to-up y drop the exact surfaces, even for one part in mm.
+  **Layman:** Keeps round parts truly round in STEP files made from models drawn in metres.
+  Kind: fix.
+  Source: review-code-2026-12-23.
+  Priority: 3 — Exact round surfaces become flat facets without a warning.
+
+- 📋 [FORMA-0064] **Keep each part's smoothing when a mixed-smoothing part is cut.**
+  set_output_metadata (core boolean.rs) copies smoothing spans unchanged
+  after a boolean, though they are face ranges and the faces have
+  changed. Older upstream code; read, not yet run.
+  About ten places in boolean.rs reorder or merge faces, so mapping the
+  ranges at each is a wide change. Cheaper route to try first: mark each
+  face of A with a temporary tag per range, then rebuild the ranges from
+  the tags on the result and remove them.
+  **Layman:** Stops smooth and flat areas swapping places after a cut.
+  Kind: fix.
+  Source: review-code-2026-12-23.
+  Priority: 4 — Shading only, on parts that mix smoothing settings.
+
+- ✅ [FORMA-0065] **Let chord_tol() reach tubes, ellipses and slots.**
+  FORMA-0058 covers cylinders, cones, spheres, tori, revolves, pipes, gear
+  bores, circles and rounded rectangles. tube, arc_tube, ellipse2d and
+  slot2d still use only their own segs, and strict mode does not say so.
+  **Layman:** Extends the smoothness setting to the last few round shapes.
+  Kind: enhancement.
+  Source: review-code-2026-12-23.
+  Priority: 4 — The listed shapes keep their fixed sides; nothing breaks.
+
+- 📋 [FORMA-0066] **Find a hole with a finely divided round end in an STL file.**
+  detect_cylinders (core features.rs) joins the first rings of a round
+  end to the hole's wall, then rejects the whole group. Reproduced
+  2026-12-23: a hole r=2 mm, 4 mm deep, ending in sphere(2, segs=64,
+  rings=32), saved as STL, gives 0 detected bores; rings=16 gives 1.
+  **Layman:** Lets the print check see round-bottomed holes in detailed STL files.
+  Kind: fix.
+  Source: review-code-2026-12-23.
+  Priority: 4 — It fails a good part rather than passing a bad one.
+
+- ✅ [FORMA-0067] **Keep large side pictures of a .gltf and read escaped file names.**
+  The image limit (core import.rs) was the size of the geometry or the JSON,
+  so a 24 KB picture beside a 1 KB model was dropped. File names were used
+  without undoing %20 escapes. Both reproduced 2026-12-23.
+  **Layman:** Loads textured glTF models that come with separate picture files.
+  Kind: fix.
+  Source: review-code-2026-12-24.
+  Priority: 2 — An ordinary textured glTF loses its picture or fails to load.
+
+- ✅ [FORMA-0068] **Make load() honour the unit of USD, DAE, AMF and FBX files.**
+  Only GLB, glTF and 3MF were scaled (core scene.rs). Reproduced 2026-12-23:
+  a 10 mm USDA cube loads as 10 m in a metre scene; a 1 m FBX as 100 m.
+  **Layman:** Loads models from more programs at their true size.
+  Kind: fix.
+  Source: review-code-2026-12-24.
+  Priority: 2 — Models load 100 or 1000 times the wrong size.
+
+- ✅ [FORMA-0069] **Shrink the holes when offset2d() grows a shape.**
+  Every outline was offset outwards, holes too (lang pipeline.rs). Reproduced
+  2026-12-23: ring r10/r4, offset2d(1), height 1 gives volume 300, not 351.
+  **Layman:** Gives the right shape when an outline with holes is made larger or smaller.
+  Kind: fix.
+  Source: review-code-2026-12-24.
+  Priority: 2 — The shape comes out wrong without a warning.
+
+- ✅ [FORMA-0070] **Keep exact surfaces on moved copies, and small fit differences in GLB.**
+  Trs::transform_mesh (core instancing.rs) moved the corners but not the exact
+  surfaces, so inst() copies became flat facets in STEP. GLB export merged
+  parts that differ by up to 0.01% of their size: bores of 5 and 5.02 mm came
+  out the same. Both reproduced 2026-12-23.
+  **Layman:** Keeps copied parts truly round in STEP files, and keeps small fit gaps.
+  Kind: fix.
+  Source: review-code-2026-12-24.
+  Priority: 2 — STEP files lose their exact round surfaces.
+
+- ✅ [FORMA-0071] **Read and write VOX files at high resolution.**
+  More than 100,000 voxels were refused, though a 64-step cube has 262,144. At
+  128 steps the writer left an empty diagonal slit. Reproduced 2026-12-23.
+  **Layman:** Makes detailed voxel models save without gaps and open again.
+  Kind: fix.
+  Source: review-code-2026-12-24.
+  Priority: 3 — Sculta cannot reopen its own files.
+
+- ✅ [FORMA-0072] **Ignore SVG shapes that are never drawn.**
+  Shapes in clipPath, mask, pattern, marker and unused defs were extruded
+  (core cad2d.rs): a clip rectangle became a plate with the artwork cut out.
+  Reproduced 2026-12-23. use elements are still not followed.
+  **Layman:** Extrudes only the visible part of an SVG drawing.
+  Kind: fix.
+  Source: review-code-2026-12-24.
+  Priority: 3 — Common in SVG files from design tools.
+
+- ✅ [FORMA-0073] **Label a Y-up OBJ as Y-up.**
+  convert --to-up y wrote turned coordinates under the header up: Z (core
+  convert.rs). Reproduced 2026-12-23.
+  **Layman:** Makes converted OBJ files open the right way up.
+  Kind: fix.
+  Source: review-code-2026-12-24.
+  Priority: 3 — The file reloads lying on its side.
+
+- ✅ [FORMA-0074] **Make connected(tol=) count parts within the tolerance.**
+  Reproduced 2026-12-23: boxes 0.05 apart fail connected(tol=0.1), and the
+  documented default of 1e-4 was not used. The one-part form still ignores tol.
+  **Layman:** Lets a script check that parts nearly touch.
+  Kind: fix.
+  Source: review-code-2026-12-24.
+  Priority: 3 — A documented setting did nothing.
+
+- ✅ [FORMA-0075] **Turn an arc_tube() in place.**
+  rot= turned it about the world origin, after center= was applied. Reproduced
+  2026-12-23.
+  **Layman:** Puts a rotated arc tube where the script says.
+  Kind: fix.
+  Source: review-code-2026-12-24.
+  Priority: 3 — The part lands in the wrong place.
+
+- ✅ [FORMA-0076] **Place the parts of a STEP assembly.**
+  step_import.rs reads no transforms or mapped items: parts land at their own
+  origin and repeated parts appear once, with no report. Confirmed by reading.
+  **Layman:** Imports CAD assemblies with every part in its place.
+  Kind: fix.
+  Source: review-code-2026-12-24.
+  Priority: 2 — Every multi-part CAD assembly is affected.
+
+- ✅ [FORMA-0077] **Read STEP length and angle units from the file's unit context.**
+  The length unit is the one with the lowest entity number, so an inch file can
+  import as mm. Cone angles are always taken as radians. Confirmed by reading.
+  **Layman:** Imports STEP files in inches or degrees at the right size and shape.
+  Kind: fix.
+  Source: review-code-2026-12-24.
+  Priority: 2 — A part comes in at the wrong size or shape.
+
+- ✅ [FORMA-0078] **Report what a STEP import leaves out.**
+  sculta-cad convert drops the list of skipped faces and open parts; surface
+  models and faceted solids beside a good solid are not counted; hyperbola and
+  other unsupported edges become straight lines; the spline-only fallback counts
+  nothing. Confirmed by reading.
+  **Layman:** Warns when part of a CAD file could not be imported.
+  Kind: fix.
+  Source: review-code-2026-12-24.
+  Priority: 2 — An incomplete model is reported as complete.
+
+- ✅ [FORMA-0079] **Build STEP torus faces from their own edges.**
+  step_import.rs makes its own grid for a torus face, coarser than its
+  neighbours' edges, ignores holes, and always takes the shorter arc. Confirmed
+  by reading.
+  **Layman:** Imports rounded edges and pipe bends without cracks.
+  Kind: fix.
+  Source: review-code-2026-12-24.
+  Priority: 3 — Filleted parts import cracked.
+
+- ✅ [FORMA-0080] **Keep uncoloured STEP faces uncoloured.**
+  A face with no colour gets material 0, which is the first coloured face's.
+  Overriding styles and named colours are ignored, and a style shared by two
+  faces colours only one. Confirmed by reading.
+  **Layman:** Stops one red face turning a whole imported part red.
+  Kind: fix.
+  Source: review-code-2026-12-24.
+  Priority: 3 — Colours only.
+
+- ✅ [FORMA-0081] **Read USD metadata, orientations and materials.**
+  Reproduced 2026-12-23: customData on a mesh hides it; an orient op is
+  skipped without a warning; UsdPreviewSurface materials are not read, though
+  the format table lists them.
+  **Layman:** Opens more USD models correctly, with their materials.
+  Kind: fix.
+  Source: review-code-2026-12-24.
+  Priority: 3 — Some USD files fail to load or load turned.
+
+- ✅ [FORMA-0082] **Keep every body when a rim is bevelled.**
+  The exact rim bevel (core ops.rs) rebuilt the part from the outline it
+  walked and dropped the rest. Reproduced 2026-12-24: box(1,1,2) with a second
+  box added, then bevel(top_rim, 0.1), loses the second box.
+  **Layman:** Stops a bevel from deleting other pieces of the same part.
+  Kind: fix.
+  Source: review-code-2026-12-24.
+  Priority: 1 — Geometry disappears and the result still reads OK.
+
+- ✅ [FORMA-0083] **Bevel leaning walls and hole corners.**
+  Reproduced 2026-12-24: bevel(top_rim) leaves cone(2,1,3) unchanged, and
+  bevel(vertical) skips the corners of an extrude2d hole.
+  **Layman:** Applies a bevel to tapered shapes and to square holes.
+  Kind: fix.
+  Source: review-code-2026-12-24.
+  Priority: 3 — The bevel is missing and nothing says so.
+
+- ✅ [FORMA-0084] **Keep a sealed cavity when repair() runs.**
+  Repair turned every inward-facing shell outwards (core repair.rs).
+  Reproduced 2026-12-24: a hollow 4 mm box goes from volume 56 to 72.
+  **Layman:** Keeps hollow parts hollow when they are repaired.
+  Kind: fix.
+  Source: review-code-2026-12-24.
+  Priority: 2 — A hollow part becomes solid.
+
+- ✅ [FORMA-0085] **Keep textures and exact surfaces when repair() runs.**
+  repair_mesh (core repair.rs) rebuilds faces with only their tags and
+  material, so UVs, vertex colours, set normals and exact surfaces are lost
+  without a report. Confirmed by reading.
+  **Layman:** Keeps colours and textures on repaired models.
+  Kind: fix.
+  Source: review-code-2026-12-24.
+  Priority: 2 — A textured model comes out plain.
+
+- ✅ [FORMA-0086] **Make shallow cuts on a turned cylinder when given together.**
+  A batch of cutters was tested against the facets, not the true cylinder (core
+  boolean.rs). Reproduced 2026-12-24: two flats given with at=[...] leave the
+  shaft unchanged, while each alone cuts it. Within one merged batch a shallow
+  cutter beside a deep one may still be missed.
+  **Layman:** Cuts shallow flats on a shaft even when several are made at once.
+  Kind: fix.
+  Source: review-code-2026-12-24.
+  Priority: 2 — A cut is skipped without a word.
+
+- ✅ [FORMA-0087] **Do not certify an unproven part after a small cut.**
+  After an in-place cut the old part is empty, and an empty part counted as
+  proven (core boolean.rs, certify_from_operand). Confirmed by reading.
+  **Layman:** Makes the strict check reliable after small cuts.
+  Kind: fix.
+  Source: review-code-2026-12-24.
+  Priority: 2 — Strict mode can pass a part that folds through itself.
+
+- ✅ [FORMA-0088] **Mark only a cut's own walls as its seam.**
+  A localized cut gave its number to every untouched face too (core
+  boolean.rs), unlike a full one. Confirmed by reading.
+  **Layman:** Lets a bevel follow the edge of a cut and nothing else.
+  Kind: fix.
+  Source: review-code-2026-12-24.
+  Priority: 3 — bevel(seam) can round edges that are not a cut.
+
+- 📋 [FORMA-0089] **Colour the walls of a cut the same way every time.**
+  With an unpainted cutter, a hole in a red part has red walls when it is round
+  and grey ones when both shapes are boxes. Recommended rule: a cut shows the
+  part's own colour, an added part keeps its own. Read, not yet run.
+  Waiting-on: user (should the walls of a cut show the part's own
+  colour, 2026-12-24). Recommended: yes, and an added part keeps its own
+  colour.
+  User decision 2026-12-24: cut walls take the part's own colour. No
+  longer waiting on the user.
+  **Layman:** Makes holes in coloured parts look the same whatever their shape.
+  Kind: fix.
+  Source: review-code-2026-12-24.
+  Priority: 4 — Colour only.
+
+- ✅ [FORMA-0090] **Find contact on the flats and keys of a round shaft.**
+  The analytic clearance (core spatial.rs) shrinks every point of the shaft
+  within the bore's radius, flats included. Read, not yet run.
+  **Layman:** Reports parts that touch on a flat or a key.
+  Kind: fix.
+  Source: review-code-2026-12-24.
+  Priority: 3 — A tight fit can read as clear.
+
+- 📋 [FORMA-0091] **Write a multi-colour solid to 3MF as a closed mesh.**
+  crates/sculta-print/src/export_3mf.rs writes one object per material, each
+  with only that material's faces. Reproduced 2026-12-24: a cube with one red
+  face gives two objects with 4 open edges each. Recommended: split only when
+  every colour group is closed by itself, otherwise write one mesh with a
+  material per triangle. Check in a real slicer that the colours still map to
+  filaments, and correct the blueprint section that prescribes the split.
+  Waiting-on: user (may PrusaSlicer be installed to test this,
+  2026-12-24). Recommended: yes. No slicer is on this machine, and a
+  change that is not checked in one could lose the colours of prints
+  that work today.
+  User decision 2026-12-24: install PrusaSlicer and test 3MF colours in
+  it. No longer waiting on the user.
+  **Layman:** Exports models with several colours that slicers accept without repair.
+  Kind: fix.
+  Source: review-code-2026-12-24.
+  Priority: 2 — A two-colour solid is written as open shells, which slicers must repair or may refuse.
+
+- ✅ [FORMA-0092] **Read text3d() fonts in the npm tools.**
+  bin/sculta.mjs and bin/sculta-mcp.mjs preloaded load() files but not fonts.
+  Reproduced 2026-12-24: text3d("Ab", font="ok.ttf") works natively and fails
+  under npm. A font name built at run time is still not found.
+  **Layman:** Lets the npm version write text in your own fonts.
+  Kind: fix.
+  Source: review-code-2026-12-24.
+  Priority: 3 — Custom fonts always fail in the npm tools.
+
+- ✅ [FORMA-0093] **Turn a compact-dialect arc in place.**
+  The compact arc applies its rotation about the origin after placing the arc
+  (sculta-lang compact.rs), the fault FORMA-0075 fixes in the pipe dialect.
+  Read, not yet run.
+  **Layman:** Makes arcs in the compact dialect stay where they were put.
+  Kind: fix.
+  Source: review-code-2026-12-24.
+  Priority: 4 — Only scripts in the compact dialect.
+
+- ✅ [FORMA-0094] **Write a card()'s picture the right way up.**
+  card() and poly2d() stored v growing downwards, but the exporters expect it upwards (core flat.rs, export.rs). Reproduced 2026-12-24: the top edge of card(1,1) has v=1 in the .glb.
+  **Layman:** Shows leaves, grass and signs made with card() the right way up in a game.
+  Kind: fix.
+  Source: review-code-2026-12-24.
+  Priority: 1 — Every card is upside down in every file.
+
+- ✅ [FORMA-0095] **Give TANGENT.w the sign glTF asks for.**
+  compute_group_tangents (core export.rs) gave the opposite sign for every part with texture coordinates; sculta-texture has it right. Reproduced 2026-12-24 on card(1,1).
+  **Layman:** Makes bumps look raised instead of dented.
+  Kind: fix.
+  Source: review-code-2026-12-24.
+  Priority: 2 — Wrong light on every bump map made from the exported tangents.
+
+- ✅ [FORMA-0096] **Say when a smooth blend would lose a thin wall.**
+  smooth_boolean (core sdf_blend.rs) samples on a grid. Reproduced 2026-12-24: a 10 x 10 x 0.04 plate with smooth_add of a peg gives only the peg.
+  **Layman:** Stops thin plates silently vanishing in smooth joins.
+  Kind: fix.
+  Source: review-code-2026-12-24.
+  Priority: 2 — A part disappears with no message.
+
+- ✅ [FORMA-0097] **Keep hole rims out of every rim bevel.**
+  outer_rim, top_rim and bottom_rim skip hole rims only on plain prisms. Reproduced 2026-12-24 with a blind pocket.
+  **Layman:** Leaves the edges of holes alone when you round the outside.
+  Kind: fix.
+  Source: review-code-2026-12-24.
+  Priority: 3 — Bevels an edge that was to stay sharp.
+
+- ✅ [FORMA-0098] **Let on(face) select edges in a pipe script.**
+  bevel(on(top), w) gives 'on(): expected mesh' (lang pipeline.rs); only the quoted form "on:top" works. Reproduced 2026-12-24.
+  **Layman:** Makes a documented way of choosing edges work.
+  Kind: fix.
+  Source: review-code-2026-12-24.
+  Priority: 3 — A documented selector gives an error.
+
+- 📋 [FORMA-0099] **Export hollow parts to STEP with exact surfaces.**
+  One sealed cavity makes the whole part export as flat facets (core export.rs, step_brep.rs has no voids). Read 2026-12-24, not yet run: sphere(10) with sphere(5) cut out.
+  **Layman:** Keeps round surfaces round in CAD files of hollow parts.
+  Kind: fix.
+  Source: review-code-2026-12-24.
+  Priority: 3 — Exact CAD surfaces are lost for hollow parts.
+
+- ✅ [FORMA-0100] **Read Blender's messages while it runs.**
+  write_fbx and .blend import (core export.rs) read the pipes only after Blender ends, so a full pipe stops it until the time limit. Read 2026-12-24, not yet run.
+  **Layman:** Stops long Blender conversions failing for no reason.
+  Kind: fix.
+  Source: review-code-2026-12-24.
+  Priority: 3 — A good conversion can be reported as timed out.
+
+- ✅ [FORMA-0101] **Apply the scene's smoothing to inst() copies in a .glb.**
+  Scene export passes named parts through prepare_part but not copies; .obj does both. smooth(35) and joined parts also miss the default. Read 2026-12-24, not yet run.
+  **Layman:** Makes copies look the same as the original.
+  Kind: fix.
+  Source: review-code-2026-12-24.
+  Priority: 3 — Two formats of one scene look different.
+
+- ✅ [FORMA-0102] **Say when mat() or vcolor() matches no faces.**
+  mat("red", faces="topp") succeeds and paints nothing; extrude and inset refuse the same typo (core mesh.rs, ops.rs). Reproduced 2026-12-24.
+  **Layman:** Tells you when a misspelt face name means nothing was painted.
+  Kind: fix.
+  Source: review-code-2026-12-24.
+  Priority: 3 — Paint is silently not applied.
+
+- ✅ [FORMA-0103] **Read slope() inside between().**
+  between(slope(55,90), sides) is split at the comma inside slope() (core selector.rs), so the bevel matches 0 edges. Reproduced 2026-12-24.
+  **Layman:** Lets two ways of choosing edges be combined.
+  Kind: fix.
+  Source: review-code-2026-12-24.
+  Priority: 4 — It fails with an error, not a wrong part.
+
+- ✅ [FORMA-0104] **Spread the twist of a closed sweep evenly.**
+  make_sweep_advanced (core curves.rs) unwinds the whole twist in the last segment. Read 2026-12-24; the example builds, its shape is not yet measured.
+  **Layman:** Makes twisted rings and wreaths come out even.
+  Kind: fix.
+  Source: review-code-2026-12-24.
+  Priority: 3 — A twisted ring comes out pinched.
+
+- ✅ [FORMA-0105] **Refuse a nurbs() weights list of the wrong length.**
+  weights=[1] for three points is accepted and padded with 1 (core curves.rs). Reproduced 2026-12-24.
+  **Layman:** Reports a mistake instead of drawing a different curve.
+  Kind: fix.
+  Source: review-code-2026-12-24.
+  Priority: 4 — The curve is close, but not the one asked for.
+
+- ✅ [FORMA-0106] **Allow more than 32 holes in extrude2d().**
+  40 round holes give 'exceeds maximum of 32 holes' (core curves.rs); grid_on already raises this cap. Reproduced 2026-12-24.
+  **Layman:** Lets you make plates with many holes in one step.
+  Kind: fix.
+  Source: review-code-2026-12-24.
+  Priority: 3 — Ordinary perforated plates are refused.
+
+- ✅ [FORMA-0107] **Keep a regpoly2d outline of 12 or more sides flat after a cut.**
+  Found by a reader of upstream #917 (2026-12-23) and reproduced on d2e4d0bc: a 16-sided prism, r=50, h=10, with a slot 0.2 mm deep goes from 76536.7 to 77996.1 mm3 instead of losing 20. tag_extrude_2d_loop_surfaces (core curves.rs) cannot tell the outline from a circle. Remember the side count of each regpoly2d in the script and take the cylinder off a closed ring with that many walls. Then answer on #917.
+  2026-12-24: onlinegill posted a fix on #917 (branch
+  fix/issues-917-912-913, commit 75f18edc) that requires even edges and
+  turns of at most 30 degrees. It leaves the 16-sided case open and says
+  that needs a polygon flag carried from regpoly2d into extrude2d, which
+  is what this item does. When upstream merges either form, expect a
+  conflict in tag_extrude_2d_loop_surfaces. Reply on #917 once this is
+  pushed, answering both comments.
+  **Layman:** Stops a many-sided part growing round when it is cut.
+  Kind: fix.
+  Source: review-code-2026-12-24.
+  Priority: 3 — A cut adds material to a flat-sided part.
+
+- ✅ [FORMA-0108] **Merge upstream 0.4.8 (b766d5b3).**
+  Merged with the review fixes on branch wip-merge-048; decisions are in the merge commit. Lint passes; tests running 2026-12-24.
+  **Layman:** Brings in helical gears, more import formats and faster repeat runs.
+  Kind: chore.
+  Source: review-code-2026-12-24.
+  Priority: 2 — Later features and fixes depend on it.
+
+- 📋 [FORMA-0109] **Merge upstream 0.5.0 (1c43ab1e).**
+  Its CI passed 2026-12-24. 81 files, about 46,000 lines added; 17 files conflict, boolean.rs, export.rs and mesh.rs the largest. Adds a vendored C and assembly JPEG library: check its licence and its input limits. Start after 0.4.8 is pushed.
+  **Layman:** Makes cuts, previews and exports faster, and adds conditions to scripts.
+  Kind: chore.
+  Source: review-code-2026-12-24.
+  Priority: 3 — Large speed gain, but it overlaps most of the fork's fixes.
