@@ -310,6 +310,30 @@ fn test_swing_and_slide_clearance_and_connectivity() {
 // =========================================================================
 
 #[test]
+fn a_smooth_boolean_says_when_a_thin_wall_would_vanish() {
+    let peg = |z: f64| {
+        let mut m = make_cylinder(1.0, 2.5, 24, 2);
+        m.translate(Vec3::new(0.0, 0.0, z));
+        m
+    };
+    // The cells of this grid are about 0.14, so a plate of 0.04 can lie between two rows of points.
+    let blend = |thick: f64, z: f64| smooth_boolean(&make_box(10.0, 10.0, thick, 1), &peg(z), SmoothBoolOp::Union, 0.3, 0.0, 3);
+    let mut refused = 0;
+    for step in 0..8 {
+        let z = 1.25 + 0.02 * f64::from(step);
+        match blend(0.04, z) {
+            Ok(m) => assert!(m.aabb().size().x > 9.5, "the plate vanished at {z}"),
+            Err(e) => {
+                assert!(e.contains("too thin"), "{e}");
+                refused += 1;
+            }
+        }
+    }
+    assert!(refused > 0, "the plate always met a grid point, so nothing was tested");
+    assert!(blend(0.5, 1.25).expect("a thick plate").aabb().size().x > 9.5);
+}
+
+#[test]
 fn test_smooth_boolean_union_cut_intersect_and_materials() {
     let mut a = make_box(2.0, 2.0, 2.0, 1);
     let m_red = Material {

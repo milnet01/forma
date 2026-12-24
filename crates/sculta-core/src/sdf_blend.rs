@@ -798,5 +798,35 @@ pub fn smooth_boolean(
     if inv.boundary_edges == 0 && inv.signed_volume < 0.0 {
         out.flip_winding();
     }
+    let made = SdfMesh::build(&out)?;
+    let lost = lost_share(&sdf_a, &sdf_b, op == SmoothBoolOp::Intersection, &made, k, h)
+        .max(lost_share(&sdf_b, &sdf_a, op != SmoothBoolOp::Union, &made, k, h));
+    if lost > 0.02 {
+        let finest = max_axis / 96.0;
+        let finer = if h > 1.01 * finest { format!(", set voxel_size={finest:.4}") } else { String::new() };
+        return Err(format!(
+            "smooth boolean: a wall is too thin for the blend grid (cells of {h:.4}) and would vanish; make it thicker{finer}, or blend a smaller piece and join it on"
+        ));
+    }
     Ok(out)
+}
+
+/// How much of the surface of `part` that a blend with `other` leaves alone is missing from `made`,
+/// as a share of its area. A wall thinner than the cells `h` can lie between two grid points.
+fn lost_share(part: &SdfMesh, other: &SdfMesh, kept_inside: bool, made: &SdfMesh, k: f64, h: f64) -> f64 {
+    /// Triangles looked at; more would slow large meshes down.
+    const SAMPLES: usize = 20_000;
+    let (mut lost, mut all) = (0.0, 0.0);
+    for t in part.tris.iter().step_by(part.tris.len() / SAMPLES + 1) {
+        let mid = (t[0] + t[1] + t[2]) / 3.0;
+        if other.unsigned_dist(mid) <= k + 2.0 * h || other.is_inside_point(mid) != kept_inside {
+            continue;
+        }
+        let area = 0.5 * (t[1] - t[0]).cross(t[2] - t[0]).len();
+        all += area;
+        if made.unsigned_dist(mid) > 1.5 * h {
+            lost += area;
+        }
+    }
+    if all > 0.0 { lost / all } else { 0.0 }
 }

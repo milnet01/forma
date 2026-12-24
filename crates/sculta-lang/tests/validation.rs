@@ -1612,6 +1612,27 @@ d = plate | bevel(between(top, sides), 0.02)
 }
 
 #[test]
+fn a_rim_bevel_leaves_the_rim_of_a_blind_pocket() {
+    let mut s = Scene::new();
+    let obs = eval_script_typed(
+        &mut s,
+        Dialect::Pipe,
+        "block = box(4,4,1) | cut(cyl(0.5,1), at=(0,0,0.5))
+a = block | bevel(outer_rim, 0.05)
+plain = box(4,4,1)
+b = plain | bevel(outer_rim, 0.05)
+c = plain | bevel(on(top), 0.05)
+d = plain | bevel(top_rim, 0.05)",
+    )
+    .expect("rim bevels");
+    let vol = |p: &str| obs.parts[p].volume;
+    let (cut_with_pocket, cut_plain) = (vol("block") - vol("a"), vol("plain") - vol("b"));
+    assert!((cut_with_pocket - cut_plain).abs() < 1e-6, "{cut_with_pocket} cut off, not {cut_plain}");
+    assert!(obs.warnings.iter().any(|w| w.contains("outer_rim skipped 1 hole rim")), "{:?}", obs.warnings);
+    assert!((vol("c") - vol("d")).abs() < 1e-9 && vol("c") < vol("plain"), "on(top) names the edges of the top");
+}
+
+#[test]
 fn issue_850_851_852_pipe_facets_multi_section_and_grid_on() {
     // #851: multi-height section() with explicit list and standalone range(start, stop, step)
     let mut s = Scene::new();

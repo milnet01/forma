@@ -978,6 +978,82 @@ pub fn bevel_edges_with_shape(
     Ok((out, warning))
 }
 
+/// Says how many hole rims a rim selector left out, and how to reach them.
+fn skipped_rims_note(sel: &EdgeSelector, skipped: usize) -> Option<String> {
+    if skipped == 0 {
+        return None;
+    }
+    let plural = if skipped == 1 { "rim" } else { "rims" };
+    let (sel_name, hint) = match sel {
+        EdgeSelector::TopRim => ("top_rim", "between(top, sides)"),
+        EdgeSelector::BottomRim => ("bottom_rim", "between(bottom, sides)"),
+        _ => ("outer_rim", "between(top, sides) and between(bottom, sides)"),
+    };
+    Some(format!("bevel: {sel_name} skipped {skipped} hole {plural}; use {hint} to bevel hole rims too"))
+}
+
+/// Takes the rims of holes out of the rim `edges` of the flat top or bottom, and counts them.
+/// Edges that do not close into loops stay, as they have no inside.
+fn drop_hole_rims(mesh: &PolyMesh, edges: &mut Vec<(usize, usize)>) -> usize {
+    let mut at_vert: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (e, &(a, b)) in edges.iter().enumerate() {
+        at_vert.entry(a).or_default().push(e);
+        at_vert.entry(b).or_default().push(e);
+    }
+    // Groups of joined edges, and whether each closes.
+    let mut group_of = vec![usize::MAX; edges.len()];
+    let mut groups: Vec<(Vec<usize>, bool)> = Vec::new();
+    for start in 0..edges.len() {
+        if group_of[start] != usize::MAX {
+            continue;
+        }
+        group_of[start] = groups.len();
+        let (mut members, mut closed) = (vec![start], true);
+        let mut next = 0;
+        while let Some(&e) = members.get(next) {
+            next += 1;
+            for v in [edges[e].0, edges[e].1] {
+                let here = &at_vert[&v];
+                closed &= here.len() % 2 == 0;
+                for &other in here {
+                    if group_of[other] == usize::MAX {
+                        group_of[other] = groups.len();
+                        members.push(other);
+                    }
+                }
+            }
+        }
+        groups.push((members, closed));
+    }
+    let ends = |e: usize| (mesh.verts[edges[e].0], mesh.verts[edges[e].1]);
+    let mid_z = mesh.aabb().center().z;
+    let surrounds = |outer: &[usize], p: Vec3| {
+        let crossings = outer.iter().filter(|&&e| {
+            let (a, b) = ends(e);
+            (a.z > mid_z) == (p.z > mid_z)
+                && (a.y > p.y) != (b.y > p.y)
+                && p.x < a.x + (b.x - a.x) * (p.y - a.y) / (b.y - a.y)
+        });
+        crossings.count() % 2 == 1
+    };
+    let is_hole: Vec<bool> = groups
+        .iter()
+        .enumerate()
+        .map(|(g, (members, closed))| {
+            let (a, b) = ends(members[0]);
+            let p = (a + b) * 0.5;
+            let around = groups.iter().enumerate().filter(|(o, (outer, shut))| *o != g && *shut && surrounds(outer, p));
+            *closed && around.count() % 2 == 1
+        })
+        .collect();
+    let mut e = 0;
+    edges.retain(|_| {
+        e += 1;
+        !is_hole[group_of[e - 1]]
+    });
+    is_hole.iter().filter(|hole| **hole).count()
+}
+
 fn bevel_edges_unchecked(
     mesh: &PolyMesh,
     sel: &EdgeSelector,
@@ -1003,7 +1079,7 @@ fn bevel_edges_unchecked(
         ));
     }
     let segments = clamped_segs;
-    let edges = sel.select(mesh);
+    let mut edges = sel.select(mesh);
     if edges.is_empty() {
         return Err("bevel: edge selector matched 0 edges".into());
     }
@@ -1045,17 +1121,7 @@ fn bevel_edges_unchecked(
                     "bevel: width={width} clamped to {w_used:.4} to fit edge geometry"
                 ));
             }
-            if skipped_holes > 0 {
-                let plural = if skipped_holes == 1 { "rim" } else { "rims" };
-                let (sel_name, hint) = match sel {
-                    EdgeSelector::TopRim => ("top_rim", "between(top, sides)"),
-                    EdgeSelector::BottomRim => ("bottom_rim", "between(bottom, sides)"),
-                    _ => ("outer_rim", "between(top, sides) and between(bottom, sides)"),
-                };
-                warnings.push(format!(
-                    "bevel: {sel_name} skipped {skipped_holes} hole {plural}; use {hint} to bevel hole rims too"
-                ));
-            }
+            warnings.extend(skipped_rims_note(sel, skipped_holes));
             // Intersect with the original as the left operand to retain its faces
             // and material boundaries, including boundaries inside a planar cap.
             let base_material = mesh.faces[0].mat_id;
@@ -1068,6 +1134,8 @@ fn bevel_edges_unchecked(
             }
             return Ok((beveled, join_warnings(warnings)));
         }
+        let skipped_holes = drop_hole_rims(mesh, &mut edges);
+        warnings.extend(skipped_rims_note(sel, skipped_holes));
     }
 
     // When a non-circular superellipse shape is requested on arbitrary edges, use the profiled
