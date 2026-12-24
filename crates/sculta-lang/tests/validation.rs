@@ -1828,16 +1828,17 @@ fn a_twisted_loop_spreads_its_twist() {
             "p = sweep([(-1,-1),(1,-1),(1,1),(-1,1)], [(10*cos(2*pi*i/24), 10*sin(2*pi*i/24), 0) for i in range(24)], closed=true, twist={twist})"
         )
     };
-    let volume = |twist: u32| {
+    for twist in [0, 90, 360] {
         let mut s = Scene::new();
         eval_script(&mut s, Dialect::Pipe, &ring(twist)).expect("ring");
-        let inv = MeshInvariants::compute(s.get_part("p").expect("part"));
-        assert!(inv.watertight, "twist {twist}");
-        inv.volume
-    };
-    let plain = volume(0);
-    for twist in [90, 360] {
-        assert!((volume(twist) / plain - 1.0).abs() < 0.02, "twist {twist}: {} of {plain}", volume(twist));
+        let m = s.get_part("p").expect("part");
+        assert!(MeshInvariants::compute(m).watertight, "twist {twist}");
+        let edges = m.faces.iter().flat_map(|f| {
+            (0..f.verts.len()).map(|i| (m.verts[f.verts[i]] - m.verts[f.verts[(i + 1) % f.verts.len()]]).len())
+        });
+        // Corners 11 from the axis lie 2.9 apart along the loop. A twist undone in one piece needs 3.3 or more.
+        let longest = edges.fold(0.0, f64::max);
+        assert!(longest < 3.0, "twist {twist}: an edge is {longest} long");
     }
     let e = pipe_err(&ring(45));
     assert!(e.contains("back onto itself"), "{e}");
@@ -1856,4 +1857,26 @@ fn a_plate_may_have_many_holes() {
     eval_script(&mut s, Dialect::Pipe, code).expect("a hundred holes");
     let inv = MeshInvariants::compute(s.get_part("p").expect("part"));
     assert!(inv.watertight && inv.genus == 100, "{inv:?}");
+}
+
+#[test]
+fn a_slot_in_a_many_sided_prism_removes_only_the_slot() {
+    // Found by a reader of upstream #917: 16 sides pass every check for a circle.
+    for (sides, middle, width) in [(16, 49.039264, 0.4), (16, 49.039264, 0.8), (32, 49.759236, 0.1)] {
+        let prism = format!("regpoly2d({sides}, 50, rot={}) | extrude2d(0, 10)", 180.0 / f64::from(sides));
+        let mut s = Scene::new();
+        let code = format!("a = {prism}\nb = {prism} | cut(box({width}, 2, 30, at=({middle}, 0, 5)))");
+        eval_script(&mut s, Dialect::Pipe, &code).expect("prism");
+        let volume = |name: &str| s.get_part(name).expect("part").signed_volume();
+        let (removed, slot) = (volume("a") - volume("b"), width / 2.0 * 2.0 * 10.0);
+        assert!((removed - slot).abs() < 0.01 * slot + 0.01, "{sides} sides, {width} wide: removed {removed} of {slot}");
+    }
+}
+
+#[test]
+fn a_circle_outline_still_cuts_as_a_cylinder() {
+    let mut s = Scene::new();
+    eval_script(&mut s, Dialect::Pipe, "a = circle2d(50, segs=32) | extrude2d(0, 10)").expect("disc");
+    let m = s.get_part("a").expect("part");
+    assert_eq!(m.faces.iter().filter(|f| f.surface.is_some()).count(), 32);
 }

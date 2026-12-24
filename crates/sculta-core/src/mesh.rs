@@ -1904,6 +1904,35 @@ impl PolyMesh {
         idx
     }
 
+    /// Takes the cylinder off every closed ring of walls that has one of the `sides` counts.
+    ///
+    /// An extruded outline whose corners lie on a circle is tagged as a cylinder, and a cut or an
+    /// export then rounds it. That is wrong for an outline drawn as a polygon. The walls of an
+    /// open arc keep their cylinder.
+    pub fn flatten_polygon_walls(&mut self, sides: &std::collections::BTreeSet<usize>) {
+        if sides.is_empty() {
+            return;
+        }
+        let mut walls: std::collections::BTreeMap<u32, Vec<usize>> = std::collections::BTreeMap::new();
+        for (fi, f) in self.faces.iter().enumerate() {
+            if let Some(sr) = f.surface {
+                if matches!(self.surfaces.get(sr.id as usize), Some(crate::analytic::AnalyticSurface::Cylinder { .. })) {
+                    walls.entry(sr.id).or_default().push(fi);
+                }
+            }
+        }
+        for faces in walls.into_values().filter(|faces| sides.contains(&faces.len())) {
+            let corners: std::collections::BTreeSet<usize> =
+                faces.iter().flat_map(|&fi| self.faces[fi].verts.iter().copied()).collect();
+            // A closed ring shares both ends; an open arc has one more pair of corners.
+            if corners.len() == 2 * faces.len() {
+                for fi in faces {
+                    self.faces[fi].surface = None;
+                }
+            }
+        }
+    }
+
     /// Assign a PBR material to faces matching `selector`, and say how many there are.
     pub fn assign_material_selector(
         &mut self,

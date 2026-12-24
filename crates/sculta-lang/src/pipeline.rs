@@ -1692,6 +1692,8 @@ struct Parser<'a> {
     list_faces: usize,
     /// Values held now (see `MAX_HELD_VALUES`).
     held_values: usize,
+    /// Side counts of the `regpoly2d` outlines made so far: extruded, their sides stay flat.
+    polygon_sides: std::collections::BTreeSet<usize>,
     join_bytes_left: usize,
     macro_depth: usize,
     macro_calls: usize,
@@ -3822,8 +3824,8 @@ impl<'a> Parser<'a> {
         let result: Result<Val, String> = (|| {
             for (i, pname) in lam.params.iter().enumerate() {
                 if let Some(v) = args.get(i) {
-                    let old = self.vars.insert(pname.clone(), v.clone());
-                    shadowed.push((pname.clone(), old));
+                    self.hold(v)?;
+                    shadowed.push((pname.clone(), self.vars.insert(pname.clone(), v.clone())));
                 }
             }
             self.pos = lam.body_start;
@@ -3838,14 +3840,7 @@ impl<'a> Parser<'a> {
             Ok(val)
         })();
         for (pname, old) in shadowed.into_iter().rev() {
-            match old {
-                Some(v) => {
-                    self.vars.insert(pname, v);
-                }
-                None => {
-                    self.vars.remove(&pname);
-                }
-            }
+            self.restore_var(pname, old);
         }
         self.toks = saved_toks;
         self.pos = saved_pos;
@@ -5214,8 +5209,11 @@ impl<'a> Parser<'a> {
                 let loops = prof_val.as_region_2d(&ctx)?;
                 let z0 = get_num(1, "z0", Some(0.0))?;
                 let z1 = get_num(2, "z1", Some(1.0))?;
-                sculta_core::sketch2d::extrude_loops_2d(&loops, &holes_kw(&kw, &ctx)?, z0, z1, op_id)
-                    .map_err(|e| format!("{ctx}: {e}"))?
+                let mut mesh =
+                    sculta_core::sketch2d::extrude_loops_2d(&loops, &holes_kw(&kw, &ctx)?, z0, z1, op_id)
+                        .map_err(|e| format!("{ctx}: {e}"))?;
+                mesh.flatten_polygon_walls(&self.polygon_sides);
+                mesh
             }
             "poly2d" => {
                 let loops = kw
@@ -6344,6 +6342,7 @@ impl<'a> Parser<'a> {
                 let n = whole_count(get_num_any(0, &["n", "sides"], None)?, ctx)?;
                 let r = get_num_any(1, &["r", "radius"], None)?;
                 let rot = get_num_any(2, &["rot", "rotate"], Some(0.0))?;
+                self.polygon_sides.insert(n);
                 sculta_core::sketch2d::regpoly_2d(n, r, at, rot)
             }
         }
@@ -6481,6 +6480,7 @@ impl<'a> Parser<'a> {
                     sculta_core::sketch2d::extrude_loops_2d(&loops, &holes, z0, z1, op_id)
                 }
                 .map_err(|e| format!("{ctx}: {e}"))?;
+                mesh.flatten_polygon_walls(&self.polygon_sides);
                 if let Some(rot) = kw.get_any(&["rot", "rotate"]) {
                     let rv = rot.as_vec3(&ctx)?;
                     mesh.rotate_deg(rv.x, rv.y, rv.z);
@@ -8430,6 +8430,7 @@ pub(crate) fn eval_pipe_inner(scene: &mut Scene, src: &str) -> Result<(), crate:
         comp_steps: 0,
         list_faces: 0,
         held_values: vars.len(),
+        polygon_sides: std::collections::BTreeSet::new(),
         join_bytes_left: MAX_JOIN_BYTES,
         macro_depth: 0,
         macro_calls: 0,

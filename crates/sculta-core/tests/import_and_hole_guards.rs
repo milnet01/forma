@@ -404,7 +404,7 @@ fn glb_repeats_are_limited() {
     let children: Vec<String> = (1..=16).map(|i| i.to_string()).collect();
     let nodes = format!(r#"{{"children":[{}]}}{}"#, children.join(","), r#",{"mesh":0}"#.repeat(16));
     let err = import_error(&glb(nodes, 600_012), "glb");
-    assert!(err.contains("total position budget (3000000)"), "{err}");
+    assert!(err.contains("total position budget (3000000;"), "{err}");
 }
 
 #[test]

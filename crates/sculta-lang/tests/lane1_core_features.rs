@@ -300,7 +300,7 @@ fn issue_471_mat_texture_and_emissive_glb_roundtrip() {
 }
 
 #[test]
-fn issue_386_truetype_text3d_and_cff_rejection() {
+fn issue_386_truetype_text3d_and_damaged_otf_rejection() {
     let mut scene = Scene::new();
     scene.insert_asset("mini.ttf", synthetic_minimal_ttf());
     scene.insert_asset("bad.otf", b"OTTO\x00\x01\x00\x00\x00\x00\x00\x00".to_vec());
@@ -322,10 +322,8 @@ fn issue_386_truetype_text3d_and_cff_rejection() {
     assert!(warns.is_empty(), "unexpected warnings: {warns:?}");
 
     let err = eval_pipe(&mut scene, r#"bad = text3d("Hi", 2.0, 0.4, font="bad.otf")"#).unwrap_err();
-    assert!(
-        err.contains("CFF") || err.contains("TrueType"),
-        "expected CFF/TrueType error, got: {err}"
-    );
+    // The fork reads .otf outlines too, so only the damaged file is refused.
+    assert!(err.contains("failed to parse font"), "{err}");
 }
 
 #[test]
