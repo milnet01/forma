@@ -1104,7 +1104,9 @@ fn shrink_round_wall(shaft_mesh: &PolyMesh, shaft: &AnalyticCylRecord, target_r:
             let across = n * radial.dot(n);
             let along = radial - across;
             let room = target_r * target_r - across.len_sq();
-            (room > 0.0 && along.len() > 1e-12).then(|| across + along * (room.sqrt() / along.len()))
+            // A flat shallower than `target_r` keeps its depth as a narrow strip along its middle.
+            let share = if room > 0.0 { room.sqrt() / along.len() } else { 1e-3 };
+            (along.len() > 1e-12).then(|| across + along * share)
         });
         *p = shaft.origin + axial + slid.unwrap_or(radial * (target_r / r));
     }

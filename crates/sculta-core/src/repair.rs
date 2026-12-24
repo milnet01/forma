@@ -1212,7 +1212,8 @@ mod tests {
                 let gap = (inner * inner) as f64 - f64::from(u32::count_ones(kept));
                 let (healed, rep) = repair_mesh(&m, &RepairOptions::default());
                 let area = patch_area(&healed, &rep);
-                let whole = healed.faces.iter().all(|f| clean_ring(&f.verts).len() == f.verts.len());
+                let repeats = |f: &Face| (0..f.verts.len()).any(|k| f.verts[k] == f.verts[(k + 1) % f.verts.len()]);
+                let whole = !healed.faces.iter().any(repeats);
                 assert!(
                     (area - gap).abs() < 1e-9 && rep.watertight_after && rep.non_manifold_after == 0 && whole,
                     "{inner}x{inner} gap, cells {kept:#b} kept: patch covers {area}, not {gap}: {rep:?}"

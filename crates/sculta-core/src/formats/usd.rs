@@ -501,13 +501,9 @@ fn prim_world_xform(own_body: &str, parent: [[f64; 4]; 4]) -> Result<[[f64; 4]; 
 /// The longest prim path kept, so that a long name with many children stays cheap.
 const MAX_USD_PATH: usize = 512;
 
-/// The path of a child prim; empty when it is too long.
-fn child_path(parent: &str, name: &str) -> String {
-    if parent.len() + name.len() < MAX_USD_PATH {
-        format!("{parent}/{name}")
-    } else {
-        String::new()
-    }
+/// The path of a child prim; `None` when it, or that of its parent, is too long.
+fn child_path(parent: Option<&str>, name: &str) -> Option<String> {
+    parent.filter(|p| p.len() + name.len() < MAX_USD_PATH).map(|p| format!("{p}/{name}"))
 }
 
 /// The path of the material that a prim binds.
@@ -649,7 +645,8 @@ struct UsdBindings {
 /// Where a block stands: its place in the scene, its path, and the material it gives its prims.
 struct UsdPlace {
     xf: [[f64; 4]; 4],
-    path: String,
+    /// `None` when it is too long to keep.
+    path: Option<String>,
     material: Option<String>,
 }
 
@@ -657,7 +654,7 @@ impl UsdPlace {
     fn child(&self, name: &str, own_body: &str) -> Result<Self, String> {
         Ok(Self {
             xf: prim_world_xform(own_body, self.xf)?,
-            path: child_path(&self.path, name),
+            path: child_path(self.path.as_deref(), name),
             material: bound_material(own_body).or_else(|| self.material.clone()),
         })
     }
@@ -680,8 +677,7 @@ fn parse_usda_prims(
     for (kind, name, child_body) in prims {
         if kind == "Material" {
             if let Some(material) = read_usd_material(name, child_body)? {
-                let path = child_path(&parent.path, name);
-                if !path.is_empty() {
+                if let Some(path) = child_path(parent.path.as_deref(), name) {
                     ctx.materials.insert(path, material);
                 }
             }
@@ -800,6 +796,7 @@ fn parse_usda_prims(
                         if let (Some(path), Some(indices)) = (bound_material(subset), extract_bracket_attr(subset, "indices")) {
                             let faces = parse_numbers(indices)
                                 .into_iter()
+                                .filter(|i| *i >= 0.0 && i.fract() == 0.0)
                                 .filter_map(|i| face_at.get(i as usize).copied().flatten())
                                 .collect();
                             subsets.push((path, faces));
@@ -896,7 +893,7 @@ pub fn read_usda_parts(bytes: &[u8]) -> Result<(Unit, bool, super::NamedParts), 
         materials: HashMap::new(),
         bindings: Vec::new(),
     };
-    let root = UsdPlace { xf: mat4_identity(), path: String::new(), material: None };
+    let root = UsdPlace { xf: mat4_identity(), path: Some(String::new()), material: None };
     parse_usda_block(&clean, &root, 0, &mut ctx)?;
     bind_usd_materials(&mut ctx);
     if ctx.parts.is_empty() {

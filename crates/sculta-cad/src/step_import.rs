@@ -19,6 +19,7 @@ use sculta_core::curves::{ear_clip_2d, triangulate_with_holes_2d};
 use sculta_core::instancing::Trs;
 use sculta_core::math::Vec3;
 use sculta_core::mesh::Material;
+use sculta_core::sketch2d::point_in_loop_2d;
 use sculta_core::{PolyMesh, Scene, Unit};
 use serde::Serialize;
 use smallvec::SmallVec;
@@ -4045,15 +4046,130 @@ impl TorusLoop {
     }
 }
 
-fn inside_loop(uv: &[[f64; 2]], [x, y]: [f64; 2]) -> bool {
-    let mut inside = false;
-    for (i, a) in uv.iter().enumerate() {
-        let b = uv[(i + 1) % uv.len()];
-        if (a[1] > y) != (b[1] > y) && x < a[0] + (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) {
-            inside = !inside;
+/// The parts of a circle, as start and length, that none of the `ranges` reaches.
+fn free_arcs(ranges: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    const TAU: f64 = std::f64::consts::TAU;
+    let mut taken: Vec<(f64, f64)> = ranges
+        .iter()
+        .map(|&(lo, hi)| ((lo - 1e-4).rem_euclid(TAU), hi - lo + 2e-4))
+        .collect();
+    taken.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let Some(&(first, _)) = taken.first() else { return Vec::new() };
+    // A range may run past the full turn and reach the first ones again.
+    let mut reached = taken.iter().map(|(from, len)| from + len - TAU).fold(first, f64::max);
+    let mut free = Vec::new();
+    for (from, len) in taken {
+        if from > reached {
+            free.push((reached, from - reached));
+        }
+        reached = reached.max(from + len);
+    }
+    if first + TAU > reached {
+        free.push((reached, first + TAU - reached));
+    }
+    free
+}
+
+/// Where two rims have points nearest side by side, on a way between them that is clear of the
+/// `holes`: the angle from the low point to the high one, and their places in the rims.
+fn narrowest_cut(low: &TorusLoop, high: &TorusLoop, along: usize, holes: &[(f64, f64)]) -> Option<(f64, usize, usize)> {
+    let free = free_arcs(holes);
+    let mut cut: Option<(f64, usize, usize)> = None;
+    for (i, p) in low.uv.iter().enumerate() {
+        // How far the way may go back and forward from here.
+        let (back, forward) = if holes.is_empty() {
+            (f64::INFINITY, f64::INFINITY)
+        } else {
+            let place = |&(from, len): &(f64, f64)| {
+                let at = (p[along] - from).rem_euclid(std::f64::consts::TAU);
+                (at <= len).then_some((at, len - at))
+            };
+            let Some(room) = free.iter().find_map(place) else { continue };
+            room
+        };
+        for (j, q) in high.uv.iter().enumerate() {
+            let by = wrap_angle(q[along] - p[along]);
+            if -back <= by && by <= forward && cut.is_none_or(|(best, _, _)| by.abs() < best.abs()) {
+                cut = Some((by, i, j));
+            }
         }
     }
-    inside
+    cut
+}
+
+/// The outline of a torus face between two `rims` that each go once round it: the ring is cut
+/// open along a seam. Gives its angles, its vertices and whether the faces must be turned over.
+fn outline_between_rims(
+    mesh: &mut PolyMesh,
+    rims: Vec<TorusLoop>,
+    patches: &[TorusLoop],
+    step: [f64; 2],
+    same_sense: bool,
+    eval: impl Fn([f64; 2]) -> Vec3,
+) -> Option<(Vec<[f64; 2]>, Vec<usize>, bool)> {
+    const TAU: f64 = std::f64::consts::TAU;
+    let [a, b]: [TorusLoop; 2] = rims.try_into().ok()?;
+    let along = usize::from(a.turns[0] == 0);
+    let across = 1 - along;
+    if b.turns[along] == 0 {
+        return None;
+    }
+    // Seen from the side a face looks to, it lies to the left of its edges.
+    let is_low = |l: &TorusLoop| ((l.turns[along] > 0) == (along == 0)) == same_sense;
+    let gap = |lo: &TorusLoop, hi: &TorusLoop| (hi.mean(across) - lo.mean(across)).rem_euclid(TAU);
+    let a_is_low = match (is_low(&a), is_low(&b)) {
+        (true, false) => true,
+        (false, true) => false,
+        // Edges that contradict each other: take the shorter way.
+        _ => gap(&a, &b) <= gap(&b, &a),
+    };
+    let (mut low, mut high) = if a_is_low { (a, b) } else { (b, a) };
+    for l in [&mut low, &mut high] {
+        if l.turns[along] < 0 {
+            l.reverse();
+        }
+    }
+    let mut width = gap(&low, &high);
+    if width < 1e-6 {
+        width = TAU;
+    }
+    high.shift(across, low.mean(across) + width - high.mean(across));
+
+    // Cut the ring open where the two edges have points side by side, clear of any hole.
+    let holes: Vec<(f64, f64)> = patches.iter().map(|l| l.range(along)).collect();
+    let (by, i, j) = narrowest_cut(&low, &high, along, &holes)?;
+    for (l, first) in [(&mut low, i), (&mut high, j)] {
+        l.pts.rotate_left(first);
+        l.uv.rotate_left(first);
+        let wrapped = l.uv.len() - first;
+        l.uv[wrapped..].iter_mut().for_each(|a| a[along] += TAU);
+    }
+    high.shift(along, low.uv[0][along] + by - high.uv[0][along]);
+
+    let low_vids: Vec<usize> = low.pts.iter().map(|&p| mesh.add_vert(p)).collect();
+    let high_vids: Vec<usize> = high.pts.iter().map(|&p| mesh.add_vert(p)).collect();
+    let (p, q) = (low.uv[0], high.uv[0]);
+    let pieces = ((q[across] - p[across]).abs() / step[across]).ceil().clamp(1.0, 64.0) as usize;
+    let seam: Vec<([f64; 2], usize)> = (1..pieces)
+        .map(|s| {
+            let t = s as f64 / pieces as f64;
+            let at = [0, 1].map(|k| p[k] + (q[k] - p[k]) * t);
+            (at, mesh.add_vert(eval(at)))
+        })
+        .collect();
+    let round = |mut a: [f64; 2]| {
+        a[along] += TAU;
+        a
+    };
+    let mut ring: Vec<([f64; 2], usize)> = low.uv.iter().copied().zip(low_vids.iter().copied()).collect();
+    ring.push((round(p), low_vids[0]));
+    ring.extend(seam.iter().map(|&(a, v)| (round(a), v)));
+    ring.push((round(q), high_vids[0]));
+    ring.extend(high.uv.iter().copied().zip(high_vids.iter().copied()).skip(1).rev());
+    ring.push((q, high_vids[0]));
+    ring.extend(seam.iter().rev().copied());
+    let (uv, vids) = ring.into_iter().unzip();
+    Some((uv, vids, !same_sense))
 }
 
 /// Fills a torus face between its own edges, so that it meets its neighbours point for point.
@@ -4090,9 +4206,7 @@ fn torus_between_edges(
         if widest < 1e-3 { TAU / 32.0 } else { widest.clamp(TAU / 128.0, TAU / 12.0) }
     });
 
-    let mut outline: Vec<[f64; 2]> = Vec::with_capacity(points + 2);
-    let mut vids: Vec<usize> = Vec::with_capacity(points + 2);
-    let flip_winding;
+    let (outline, vids, flip_winding): (Vec<[f64; 2]>, Vec<usize>, bool);
     if rims.is_empty() {
         let outer = patches
             .iter()
@@ -4107,89 +4221,15 @@ fn torus_between_edges(
         if patches.is_empty() && area.abs() > 0.999 * TAU * TAU {
             return None;
         }
-        flip_winding = area < 0.0;
-        vids.extend(l.pts.iter().map(|&p| mesh.add_vert(p)));
-        outline = l.uv;
-    } else {
-        let [a, b]: [TorusLoop; 2] = rims.try_into().ok()?;
-        let along = usize::from(a.turns[0] == 0);
-        let across = 1 - along;
-        if b.turns[along] == 0 {
+        // An edge that names the other side bounds a hole in a whole torus.
+        if !l.is_outer && (area > 0.0) != band.sr.same_sense {
             return None;
         }
-        // Seen from the side a face looks to, it lies to the left of its edges.
-        let same_sense = band.sr.same_sense;
-        let is_low = |l: &TorusLoop| ((l.turns[along] > 0) == (along == 0)) == same_sense;
-        let gap = |lo: &TorusLoop, hi: &TorusLoop| (hi.mean(across) - lo.mean(across)).rem_euclid(TAU);
-        let a_is_low = match (is_low(&a), is_low(&b)) {
-            (true, false) => true,
-            (false, true) => false,
-            // Edges that contradict each other: take the shorter way.
-            _ => gap(&a, &b) <= gap(&b, &a),
-        };
-        let (mut low, mut high) = if a_is_low { (a, b) } else { (b, a) };
-        for l in [&mut low, &mut high] {
-            if l.turns[along] < 0 {
-                l.reverse();
-            }
-        }
-        let mut width = gap(&low, &high);
-        if width < 1e-6 {
-            width = TAU;
-        }
-        high.shift(across, low.mean(across) + width - high.mean(across));
-
-        // Cut the ring open where the two edges have points side by side, clear of any hole.
-        let hole_ranges: Vec<(f64, f64)> = patches.iter().map(|l| l.range(along)).collect();
-        let clear = |from: f64, by: f64| {
-            hole_ranges.iter().all(|&(lo, hi)| {
-                let apart = wrap_angle(0.5 * (lo + hi) - (from + 0.5 * by)).abs();
-                apart > 0.5 * (hi - lo + by.abs()) + 1e-4
-            })
-        };
-        let mut cut: Option<(f64, usize, usize)> = None;
-        for (i, p) in low.uv.iter().enumerate() {
-            for (j, q) in high.uv.iter().enumerate() {
-                let by = wrap_angle(q[along] - p[along]);
-                if cut.is_none_or(|(best, _, _)| by.abs() < best.abs()) && clear(p[along], by) {
-                    cut = Some((by, i, j));
-                }
-            }
-        }
-        let (by, i, j) = cut?;
-        for (l, first) in [(&mut low, i), (&mut high, j)] {
-            l.pts.rotate_left(first);
-            l.uv.rotate_left(first);
-            let wrapped = l.uv.len() - first;
-            l.uv[wrapped..].iter_mut().for_each(|a| a[along] += TAU);
-        }
-        high.shift(along, low.uv[0][along] + by - high.uv[0][along]);
-
-        let low_vids: Vec<usize> = low.pts.iter().map(|&p| mesh.add_vert(p)).collect();
-        let high_vids: Vec<usize> = high.pts.iter().map(|&p| mesh.add_vert(p)).collect();
-        let (p, q) = (low.uv[0], high.uv[0]);
-        let pieces = ((q[across] - p[across]).abs() / step[across]).ceil().clamp(1.0, 64.0) as usize;
-        let seam: Vec<([f64; 2], usize)> = (1..pieces)
-            .map(|s| {
-                let t = s as f64 / pieces as f64;
-                let at = [0, 1].map(|k| p[k] + (q[k] - p[k]) * t);
-                (at, mesh.add_vert(eval(at)))
-            })
-            .collect();
-        let round = |mut a: [f64; 2]| {
-            a[along] += TAU;
-            a
-        };
-        let mut ring: Vec<([f64; 2], usize)> = low.uv.iter().copied().zip(low_vids.iter().copied()).collect();
-        ring.push((round(p), low_vids[0]));
-        ring.extend(seam.iter().map(|&(a, v)| (round(a), v)));
-        ring.push((round(q), high_vids[0]));
-        ring.extend(high.uv.iter().copied().zip(high_vids.iter().copied()).skip(1).rev());
-        ring.push((q, high_vids[0]));
-        ring.extend(seam.iter().rev().copied());
-        outline.extend(ring.iter().map(|r| r.0));
-        vids.extend(ring.iter().map(|r| r.1));
-        flip_winding = !same_sense;
+        flip_winding = area < 0.0;
+        vids = l.pts.iter().map(|&p| mesh.add_vert(p)).collect();
+        outline = l.uv;
+    } else {
+        (outline, vids, flip_winding) = outline_between_rims(mesh, rims, &patches, step, band.sr.same_sense, &eval)?;
     }
 
     // Measured in steps of the edges, well-shaped triangles follow the curve.
@@ -4213,6 +4253,7 @@ fn torus_between_edges(
         (ring.iter().map(|r| r.0).collect(), (first..first + n).collect())
     };
     let (outer_uv, outer_lid) = add_ring(&outline, vids, true);
+    let outline_2d: Vec<(f64, f64)> = outline.iter().map(|a| (a[0], a[1])).collect();
     let mut holes: Vec<HoleLoop2D> = Vec::with_capacity(patches.len());
     for mut hole in patches {
         // A hole's angles may be whole turns away from those of the outline.
@@ -4222,7 +4263,7 @@ fn torus_between_edges(
         });
         let turns = [0.0, -1.0, 1.0];
         let found = turns.iter().flat_map(|&a| turns.map(|b| [(nearest[0] + a) * TAU, (nearest[1] + b) * TAU])).find(|by| {
-            inside_loop(&outline, [hole.uv[0][0] + by[0], hole.uv[0][1] + by[1]])
+            point_in_loop_2d((hole.uv[0][0] + by[0], hole.uv[0][1] + by[1]), &outline_2d)
         })?;
         hole.shift(0, found[0]);
         hole.shift(1, found[1]);
@@ -5000,6 +5041,22 @@ REPRESENTATION_ITEM('') SURFACE() );");
         let left = torus_area(u, v) - torus_area([60.0, 90.0], [30.0, 60.0]);
         check_torus(&[(patch.clone(), true), (window.clone(), false)], true, left);
         check_torus(&[(window, false), (patch, false)], true, left);
+    }
+
+    #[test]
+    fn the_ways_round_a_ring_that_miss_its_holes() {
+        let near = |got: Vec<(f64, f64)>, want: &[(f64, f64)]| {
+            assert_eq!(got.len(), want.len(), "{got:?}, expected {want:?}");
+            for (g, w) in got.iter().zip(want) {
+                assert!((g.0 - w.0).abs() < 1e-3 && (g.1 - w.1).abs() < 1e-3, "{got:?}, expected {want:?}");
+            }
+        };
+        let tau = std::f64::consts::TAU;
+        near(free_arcs(&[(1.0, 2.0)]), &[(2.0, tau - 1.0)]);
+        near(free_arcs(&[(3.0, 4.0), (1.0, 2.0), (1.5, 1.8)]), &[(2.0, 1.0), (4.0, tau - 3.0)]);
+        // One that runs past the full turn reaches the start again.
+        near(free_arcs(&[(6.0, tau + 1.0), (0.5, 0.8), (2.0, 3.0)]), &[(1.0, 1.0), (3.0, 3.0)]);
+        near(free_arcs(&[(0.0, tau)]), &[]);
     }
 
     #[test]
