@@ -10,6 +10,8 @@ members = [
     "crates/sculta-print",
     "crates/sculta-cad",
     "crates/sculta-texture",
+    "crates/sculta-sheet",
+    "crates/sculta-fem",
 ]
 default-members = [
     "crates/sculta-core",
@@ -19,7 +21,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.4.8-dev"
+version = "0.4.9-dev"
 edition = "2021"
 rust-version = "1.82"
 license = "GPL-3.0-or-later"

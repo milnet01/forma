@@ -47,6 +47,7 @@ fn command_usage(cmd: &str) -> Option<String> {
         "convert" => "[--from FMT] [--to FMT] [--dialect|-d pipe|compact] [--from-unit UNIT] [--to-unit|--unit|-u UNIT] [--from-up auto|y|z] [--to-up auto|y|z] [--merge] [--repair] [--ascii|--binary] [--extrude DEPTH] [--section Z] [--voxel-res N] [--pivot origin|center|base] [--smooth DEG] [--size PX] [--view quad|front|back|right|left|top|iso] [--json] [--out|-o FILE]... <input> [output]".into(),
         "ledger" => "[--json] [--schema-tokens N] [--skill-file FILE]... [--transcript FILE]... [--vision-tokens-per-image N] [session.jsonl|-]".into(),
         "spec" => "[--dialect|-d pipe|compact] [--topic|-t TOPIC | TOPIC] [--gbnf]".into(),
+        "doctor" => "[--json]".into(),
         "version" => return Some("sculta version | sculta --version | sculta -V".into()),
         _ => return None,
     };
@@ -57,7 +58,8 @@ fn print_help() {
     let general_gap = LintOptions::for_profile(LintProfile::General).grazing_ratio;
     let mechanical_gap = LintOptions::for_profile(LintProfile::Mechanical).grazing_ratio;
     let usage = [
-        "eval", "lint", "render", "draw", "inspect", "convert", "ledger", "spec", "version",
+        "eval", "lint", "render", "draw", "inspect", "convert", "ledger", "spec", "doctor",
+        "version",
     ]
     .iter()
     .filter_map(|cmd| command_usage(cmd))
@@ -138,6 +140,7 @@ fn unknown_command(cmd: &str) -> ! {
 }
 
 fn main() {
+    sculta_core::import::apply_env_import_limits();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = args.first().map(String::as_str) else {
         print_help();
@@ -165,6 +168,148 @@ fn main() {
     match cmd {
         "version" | "--version" | "-V" => {
             write_stdout_line(&format!("sculta {VERSION}"));
+            return;
+        }
+        "doctor" => {
+            let mut as_json = false;
+            for arg in args.iter().skip(1) {
+                match arg.as_str() {
+                    "--json" => as_json = true,
+                    other => {
+                        eprintln!(
+                            "ERR: unknown argument '{other}' for `sculta doctor`. Usage: sculta doctor [--json]"
+                        );
+                        process::exit(2);
+                    }
+                }
+            }
+            let exe_path = std::env::current_exe().ok();
+            let probe_tool = |bin: &str| -> Option<String> {
+                std::process::Command::new(bin)
+                    .arg("--version")
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success())
+                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                    .filter(|s| !s.is_empty())
+            };
+            let node_ver = probe_tool("node");
+            let npm_ver = probe_tool("npm");
+
+            let mut wasm_path: Option<PathBuf> = None;
+            let mut candidates = Vec::new();
+            if let Ok(cwd) = std::env::current_dir() {
+                candidates.push(cwd.join("wasm").join("sculta.wasm"));
+            }
+            if let Some(ref exe) = exe_path {
+                for anc in exe.ancestors().take(4) {
+                    candidates.push(anc.join("wasm").join("sculta.wasm"));
+                }
+            }
+            for cand in candidates {
+                if cand.is_file() {
+                    wasm_path = Some(cand);
+                    break;
+                }
+            }
+            let wasm_size = wasm_path
+                .as_ref()
+                .and_then(|p| std::fs::metadata(p).ok())
+                .map(|m| m.len());
+
+            let env_root = std::env::var("SCULTA_MCP_ROOT");
+            let (mcp_root_ok, mcp_root_status, mcp_roots, mcp_root_err) = match env_root {
+                Err(std::env::VarError::NotPresent) => {
+                    (true, "unrestricted", Vec::<String>::new(), None)
+                }
+                Err(std::env::VarError::NotUnicode(_)) => (
+                    false,
+                    "error",
+                    Vec::new(),
+                    Some("SCULTA_MCP_ROOT is not valid UTF-8".into()),
+                ),
+                Ok(ref raw) if raw.is_empty() => {
+                    (true, "unrestricted", Vec::<String>::new(), None)
+                }
+                Ok(raw) => match sculta_core::fs_roots::parse_roots_from(
+                    std::iter::empty::<&str>(),
+                    Some(raw),
+                ) {
+                    Ok(roots) => (
+                        true,
+                        "ok",
+                        roots.into_iter().map(|p| p.display().to_string()).collect(),
+                        None,
+                    ),
+                    Err(e) => (false, "error", Vec::new(), Some(e)),
+                },
+            };
+
+            let ok = mcp_root_ok;
+            if as_json {
+                let payload = serde_json::json!({
+                    "ok": ok,
+                    "cli": {
+                        "version": VERSION,
+                        "os": std::env::consts::OS,
+                        "arch": std::env::consts::ARCH,
+                        "exe": exe_path.as_ref().map(|p| p.display().to_string()),
+                    },
+                    "wasm": {
+                        "present": wasm_path.is_some(),
+                        "path": wasm_path.as_ref().map(|p| p.display().to_string()),
+                        "size_bytes": wasm_size,
+                    },
+                    "node": {
+                        "present": node_ver.is_some(),
+                        "version": node_ver,
+                    },
+                    "npm": {
+                        "present": npm_ver.is_some(),
+                        "version": npm_ver,
+                    },
+                    "mcp_root": {
+                        "status": mcp_root_status,
+                        "roots": mcp_roots,
+                        "error": mcp_root_err,
+                    }
+                });
+                write_stdout_line(&payload.to_string());
+            } else {
+                write_stdout_line(&format!(
+                    "sculta doctor ({VERSION} {}-{})",
+                    std::env::consts::OS,
+                    std::env::consts::ARCH
+                ));
+                if let (Some(p), Some(sz)) = (&wasm_path, wasm_size) {
+                    write_stdout_line(&format!(
+                        "  wasm:     present ({} bytes at {})",
+                        sz,
+                        p.display()
+                    ));
+                } else {
+                    write_stdout_line("  wasm:     not found (optional)");
+                }
+                write_stdout_line(&format!(
+                    "  node:     {}",
+                    node_ver.as_deref().unwrap_or("not found (optional)")
+                ));
+                write_stdout_line(&format!(
+                    "  npm:      {}",
+                    npm_ver.as_deref().unwrap_or("not found (optional)")
+                ));
+                if let Some(ref err) = mcp_root_err {
+                    write_stdout_line(&format!("  mcp_root: ERROR ({err})"));
+                } else if mcp_roots.is_empty() {
+                    write_stdout_line("  mcp_root: unrestricted (SCULTA_MCP_ROOT unset)");
+                } else {
+                    write_stdout_line(&format!("  mcp_root: ok ({})", mcp_roots.join(", ")));
+                }
+                write_stdout_line(if ok { "OK" } else { "ERR: doctor check failed" });
+            }
+            if !ok {
+                process::exit(1);
+            }
             return;
         }
         "spec" => {
@@ -564,14 +709,15 @@ fn main() {
     let mut export_scene = false;
     let mut max_tris: Option<usize> = None;
     let mut out_paths: Vec<PathBuf> = Vec::new();
-    let mut render_path: Option<PathBuf> = None;
-    let mut draw_path: Option<PathBuf> = None;
+    let mut render_paths: Vec<PathBuf> = Vec::new();
+    let mut draw_paths: Vec<PathBuf> = Vec::new();
     let mut blueprint_opts = sculta_core::BlueprintOptions::default();
     let mut render_size: usize = 512;
     let mut render_view: String = "quad".into();
     let mut render_mode = sculta_core::RenderMode::Shaded;
     let mut render_aa = false;
     let mut camera_path = None;
+    let mut turntable_frames: Option<usize> = None;
     let mut preset_option = false;
     let mut in_file: Option<String> = None;
     let mut options_ended = false;
@@ -628,9 +774,9 @@ fn main() {
                     process::exit(2);
                 }
                 if is_render_cmd {
-                    set_path_once(&mut render_path, "--out", &args[i + 1]);
+                    render_paths.push(PathBuf::from(&args[i + 1]));
                 } else if is_draw_cmd {
-                    set_path_once(&mut draw_path, "--out", &args[i + 1]);
+                    draw_paths.push(PathBuf::from(&args[i + 1]));
                 } else {
                     for part in args[i + 1].split(',') {
                         let p = part.trim();
@@ -648,7 +794,7 @@ fn main() {
                     eprintln!("ERR: --render requires PNG path");
                     process::exit(2);
                 }
-                set_path_once(&mut render_path, "--render", &args[i + 1]);
+                render_paths.push(PathBuf::from(&args[i + 1]));
                 i += 2;
             }
             "--draw" => {
@@ -656,7 +802,7 @@ fn main() {
                     eprintln!("ERR: --draw requires SVG path");
                     process::exit(2);
                 }
-                set_path_once(&mut draw_path, "--draw", &args[i + 1]);
+                draw_paths.push(PathBuf::from(&args[i + 1]));
                 i += 2;
             }
             "--callouts" => {
@@ -683,6 +829,20 @@ fn main() {
                 })));
                 i += 2;
             }
+            "--turntable" if is_render_cmd => {
+                let raw = option_value(&args, i).unwrap_or_else(|| {
+                    eprintln!("ERR: --turntable requires a positive frame count (e.g. --turntable 36)");
+                    process::exit(2)
+                });
+                match raw.parse::<usize>() {
+                    Ok(n) if (1..=3600).contains(&n) => turntable_frames = Some(n),
+                    _ => {
+                        eprintln!("ERR: --turntable must be an integer in 1..=3600 (got '{raw}')");
+                        process::exit(2);
+                    }
+                }
+                i += 2;
+            }
             "--size" => {
                 preset_option = true;
                 if option_value(&args, i).is_none() {
@@ -699,6 +859,12 @@ fn main() {
                 if render_size == 0 {
                     eprintln!("ERR: invalid --size '0': expected positive integer");
                     process::exit(2);
+                }
+                if !(128..=2048).contains(&render_size) {
+                    eprintln!(
+                        "WARN: --size {render_size} clamped to {} (supported range 128..=2048)",
+                        render_size.clamp(128, 2048)
+                    );
                 }
                 i += 2;
             }
@@ -746,6 +912,34 @@ fn main() {
                     process::exit(2);
                 }
                 fs_import_root = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--max-faces" => {
+                let Some(raw) = option_value(&args, i) else {
+                    eprintln!("ERR: --max-faces requires a positive integer");
+                    process::exit(2);
+                };
+                match raw.parse::<usize>() {
+                    Ok(n) if n > 0 => sculta_core::import::set_import_limits(None, Some(n)),
+                    _ => {
+                        eprintln!("ERR: --max-faces must be a positive integer (got '{raw}')");
+                        process::exit(2);
+                    }
+                }
+                i += 2;
+            }
+            "--max-import-bytes" => {
+                let Some(raw) = option_value(&args, i) else {
+                    eprintln!("ERR: --max-import-bytes requires a positive integer");
+                    process::exit(2);
+                };
+                match raw.parse::<usize>() {
+                    Ok(n) if n > 0 => sculta_core::import::set_import_limits(Some(n), None),
+                    _ => {
+                        eprintln!("ERR: --max-import-bytes must be a positive integer (got '{raw}')");
+                        process::exit(2);
+                    }
+                }
                 i += 2;
             }
             "--critique" => {
@@ -840,23 +1034,37 @@ fn main() {
         }
     }
 
-    if is_render_cmd && render_path.is_none() {
-        eprintln!("ERR: `sculta render` requires `--out preview.png`");
+    if is_render_cmd && render_paths.is_empty() && turntable_frames.is_none() {
+        eprintln!("ERR: `sculta render` requires `--out preview.png` or `--turntable N`");
         process::exit(2);
     }
     if preset_option && camera_path.is_some() {
         eprintln!("ERR: --camera supplies both view and image dimensions");
         process::exit(2)
     }
-    if is_draw_cmd && draw_path.is_none() {
+    if is_draw_cmd && draw_paths.is_empty() {
         eprintln!("ERR: `sculta draw` requires `--out blueprint.svg`");
         process::exit(2);
     }
-    if let Some(ref png) = render_path {
-        require_extension(if is_render_cmd { "--out" } else { "--render" }, png, "png");
+    if turntable_frames.is_none() {
+        for png in &render_paths {
+            require_extension(if is_render_cmd { "--out" } else { "--render" }, png, "png");
+        }
     }
-    if let Some(ref svg) = draw_path {
-        require_extension(if is_draw_cmd { "--out" } else { "--draw" }, svg, "svg");
+    for draw_path in &draw_paths {
+        let ext = draw_path
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
+        if !matches!(ext.as_str(), "svg" | "pdf" | "dxf") {
+            let flag = if is_draw_cmd { "--out" } else { "--draw" };
+            eprintln!(
+                "ERR: {flag} expects a .svg, .pdf, or .dxf path (got '{}')",
+                draw_path.display()
+            );
+            process::exit(2);
+        }
     }
 
     let fail_io = |msg: String| -> ! {
@@ -902,7 +1110,8 @@ fn main() {
 
     match eval_script_typed(&mut scene, dialect, &src) {
         Ok(mut obs) => {
-            let wrote_any = !out_paths.is_empty() || render_path.is_some() || draw_path.is_some();
+            let wrote_any =
+                !out_paths.is_empty() || !render_paths.is_empty() || !draw_paths.is_empty();
             if !export_scene && wrote_any {
                 if let Some((last, omitted, total_omitted)) = scene.implicit_single_export_omitted() {
                     let total_objs = 1 + total_omitted;
@@ -937,7 +1146,7 @@ fn main() {
             }
             let renders_png = out_paths
                 .iter()
-                .chain(render_path.iter())
+                .chain(render_paths.iter())
                 .any(|out| out.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")));
             if renders_png && camera_path.is_none() {
                 if let Some(warn) = sculta_core::render::render_size_clamp_warning(render_size) {
@@ -984,7 +1193,21 @@ fn main() {
                     }
                 }
             }
-            for out in out_paths.iter().chain(render_path.iter()) {
+            if let Some(frames) = turntable_frames {
+                let target_dir = out_paths
+                    .first()
+                    .or(render_paths.first())
+                    .cloned()
+                    .unwrap_or_else(|| PathBuf::from("frames"));
+                if let Err(e) =
+                    camera::render_turntable(&scene, export_scene, frames, render_size, &target_dir)
+                {
+                    fail_output(format!("turntable render failed: {e}"));
+                }
+                out_paths.clear();
+                render_paths.clear();
+            }
+            for out in out_paths.iter().chain(render_paths.iter()) {
                 if out
                     .extension()
                     .is_some_and(|e| e.eq_ignore_ascii_case("png"))
@@ -1023,11 +1246,34 @@ fn main() {
                     fail_output(format!("export failed: {e}"));
                 }
             }
-            if let Some(ref svg) = draw_path {
-                let res = if export_scene {
-                    scene.export_blueprint_svg_scene_with_options(svg, &blueprint_opts)
-                } else {
-                    scene.export_blueprint_svg_with_options(svg, None, &blueprint_opts)
+            for draw_path in &draw_paths {
+                let ext = draw_path
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .map(str::to_ascii_lowercase)
+                    .unwrap_or_default();
+                let res = match ext.as_str() {
+                    "pdf" => {
+                        if export_scene {
+                            scene.export_blueprint_pdf_scene_with_options(draw_path, &blueprint_opts)
+                        } else {
+                            scene.export_blueprint_pdf_with_options(draw_path, None, &blueprint_opts)
+                        }
+                    }
+                    "dxf" => {
+                        if export_scene {
+                            scene.export_scene_path(draw_path).map(|_| ())
+                        } else {
+                            scene.export(draw_path, None).map(|_| ())
+                        }
+                    }
+                    _ => {
+                        if export_scene {
+                            scene.export_blueprint_svg_scene_with_options(draw_path, &blueprint_opts)
+                        } else {
+                            scene.export_blueprint_svg_with_options(draw_path, None, &blueprint_opts)
+                        }
+                    }
                 };
                 if let Err(e) = res {
                     fail_output(format!("draw failed: {e}"));
@@ -1103,19 +1349,6 @@ fn main() {
             process::exit(1);
         }
     }
-}
-
-/// Store a picture path, refusing a second one: each picture is written to a single file, so a
-/// repeated flag would otherwise drop the earlier path silently.
-fn set_path_once(slot: &mut Option<PathBuf>, flag: &str, value: &str) {
-    if let Some(prev) = slot {
-        eprintln!(
-            "ERR: {flag} given more than once ('{}' and '{value}'); each picture takes one path",
-            prev.display()
-        );
-        process::exit(2);
-    }
-    *slot = Some(PathBuf::from(value));
 }
 
 /// Exit with a usage error unless `path` ends in `.{ext}` (any case): the render path always

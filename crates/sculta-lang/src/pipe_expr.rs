@@ -126,6 +126,11 @@ pub(crate) fn expect_comp_list(val: Val, max_iters: usize, ctx: &str) -> Result<
                 "{ctx}: expected 'range(...)' or list after 'in', got a mesh"
             ));
         }
+        Val::Lambda(_) => {
+            return Err(format!(
+                "{ctx}: expected 'range(...)' or list after 'in', got a function"
+            ));
+        }
     };
     if items.len() > max_iters {
         return Err(format!(
@@ -156,6 +161,7 @@ pub(crate) fn unpack_comp_item(
             Err(format!("{at} is string \"{s}\", expected {want} {unit}"))
         }
         Val::Mesh(_) => Err(format!("{at} is a mesh, expected {want} {unit}")),
+        Val::Lambda(_) => Err(format!("{at} is a function, expected {want} {unit}")),
     }
 }
 

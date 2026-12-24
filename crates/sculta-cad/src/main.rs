@@ -148,7 +148,7 @@ fn cmd_inspect_step(args: &[String]) -> std::result::Result<ExitCode, CliErr> {
         }
     }
     let path = input.ok_or_else(|| CliErr::usage("missing <file.step>"))?;
-    let bytes = std::fs::read(&path).map_err(|e| CliErr::runtime(format!("read '{path}': {e}")))?;
+    let bytes = sculta_cad::read_step_file_bounded(Path::new(&path))?;
     let summary = inspect_step_bytes(&bytes)?;
     if json_out {
         println!(
@@ -234,7 +234,7 @@ fn cmd_import_step(args: &[String]) -> std::result::Result<ExitCode, CliErr> {
     }
 
     let path = input.ok_or_else(|| CliErr::usage("missing <file.step>"))?;
-    let bytes = std::fs::read(&path).map_err(|e| CliErr::runtime(format!("read '{path}': {e}")))?;
+    let bytes = sculta_cad::read_step_file_bounded(Path::new(&path))?;
     let imported = import_step_bytes(&bytes)?;
     let part_names: Vec<String> = imported.scene.part_names();
     let copies = imported.scene.total_instance_count();

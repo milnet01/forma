@@ -521,8 +521,11 @@ section(flange, 0.0)
     assert.ok(result.stdout.includes(expected), result.stdout);
     assert.doesNotMatch(
       result.stdout,
-      /--no-fs|--allow-import-dir|--fs-root|--profile|--contact-tolerance|--report-disjoint|--camera/
+      /--no-fs|--allow-import-dir|--fs-root|--contact-tolerance|--report-disjoint|--camera/
     );
+    if (command === "eval" || command === "lint") {
+      assert.ok(result.stdout.includes("--profile"), result.stdout);
+    }
   }
   for (const [args, expected] of [
     [["help", "bogus"], ["unknown subcommand 'bogus'", "sculta --help"]],
@@ -1493,6 +1496,36 @@ section(flange, 0.0)
   assert.match(fontTexts[0], /failed to parse font/);
   assert.match(fontTexts[1], /outside the allowed --root/);
   console.log("PASS 7/7: MCP --root refuses blank and missing roots (exit 2), '..' after a missing folder or a symlink, a .blend written outside the root, and relative paths from outside the root");
+  // #757: zero-token MCP prompts & resources parity on WASM sculta-mcp.
+  const prReqs = [
+    { jsonrpc: "2.0", id: 1, method: "initialize", params: {} },
+    { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
+    { jsonrpc: "2.0", id: 3, method: "prompts/list", params: {} },
+    { jsonrpc: "2.0", id: 4, method: "prompts/get", params: { name: "print-ready-part", arguments: { part: "flange" } } },
+    { jsonrpc: "2.0", id: 5, method: "prompts/get", params: { name: "unknown-prompt" } },
+    { jsonrpc: "2.0", id: 6, method: "resources/list", params: {} },
+    { jsonrpc: "2.0", id: 7, method: "resources/read", params: { uri: "sculta://spec/deform" } },
+    { jsonrpc: "2.0", id: 8, method: "resources/read", params: { uri: "sculta://spec/unknown" } },
+  ];
+  const prRun = spawnSync(process.execPath, [join(ROOT, "bin", "sculta-mcp.mjs")], {
+    input: prReqs.map((r) => JSON.stringify(r)).join("\n") + "\n",
+    encoding: "utf-8",
+    env: { ...process.env, SCULTA_MCP_ROOT: "", SCULTA_MCP_LOG: "" },
+  });
+  assert.equal(prRun.status, 0, prRun.stderr);
+  const prResps = prRun.stdout.trim().split("\n").map((l) => JSON.parse(l));
+  assert.ok(prResps[0].result.capabilities.prompts && prResps[0].result.capabilities.resources);
+  assert.equal(prResps[1].result.tools.length, 4);
+  assert.deepEqual(
+    prResps[2].result.prompts.map((p) => p.name),
+    ["print-ready-part", "visual-review", "assembly-check"]
+  );
+  assert.ok(prResps[3].result.messages[0].content.text.includes("flange"));
+  assert.equal(prResps[4].error.code, -32602);
+  assert.equal(prResps[5].result.resources.length, 7);
+  assert.ok(prResps[6].result.contents[0].text.includes("deform("));
+  assert.equal(prResps[7].error.code, -32602);
+  console.log("PASS 8/8: MCP prompts and resources");
 } finally {
   rmSync(tmp, { recursive: true, force: true });
 }

@@ -120,6 +120,30 @@ pub fn tools_list_json() -> Value {
                 },
                 "required": ["input"]
             }
+        },
+        {
+            "name": "cad_solve_sketch",
+            "description": "Solve a dimensioned 2D parametric sketch (points, circles, rects + geometric/distance/symmetry/tangency constraints), returning solved coordinates, remaining degrees of freedom, reference dimensions, or conflicting constraint names.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "entities": { "type": "array", "items": { "type": "object" } },
+                    "constraints": { "type": "array", "items": { "type": "object" } }
+                },
+                "required": ["entities", "constraints"]
+            }
+        },
+        {
+            "name": "cad_resolve_workplane",
+            "description": "Resolve persistent face-attached workplane references against a Sculta scene, reporting resolved local frames or split/ambiguous/missing face diagnostics with affected feature IDs.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "input": { "type": "string", "description": "Path to .sculta/.step file or inline Sculta-Pipe script" },
+                    "references": { "type": "array", "items": { "type": "object" } }
+                },
+                "required": ["input", "references"]
+            }
         }
     ])
 }
@@ -379,6 +403,8 @@ fn dispatch_tool(
         "cad_iso_fit" => tool_iso_fit(args),
         "cad_params" => tool_params(args, roots),
         "cad_probe" => tool_probe(args, roots),
+        "cad_solve_sketch" => tool_solve_sketch(args),
+        "cad_resolve_workplane" => tool_resolve_workplane(args, roots),
         other => Err(format!("unknown tool '{other}'")),
     }
 }
@@ -394,7 +420,8 @@ fn load_step_bytes_arg(args: &Value, roots: &[PathBuf]) -> std::result::Result<V
         return Ok(trimmed.as_bytes().to_vec());
     }
     check_root(roots, trimmed, "input path")?;
-    std::fs::read(Path::new(trimmed)).map_err(|e| format!("failed to read '{trimmed}': {e}"))
+    crate::step_import::read_step_file_bounded(Path::new(trimmed))
+        .map_err(|e| format!("failed to read '{trimmed}': {e}"))
 }
 
 fn load_script_text_arg(args: &Value, roots: &[PathBuf]) -> std::result::Result<String, String> {
@@ -601,6 +628,37 @@ fn tool_probe(args: &Value, roots: &[PathBuf]) -> std::result::Result<Value, Str
         }
     };
     serde_json::to_value(hit).map_err(|e| e.to_string())
+}
+
+fn tool_solve_sketch(args: &Value) -> std::result::Result<Value, String> {
+    let spec: crate::sketch_solver::SketchSpec =
+        serde_json::from_value(args.clone()).map_err(|e| format!("invalid sketch spec: {e}"))?;
+    let res = crate::sketch_solver::solve_sketch(&spec).map_err(|e| e.to_string())?;
+    serde_json::to_value(res).map_err(|e| e.to_string())
+}
+
+fn tool_resolve_workplane(
+    args: &Value,
+    roots: &[PathBuf],
+) -> std::result::Result<Value, String> {
+    let input = req_str(args, "input")?;
+    let refs_val = args
+        .get("references")
+        .ok_or_else(|| "missing required 'references' array".to_string())?;
+    let refs: Vec<crate::workplane::FaceReference> =
+        serde_json::from_value(refs_val.clone()).map_err(|e| format!("invalid references: {e}"))?;
+    let loaded = load_cad_path_or_inline_with_roots(input, roots).map_err(|e| e.to_string())?;
+    let scene = match loaded {
+        LoadedCadInput::Scene(s) => s,
+        LoadedCadInput::Mesh(m) => {
+            let mut s = sculta_core::Scene::new();
+            s.strict_manifold = false;
+            s.set_part("part", m).map_err(|e| e.to_string())?;
+            s
+        }
+    };
+    let resolutions = crate::workplane::verify_workplane_references(&scene, &refs);
+    serde_json::to_value(json!({ "resolutions": resolutions })).map_err(|e| e.to_string())
 }
 
 fn req_str<'a>(args: &'a Value, key: &str) -> std::result::Result<&'a str, String> {

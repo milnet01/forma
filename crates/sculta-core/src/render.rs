@@ -5,6 +5,7 @@
 //! overlays, and a zero-dependency pure-Rust PNG encoder (for VLM visual inspection without
 //! needing a GPU, X11/Wayland, or Blender).
 
+use crate::sorting::SharedSort as _;
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
 use crate::simd::F32x4;
@@ -2991,7 +2992,7 @@ fn emit_view_feature_callouts(
         return;
     }
     // Sort deterministically: largest diameter first, then (u, v).
-    aligned.sort_by(|a, b| {
+    aligned.sort_shared_by(|a, b| {
         b.diameter
             .total_cmp(&a.diameter)
             .then_with(|| a.u.total_cmp(&b.u))
@@ -3703,6 +3704,248 @@ pub fn write_blueprint_svg_with_options(
     let mut bw = BufWriter::new(f);
     bw.write_all(svg.as_bytes()).map_err(|e| e.to_string())?;
     bw.flush().map_err(|e| e.to_string())
+}
+
+/// Export a crisp vector A4-landscape PDF 1.4 technical blueprint (#338), reusing the exact
+/// orthographic + isometric view, hidden-line, dimension, and callout geometry of the SVG engine.
+pub fn render_blueprint_pdf_bytes_with_options(
+    mesh: &PolyMesh,
+    title: &str,
+    unit: crate::units::Unit,
+    opts: &BlueprintOptions,
+) -> Result<Vec<u8>, String> {
+    let svg = render_blueprint_svg_string_with_options(mesh, title, unit, opts)?;
+    Ok(svg_blueprint_to_pdf_bytes(&svg))
+}
+
+/// Write a crisp vector PDF 1.4 technical blueprint to disk (#338).
+pub fn write_blueprint_pdf_with_options(
+    mesh: &PolyMesh,
+    title: &str,
+    path: &Path,
+    unit: crate::units::Unit,
+    opts: &BlueprintOptions,
+) -> Result<(), String> {
+    let pdf = render_blueprint_pdf_bytes_with_options(mesh, title, unit, opts)?;
+    let f = File::create(path).map_err(|e| format!("create {}: {e}", path.display()))?;
+    let mut bw = BufWriter::new(f);
+    bw.write_all(&pdf).map_err(|e| e.to_string())?;
+    bw.flush().map_err(|e| e.to_string())
+}
+
+fn svg_blueprint_to_pdf_bytes(svg: &str) -> Vec<u8> {
+    // Map Sculta's 1200x900 SVG coordinate space onto A4 landscape (842 x 595 pt) with clean margins.
+    let page_w = 842.0_f64;
+    let page_h = 595.0_f64;
+    let margin = 18.0_f64;
+    let scale = ((page_w - 2.0 * margin) / 1200.0).min((page_h - 2.0 * margin) / 900.0);
+    let ox = 0.5 * (page_w - 1200.0 * scale);
+    let oy = 0.5 * (page_h - 900.0 * scale);
+    let tx = |x: f64| ox + x * scale;
+    let ty = |y: f64| page_h - (oy + y * scale);
+
+    let parse_attr = |tag: &str, name: &str| -> Option<String> {
+        let needle = format!("{name}=\"");
+        let start = tag.find(&needle)? + needle.len();
+        let rest = &tag[start..];
+        let end = rest.find('"')?;
+        Some(rest[..end].to_string())
+    };
+    let parse_f = |tag: &str, name: &str| -> Option<f64> {
+        parse_attr(tag, name)?.trim().parse::<f64>().ok()
+    };
+    let parse_rgb = |hex: &str| -> (f64, f64, f64) {
+        let s = hex.trim().trim_start_matches('#');
+        if s.len() == 6 {
+            let r = u8::from_str_radix(&s[0..2], 16).unwrap_or(20) as f64 / 255.0;
+            let g = u8::from_str_radix(&s[2..4], 16).unwrap_or(25) as f64 / 255.0;
+            let b = u8::from_str_radix(&s[4..6], 16).unwrap_or(35) as f64 / 255.0;
+            (r, g, b)
+        } else {
+            (0.08, 0.12, 0.18)
+        }
+    };
+    let pdf_escape = |s: &str| -> String {
+        s.replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace('\\', "\\\\")
+            .replace('(', "\\(")
+            .replace(')', "\\)")
+    };
+
+    let mut stream = String::with_capacity(svg.len());
+    stream.push_str("1 1 1 rg 0 0 842 595 re f\n");
+    let mut pos = 0usize;
+    while let Some(lt) = svg[pos..].find('<') {
+        let abs_lt = pos + lt;
+        let Some(gt) = svg[abs_lt..].find('>') else { break };
+        let tag = &svg[abs_lt..=abs_lt + gt];
+        pos = abs_lt + gt + 1;
+
+        if tag.starts_with("<line ") {
+            if let (Some(x1), Some(y1), Some(x2), Some(y2)) = (
+                parse_f(tag, "x1"),
+                parse_f(tag, "y1"),
+                parse_f(tag, "x2"),
+                parse_f(tag, "y2"),
+            ) {
+                let sw = parse_f(tag, "stroke-width").unwrap_or(1.0) * scale;
+                let (r, g, b) = parse_attr(tag, "stroke")
+                    .as_deref()
+                    .map_or((0.1, 0.1, 0.1), parse_rgb);
+                let dashed = tag.contains("stroke-dasharray=");
+                if dashed {
+                    stream.push_str("[3 2] 0 d ");
+                } else {
+                    stream.push_str("[] 0 d ");
+                }
+                stream.push_str(&format!(
+                    "{r:.3} {g:.3} {b:.3} RG {sw:.2} w {:.2} {:.2} m {:.2} {:.2} l S\n",
+                    tx(x1),
+                    ty(y1),
+                    tx(x2),
+                    ty(y2)
+                ));
+            }
+        } else if tag.starts_with("<rect ") {
+            if let (Some(x), Some(y), Some(w), Some(h)) = (
+                parse_f(tag, "x"),
+                parse_f(tag, "y"),
+                parse_f(tag, "width"),
+                parse_f(tag, "height"),
+            ) {
+                let sw = parse_f(tag, "stroke-width").unwrap_or(1.0) * scale;
+                let rx = tx(x);
+                let ry = ty(y + h);
+                let rw = w * scale;
+                let rh = h * scale;
+                if let Some(fill) = parse_attr(tag, "fill") {
+                    if fill != "none" {
+                        let (r, g, b) = parse_rgb(&fill);
+                        stream.push_str(&format!(
+                            "{r:.3} {g:.3} {b:.3} rg {rx:.2} {ry:.2} {rw:.2} {rh:.2} re f\n"
+                        ));
+                    }
+                }
+                if let Some(stroke) = parse_attr(tag, "stroke") {
+                    if stroke != "none" {
+                        let (r, g, b) = parse_rgb(&stroke);
+                        stream.push_str(&format!(
+                            "[] 0 d {r:.3} {g:.3} {b:.3} RG {sw:.2} w {rx:.2} {ry:.2} {rw:.2} {rh:.2} re S\n"
+                        ));
+                    }
+                }
+            }
+        } else if tag.starts_with("<polyline ") {
+            if let Some(pts_str) = parse_attr(tag, "points") {
+                let pts: Vec<(f64, f64)> = pts_str
+                    .split_whitespace()
+                    .filter_map(|pair| {
+                        let (a, b) = pair.split_once(',')?;
+                        Some((a.parse::<f64>().ok()?, b.parse::<f64>().ok()?))
+                    })
+                    .collect();
+                if pts.len() >= 2 {
+                    let sw = parse_f(tag, "stroke-width").unwrap_or(1.0) * scale;
+                    let (r, g, b) = parse_attr(tag, "stroke")
+                        .as_deref()
+                        .map_or((0.15, 0.39, 0.92), parse_rgb);
+                    stream.push_str(&format!(
+                        "[] 0 d {r:.3} {g:.3} {b:.3} RG {sw:.2} w {:.2} {:.2} m",
+                        tx(pts[0].0),
+                        ty(pts[0].1)
+                    ));
+                    for &(px, py) in &pts[1..] {
+                        stream.push_str(&format!(" {:.2} {:.2} l", tx(px), ty(py)));
+                    }
+                    stream.push_str(" S\n");
+                }
+            }
+        } else if tag.starts_with("<circle ") {
+            if let (Some(cx), Some(cy), Some(rad)) = (
+                parse_f(tag, "cx"),
+                parse_f(tag, "cy"),
+                parse_f(tag, "r"),
+            ) {
+                let sw = parse_f(tag, "stroke-width").unwrap_or(0.9) * scale;
+                let (r, g, b) = parse_attr(tag, "stroke")
+                    .as_deref()
+                    .map_or((0.15, 0.39, 0.92), parse_rgb);
+                let segs = 36usize;
+                let dash = if tag.contains("stroke-dasharray=") {
+                    "[4 2] 0 d "
+                } else {
+                    "[] 0 d "
+                };
+                stream.push_str(&format!("{dash}{r:.3} {g:.3} {b:.3} RG {sw:.2} w"));
+                for i in 0..=segs {
+                    let a = 2.0 * std::f64::consts::PI * (i as f64) / (segs as f64);
+                    let px = tx(cx + rad * a.cos());
+                    let py = ty(cy + rad * a.sin());
+                    let op = if i == 0 { "m" } else { "l" };
+                    stream.push_str(&format!(" {px:.2} {py:.2} {op}"));
+                }
+                stream.push_str(" S\n");
+            }
+        } else if tag.starts_with("<text ") {
+            if let (Some(x), Some(y)) = (parse_f(tag, "x"), parse_f(tag, "y")) {
+                if let Some(end_rel) = svg[pos..].find("</text>") {
+                    let body = pdf_escape(svg[pos..pos + end_rel].trim());
+                    pos += end_rel + 7;
+                    if !body.is_empty() {
+                        let fs = (parse_f(tag, "font-size").unwrap_or(11.0) * scale).clamp(5.0, 24.0);
+                        let (r, g, b) = parse_attr(tag, "fill")
+                            .as_deref()
+                            .map_or((0.1, 0.1, 0.15), parse_rgb);
+                        let anchor_shift = match parse_attr(tag, "text-anchor").as_deref() {
+                            Some("middle") => -(body.len() as f64) * fs * 0.27,
+                            Some("end") => -(body.len() as f64) * fs * 0.54,
+                            _ => 0.0,
+                        };
+                        stream.push_str(&format!(
+                            "BT {r:.3} {g:.3} {b:.3} rg /F1 {fs:.2} Tf {:.2} {:.2} Td ({body}) Tj ET\n",
+                            tx(x) + anchor_shift,
+                            ty(y)
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    let stream_bytes = stream.as_bytes();
+    let mut pdf = Vec::with_capacity(stream_bytes.len() + 1024);
+    pdf.extend_from_slice(b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
+    let mut offsets = [0usize; 6];
+
+    offsets[1] = pdf.len();
+    pdf.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+    offsets[2] = pdf.len();
+    pdf.extend_from_slice(b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n");
+    offsets[3] = pdf.len();
+    pdf.extend_from_slice(
+        b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 842 595] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n",
+    );
+    offsets[4] = pdf.len();
+    pdf.extend_from_slice(
+        b"4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+    );
+    offsets[5] = pdf.len();
+    pdf.extend_from_slice(format!("5 0 obj\n<< /Length {} >>\nstream\n", stream_bytes.len()).as_bytes());
+    pdf.extend_from_slice(stream_bytes);
+    pdf.extend_from_slice(b"endstream\nendobj\n");
+
+    let xref_pos = pdf.len();
+    pdf.extend_from_slice(b"xref\n0 6\n0000000000 65535 f \n");
+    for &off in &offsets[1..6] {
+        pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(
+        format!("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n").as_bytes(),
+    );
+    pdf
 }
 
 const fn make_crc32_table() -> [u32; 256] {

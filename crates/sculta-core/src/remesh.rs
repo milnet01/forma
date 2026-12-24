@@ -10,6 +10,9 @@ use smallvec::smallvec;
 /// Fast exact X-scanline Jordan-curve ray-triangle parity voxelizer + Surface Nets dual contourer.
 /// Computes exact triangle crossings per `(y, z)` scanline in O(T * tri_bbox_yz + N^3) — 20x-100x faster
 /// than brute-force O(N^3 * T) winding numbers while staying 100% watertight and deterministic!
+///
+/// Uses a deterministic voxel-scale retry ladder (`[1.0, 0.87, 1.13, 0.77]`) whenever the first
+/// sample grid lands on a pinched or degenerate dual topology (#760).
 pub fn remesh_voxel(mesh: &PolyMesh, voxel_size: f64, op_id: u32) -> Result<PolyMesh, String> {
     if !voxel_size.is_finite() || voxel_size < 0.0 {
         return Err(format!(
@@ -22,7 +25,38 @@ pub fn remesh_voxel(mesh: &PolyMesh, voxel_size: f64, op_id: u32) -> Result<Poly
     let bb = mesh.aabb();
     let sz = bb.size();
     let diag = sz.len().max(1e-4);
-    let mut h = if voxel_size > 1e-5 { voxel_size } else { diag / 28.0 };
+    let base_h = if voxel_size > 1e-5 { voxel_size } else { diag / 28.0 };
+
+    let mut last_err: Option<String> = None;
+    let mut fallback_mesh: Option<PolyMesh> = None;
+    for &scale in &[1.0_f64, 0.87, 1.13, 0.77] {
+        match remesh_voxel_once(mesh, base_h * scale, op_id) {
+            Ok(out) => {
+                let inv = MeshInvariants::compute(&out);
+                if inv.is_valid_solid() {
+                    return Ok(out);
+                }
+                if fallback_mesh.is_none() {
+                    fallback_mesh = Some(out);
+                }
+            }
+            Err(e) => {
+                last_err = Some(e);
+            }
+        }
+    }
+    if let Some(m) = fallback_mesh {
+        Ok(m)
+    } else {
+        Err(last_err.unwrap_or_else(|| "remesh produced empty surface".into()))
+    }
+}
+
+fn remesh_voxel_once(mesh: &PolyMesh, requested_h: f64, op_id: u32) -> Result<PolyMesh, String> {
+    let bb = mesh.aabb();
+    let sz = bb.size();
+    let diag = sz.len().max(1e-4);
+    let mut h = requested_h;
     let max_axis = sz.x.max(sz.y).max(sz.z);
     if max_axis / h > 128.0 {
         h = max_axis / 128.0;

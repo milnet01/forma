@@ -9,6 +9,7 @@ mod bare_expr;
 pub mod compact;
 mod pipe_expr;
 pub mod pipeline;
+mod repair;
 
 use sculta_core::{Observation, Scene, SceneError};
 use std::fmt;
@@ -132,6 +133,9 @@ pub fn eval_script_with_unit(
 }
 
 /// Typed variant of [`eval_script_with_unit`] using `Scene::with_transaction`.
+///
+/// When a Sculta-Pipe script fails, the error gains a verified `; fix: <corrected line>`
+/// (see `repair`). Scripts that evaluate today are unaffected: repair runs only on failure.
 pub fn eval_script_with_unit_typed(
     scene: &mut Scene,
     dialect: Dialect,
@@ -140,6 +144,41 @@ pub fn eval_script_with_unit_typed(
 ) -> Result<Observation, LangError> {
     // Ignore a single UTF-8 BOM at the start of either dialect.
     let src = src.strip_prefix('\u{feff}').unwrap_or(src);
+    match eval_script_core(scene, dialect, src, unit) {
+        Err(LangError::Message(msg)) if dialect == Dialect::Pipe => {
+            // The failed transaction already rolled `scene` back to its pre-eval state.
+            // Disable filesystem imports on the scratch copy so speculative hint verification
+            // can never read local files that the failing script never reached (#902).
+            let mut base = scene.clone();
+            base.allow_fs_import = false;
+            #[cfg(not(target_arch = "wasm32"))]
+            let started = Instant::now();
+            Err(LangError::Message(repair::annotate(src, msg, |patched| {
+                // Verification re-runs the script; heavy scripts keep the plain error.
+                #[cfg(not(target_arch = "wasm32"))]
+                if started.elapsed() > REPAIR_TIME_BUDGET {
+                    return Err("repair budget spent".to_string());
+                }
+                let mut scratch = base.clone();
+                eval_script_core(&mut scratch, dialect, patched, unit)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            })))
+        }
+        other => other,
+    }
+}
+
+/// Wall-clock cap on verifying fixes for one failed eval.
+#[cfg(not(target_arch = "wasm32"))]
+const REPAIR_TIME_BUDGET: std::time::Duration = std::time::Duration::from_millis(400);
+
+fn eval_script_core(
+    scene: &mut Scene,
+    dialect: Dialect,
+    src: &str,
+    unit: Option<sculta_core::Unit>,
+) -> Result<Observation, LangError> {
     #[cfg(not(target_arch = "wasm32"))]
     let t0 = Instant::now();
     let prev = scene.invariants_map();
@@ -209,7 +248,7 @@ Topics: deform(solidify,deform,smooth_add/cut) curves(bezier,nurbs,sweep,rect2d/
 pub fn op_usage_hint(name: &str) -> Option<&'static str> {
     match name {
         "solidify" => Some("solidify(t, offset=-1.0, open_top=false)"),
-        "deform" => Some("deform(\"bend\"|\"twist\"|\"taper\", axis=x|y|z, angle=45, factor=0.5, subdivs=0) | deform(\"curve\", path=[(x,y,z),...], axis=x|y|z) | deform(\"lattice\", corners=[8 pts])"),
+        "deform" => Some("deform(\"bend\"|\"twist\"|\"taper\", axis=x|y|z, angle=45, factor=0.5, subdivs=0) | deform(\"curve\", path=[(x,y,z),...], axis=x|y|z) | deform(\"lattice\", corners=[8 pts]) | deform(\"noise\", amount=0.2, scale=1.0, octaves=4, seed=0)"),
         "bezier" => Some("bezier([(x,y,z),...], segs=24)"),
         "nurbs" | "bspline" => Some("nurbs([(x,y,z),...], degree=3, segs=32, weights=)"),
         "sweep" => Some("sweep(profile2d, path3d, scale_end=1.0, scales=, cap=\"flat\"|\"round\"|\"round_tip\", twist=0.0, closed=false, up=)"),
@@ -217,7 +256,7 @@ pub fn op_usage_hint(name: &str) -> Option<&'static str> {
         "tangents" => Some("tangents(mode=\"mikk\"|\"radial\", origin=(x,y,z), axis=z)"),
         "normals" => Some("normals(\"up\") | normals(\"out\", at=(x,y,z))"),
         "decal_anchor" | "anchor" => Some("decal_anchor(name, size=(w,h[,d]), at=(x,y,z), normal=(0,0,1), up=(0,1,0), mode=)"),
-        "vcolor" | "bake_color" => Some("vcolor(color=(r,g,b), low=, high=, axis=z, sun=(x,y,z), shadow=, ambient=0.35, steps=0, ao=0, faces=, multiply=false)"),
+        "vcolor" | "bake_color" => Some("vcolor(color=(r,g,b), low=, high=, ramp=[(pos,(r,g,b)),...], axis=z, sun=(x,y,z), shadow=, ambient=0.35, steps=0, ao=0, faces=, multiply=false)"),
         "decimate" | "lod" => Some("decimate(ratio=0.5, faces=)"),
         "remesh" => Some("remesh(voxel_size=0.0)"),
         "repair" => Some("repair(weld_tol=0.0, fill_holes=true, fix_winding=true)"),
@@ -242,7 +281,10 @@ pub fn op_usage_hint(name: &str) -> Option<&'static str> {
         "bisect" => Some("bisect(normal=(0,0,1), offset=0.0, clear_inner=false)"),
         "load_scene" => Some("load_scene(\"path.glb\", yup=, frames=)"),
         "load_solid" => Some("load_solid(\"path.glb\", yup=)"),
-        "load" | "import" => Some("load(\"path.glb|obj|stl\", yup=)"),
+        "load" | "import" => Some("load(\"path.glb|obj|stl\", yup=, union=false)"),
+        "intent" => Some("intent(\"seated\"|\"reveal\"|\"display\"|\"sheet\")"),
+        "noise" => Some("noise(x, y=0, z=0, seed=0)"),
+        "scatter" => Some("scatter(part, count, seed=0, faces=)"),
         "group" => Some("group(\"parent/child\") or group(\"parent/child\", [\"a\", \"b\"])"),
         "inst" | "instance" => Some("inst(proto, at=[(x,y,z),...], rot=[(rx,ry,rz),...], scale=, group=, name=)"),
         _ => None,
@@ -258,6 +300,7 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
              - `deform(\"bend\"|\"twist\"|\"taper\", axis=x|y|z, angle=45, factor=0.5, subdivs=0)` — auto-subdivides & deforms\n\
              - `deform(\"curve\", path=[(x,y,z),...], axis=x|y|z)` — parallel-transport curve warp (accepts `bezier()`/`nurbs()`)\n\
              - `deform(\"lattice\", corners=[8 Vec3 points in (x,y,z) bit order: 000,100,010,110,001,101,011,111])` — trilinear 3D FFD cage\n\
+             - `deform(\"noise\", amount=0.2, scale=1.0, octaves=4, seed=0)` — deterministic fBM normal displacement (accepts `amp=` alias); pair with `noise(x, y=0, z=0, seed=0)` in expressions and `scatter(part, count, seed=0, faces=)` for terrain/rock scatter\n\
              - `smooth_add(other, r, voxel_size=0)` (`sadd`), `smooth_cut(other, r, voxel_size=0)` (`scut`), `smooth_intersect(other, r, voxel_size=0)` (`sintersect`) — C¹ polynomial SDF smooth-filleted booleans (guaranteed WT=ok NM=0 B=0; preserves materials)"
         ),
         "curves" => Ok(
@@ -277,7 +320,7 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
              - `normals(\"up\")` / `normals(\"out\", at=(x,y,z))` — flat `card()`/`poly2d()` foliage only: light grass like the ground, or a leaf crown like a ball around `at` (default: middle of its bounds). Moves and copies carry them; deforms, `smooth()` and other rebuilding ops drop them with a note, so call it after those\n\
              - `unwrap(angle=45, margin=0.01)` — pure-Rust LSCM conformal UV unwrap + MaxRects atlas pack into [0,1]^2 (auto-emits MikkTSpace glTF `TANGENT`)\n\
              - `tangents(mode=\"mikk\"|\"radial\", origin=, axis=)` — emit glTF `TANGENT` (`VEC4`); `\"radial\"` infers revolution axis for spun-metal anisotropy\n\
-             - `vcolor(color=, low=, high=, axis=z, sun=, shadow=, ambient=0.35, steps=0, ao=0, faces=, multiply=false)` — bake per-corner vertex colors (gradients, directional/toon ramps, base/underside AO) exported as glTF 2.0 `COLOR_0`\n\
+             - `vcolor(color=, low=, high=, ramp=[(pos, color), ...], axis=z, sun=, shadow=, ambient=0.35, steps=0, ao=0, faces=, multiply=false)` — bake per-corner vertex colors (model-unit height ramps, gradients, directional/toon ramps, base/underside AO) exported as glTF 2.0 `COLOR_0`\n\
              - `decimate(ratio=0.5, faces=)` — Link-Condition QEM LOD reduction keeping WT=ok NM=0"
         ),
         "remesh" => Ok(
@@ -285,7 +328,7 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
              - `repair(weld_tol=0.0, fill_holes=true, fix_winding=true)` — topology-preserving mesh healing (welds vertices, removes degenerate/duplicate faces, splits boundary T-junctions, prunes non-manifold fins, fixes winding, caps holes while keeping original sharp CAD edges)\n\
              - `remesh(voxel_size=0.0)` — Surface Nets voxel remesh (0 = auto diag/28; heals dirty/multi-shell meshes to watertight)\n\
              - `bisect(normal=(0,0,1), offset=0.0, clear_inner=false)` — plane cut with a planar cap unless an existing opening survives\n\
-             - `load(\"path.glb|obj|stl\")` — import external 3D asset (or uploaded key in sculta-server)\n\
+             - `load(\"path.glb|obj|stl\", union=false)` — import external 3D asset (pass `union=true` to union multi-shell imports into one solid)\n\
              - `features(part)` — compile & cache compact CAD facts (planes, bores/bosses, symmetry, wall thickness)"
         ),
         "scene" => Ok(
@@ -298,6 +341,7 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
              - Automatic O(V) GLB deduplication also collapses identical/translated/rotated/scaled parts into 1 shared glTF mesh automatically.\n\
              - Engine-ready GLB nodes: bare `pivot(\"base\"|\"center\"|\"origin\")` sets every part's origin (geometry is stored relative to it; world placement unchanged); per part `| pivot(\"base\")` or a hinge point `| pivot((x,y,z))` (set last). A scene that uses part pivots keeps one mesh per part (no deduplication).\n\
              - Pass `scene: true` to MCP `export` (or `--scene` in `sculta eval` / `sculta render` / `sculta draw`) to export ALL named parts & instances together (`.glb`/`.blend` hierarchy, `.obj` `o <name>` groups, multi-`<object>` `.3mf`, multi-solid `.step`, combined `.stl`, and full-scene `.png`/`.svg` previews). Without `--scene`, only the last-modified part exports.\n\
+             - `part | intent(\"seated\"|\"reveal\"|\"display\"|\"sheet\")` — declare intentional assembly contacts/reveals/thin backdrops so `lint` logs matching findings as `Info` while keeping `clean: true`.\n\
              - Prefix temporary/helper meshes with `_` (e.g. `_bar = ...`) so they stay local and do not appear in `scene.parts` or `scene: true` exports; remove an existing named part or instance set with `del(\"name\")`."
         ),
         "stdlib" | "lib" | "library" | "hardware" | "macros" | "idioms" => Ok(
@@ -324,10 +368,10 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
              - Statements per eval: 4,096 default (1,024 in sculta-server, which also stops a script after 30 s); split across eval calls or use comprehensions/at=[]/inst()\n\
              - Faces per part / prototype: 200,000 max (`subsurf` levels capped at 4; `icosphere` subdiv 0..5 = 20..20,480 faces)\n\
              - Scene: 4,096 `inst()` copies and 1,000,000 faces, each prototype counted once (2,048 and 500,000 in sculta-server); every copy counts when it is unpacked (all scene outputs but .glb/.gltf/.blend). `_local` meshes together have the same face limit. Undo steps and checkpoints may hold twice that; past it the oldest go, with a warning\n\
-             - Lists, `range()`, `at=[...]`, and boolean batches: 512 items max per call (multi-tool boolean: `tools * placements <= 512`, and the placed tools together stay within the scene's face limit); compact `@` 512 placements; 8,192 total comprehension steps/eval, where an empty inner range counts as one\n\
+             - `range()`: 2,048 items; list joins, `at=[...]` and boolean batches: 512 items per call (multi-tool boolean: `tools * placements <= 512`, and the placed tools together stay within the scene's face limit); compact `@` 512 placements; 32,768 total comprehension steps/eval, where an empty inner range counts as one\n\
              - Values held at once: 1,000,000 over all variables, arguments and lists (a list, each item and each 32 bytes of text count as one); lists nest 128 deep\n\
              - Patterns: `array()` / `radial()` max 256 copies (64 overlapping CSG unions); use `inst(proto, at=[...])` for larger counts\n\
-             - Macros & nesting: 16 call depth, 2,048 macro calls/eval, 128 parser levels (~63 nested parens/brackets), 16 MiB string joins/eval\n\
+             - Macros & nesting: 16 call depth, 8,192 macro calls/eval, 128 parser levels (~63 nested parens/brackets), 16 MiB string joins/eval\n\
              - Segment ranges: `bevel` segs 1..8 (rims, vertical edges and shape= 1..32); `grid_on` 1,024 openings per face; `revolve`/`pipe` segs 3..128; `loft` segs 8..128; `torus` segs 3..96, rings 3..48; `sphere` rings 3..48\n\
              - Imports (`load`/`load_scene`): 32 MB file size, 200,000 faces, 4,096 instances, 16,384 node visits; MCP frame limit 16 MiB"
         ),
@@ -587,7 +631,7 @@ mod tests {
 
         let e_load = eval_script(&mut s, Dialect::Pipe, "a = load()").unwrap_err();
         assert!(
-            e_load.contains("(usage: load(\"path.glb|obj|stl\", yup=))"),
+            e_load.contains("(usage: load(\"path.glb|obj|stl\", yup=, union=false))"),
             "{e_load}"
         );
     }

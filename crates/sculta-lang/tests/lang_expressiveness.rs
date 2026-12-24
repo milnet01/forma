@@ -98,9 +98,9 @@ reg = extrude2d([(0, 0), (2, 0), (2, 2), (0, 2)], 0, 1)
     assert!(MeshInvariants::compute(s2.get_part("rev_pins").unwrap()).watertight);
     assert!(MeshInvariants::compute(s2.get_part("reg").unwrap()).watertight);
 
-    // Safety limits: >512 iterations, step == 0, non-integer bounds
+    // Safety limits: >2048 iterations, step == 0, non-integer bounds
     let mut s_err = Scene::new();
-    let err_cap = eval_script(&mut s_err, Dialect::Pipe, "xs = [i for i in range(513)]").unwrap_err();
+    let err_cap = eval_script(&mut s_err, Dialect::Pipe, "xs = [i for i in range(2049)]").unwrap_err();
     assert!(err_cap.contains("exceeds limit"), "err={err_cap}");
 
     let err_zero = eval_script(&mut s_err, Dialect::Pipe, "xs = [i for i in range(0, 10, 0)]").unwrap_err();

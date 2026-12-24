@@ -1,6 +1,6 @@
 # Language, units, and formats reference
 
-Authoritative specification for Sculta's two modeling dialects, semantic selectors, progressive topic extensions, unit system, and import/export formats (`v0.4.7`). For the exact live compiled prompt text, run `sculta spec` or `npx sculta-3d spec`.
+Authoritative specification for Sculta's two modeling dialects, semantic selectors, progressive topic extensions, unit system, and import/export formats (`v0.4.8`). For the exact live compiled prompt text, run `sculta spec` or `npx sculta-3d spec`.
 
 ## Coordinate system and evaluation rules
 
@@ -10,6 +10,7 @@ Authoritative specification for Sculta's two modeling dialects, semantic selecto
 - **Variables & scope**: Scalar variables persist across stateful `eval` calls (such as MCP sessions) and roll back with `tx`. Mesh variables prefixed with `_` (for example `_tmp = ...`) stay local to the script and do not pollute `scene.parts` or `scene: true` exports. Use `del("name")` to delete a named part from `scene.parts`.
 - **Comments** start with `#` and run to the end of the line in both dialects. Put one on its own line or after a statement such as `base = box(4, 2, 0.4)  # plate`. Sculta-Pipe keeps a quoted `#` as text, uses `//` for floor division and rejects `/* */` comments.
 - **Undo and rollback** apply to the session. A successful edit creates one undo step for the entire `eval_script` call. Read-only queries and checkpoints leave the undo stack unchanged. If a statement fails or violates strict invariants, Sculta restores the previous geometry, scalar variables, units and history. To return to a point within a script, use `checkpoint("x")` before editing and `rollback("x")` to restore it. In Compact, use `ckpt x` and `rb x`.
+- **Error fixes**: When a `Sculta-Pipe` script fails, the error ends with `; fix: <corrected line>`. Several fixed lines appear as `; fix line N: ...`, and an error that still remains further down appears as `; next: ...`. Fixes cover common foreign idioms, such as method chaining (`box(...).cut(...)`), mesh `+`/`-`, OpenSCAD `cube`/`difference`/`$fn`/`center=true`/vector arguments, `fillet`/`chamfer`, named colours, and misspelt names or keywords. A fix is shown only if the patched script evaluates past that line on a sandboxed scratch copy of the scene (with filesystem imports disabled), so the grammar is unchanged and working scripts behave as before. When nothing verifies, the error may end with `; hint: ...` instead.
 
 ## Dialects
 
@@ -40,7 +41,7 @@ A zero result is always `0`, never `-0`, and a result that is not finite is an e
 Pass one input to `len` or `sum`, either by position or with the keyword `xs=` or `list=`.
 For example, `p = box(len([1,2,3]), sum([1,2,3]), len("abcd"))` builds a 3 × 6 × 4 box.
 
-`sin`, `cos`, `atan2` and `pow` come from the platform maths library and can differ in the last bit between native and WASM.
+`sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, and `pow` come from the platform maths library and can differ in the last bit (1 ULP) between native and WASM builds.
 `floor`, `ceil`, `round` and `%` of such a value can therefore differ between the two when it sits exactly on a boundary, as in any language that uses the platform library.
 `rand` takes whole numbers so that passing such a value straight in fails with an error on at least one of the two instead of moving a part; a whole number computed from it, for example with `round` or a subtraction, can still differ.
 `rand` is SplitMix64 over the IEEE-754 bits of both arguments, with `-0` taken as `0`: `(mix(bits(i) ^ mix(bits(seed))) >> 11) / 2^53`.
@@ -97,6 +98,12 @@ tree = card(1, 2, uv=(0.01, 0.01, 0.49, 0.99), rot=(90, 0, 0), z0=0)
   | mat("leaf", double_sided=true)
 assert tris(tree) <= 4
 ```
+
+> **Hollow `revolve()` bowl profile:** an open profile automatically caps to the `r = 0` axis, which fills the center. To build a hollow stadium bowl or open ring, trace both the outer and inner wall and repeat the starting `(r, z)` point to close the 2D loop:
+> ```text
+> bowl = revolve([(18, 0), (26, 0), (30, 8), (28, 8), (24, 1.5), (18, 1.5), (18, 0)], segs=48)
+> assert section_loops(bowl, 4.0) == 2   # open interior cavity (genus 1)
+> ```
 
 ## Core `Sculta-Pipe` operators and queries
 
@@ -241,7 +248,7 @@ Sculta exports `.3mf` for slicers. To load the geometry back into Sculta at the 
 
 Import safety budgets (`crates/sculta-core/src/import.rs`): 32 MB max file size, 200,000 faces per import (1,000,000 over all placed copies in 3MF and DAE), 4,096 mesh instances, and 16,384 node visits.
 
-Sculta-Pipe allows 512 items per `range()`, 8,192 comprehension steps and 2,048 macro calls per evaluation. The default statement limit is 4,096 (1,024 on the server). Macro calls can nest 16 deep. The parser allows 128 levels, or about 63 nested brackets or calls. A script can hold 1,000,000 values at once in its variables, arguments and lists: a list, each of its items and each 32 bytes of text count as one. Lists can nest 128 deep.
+Sculta-Pipe allows 2,048 items per `range()`, 32,768 comprehension steps and 8,192 macro calls per evaluation. The default statement limit is 4,096 (1,024 on the server). Macro calls can nest 16 deep. The parser allows 128 levels, or about 63 nested brackets or calls. A script can hold 1,000,000 values at once in its variables, arguments and lists: a list, each of its items and each 32 bytes of text count as one. Lists can nest 128 deep.
 
 A scene holds up to 4,096 `inst()` copies and 1,000,000 faces (2,048 and 500,000 on the server). Each instance prototype counts once, because its copies share it. A whole-scene `.glb`, `.gltf` or `.blend` export keeps them shared. The other scene outputs, `sculta convert`, `sculta-print` and `sculta-texture --scene --render` unpack the copies, and then each copy counts towards the same face limit. A STEP import counts all its solids towards that limit too.
 

@@ -3,6 +3,7 @@
 //! - Non-linear deformers: `deform_simple` (bend, twist, taper), `deform_curve`, `deform_lattice`
 //!   with automatic edge pre-subdivision so coarse primitives deform smoothly!
 
+use crate::sorting::SharedSort as _;
 use crate::analytic::SurfaceRef;
 use crate::math::Vec3;
 use crate::mesh::{edge_key, Face, PolyMesh};
@@ -1325,7 +1326,7 @@ pub fn deform_curve_subdivs_with_warning(
                 }
             }
         }
-        ps.sort_by(f64::total_cmp);
+        ps.sort_shared_by(f64::total_cmp);
         let dedup_tol = 1e-7 * span0;
         let mut deduped: Vec<f64> = Vec::with_capacity(ps.len());
         for q in ps {
@@ -1592,5 +1593,163 @@ pub fn wave_heights(
             out.push(h * pulse);
         }
     }
+    Ok(out)
+}
+
+#[inline]
+fn splitmix64(mut z: u64) -> u64 {
+    z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+#[inline]
+fn noise_grad3(ix: i64, iy: i64, iz: i64, seed: u64, dx: f64, dy: f64, dz: f64) -> f64 {
+    // Hash integer lattice corner with SplitMix64 (pure integer ops -> identical bits native & WASM).
+    let mut h = seed ^ 0x243F_6A88_85A3_08D3;
+    h = splitmix64(h ^ (ix as u64));
+    h = splitmix64(h ^ (iy as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+    h = splitmix64(h ^ (iz as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9));
+    // Ken Perlin's 12 improved 3D cube-edge gradient directions.
+    match (h & 15) as u8 {
+        0 | 12 => dx + dy,
+        1 | 13 => -dx + dy,
+        2 => dx - dy,
+        3 => -dx - dy,
+        4 => dx + dz,
+        5 => -dx + dz,
+        6 => dx - dz,
+        7 => -dx - dz,
+        8 => dy + dz,
+        9 | 14 => -dy + dz,
+        10 => dy - dz,
+        _ => -dy - dz,
+    }
+}
+
+#[inline]
+fn perlin_fade(t: f64) -> f64 {
+    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+}
+
+/// Deterministic improved Perlin 3D gradient noise in `[0.0, 1.0]` using SplitMix64 lattice hashing (#463).
+///
+/// Uses only `+`, `-`, `*`, and `floor` so native and WASM builds return identical bits. A fixed
+/// irrational offset keeps whole-number grid coordinates `(i, j, 0)` off the zero-crossing lattice.
+pub fn noise3(x: f64, y: f64, z: f64, seed: u64) -> f64 {
+    // Fixed irrational offset so integer grids do not collapse to 0.5.
+    let px = x + 0.314_159_265_358_979_3;
+    let py = y + 0.271_828_182_845_904_5;
+    let pz = z + 0.161_803_398_874_989_5;
+
+    let xi = px.floor() as i64;
+    let yi = py.floor() as i64;
+    let zi = pz.floor() as i64;
+    let xf = px - (xi as f64);
+    let yf = py - (yi as f64);
+    let zf = pz - (zi as f64);
+
+    let u = perlin_fade(xf);
+    let v = perlin_fade(yf);
+    let w = perlin_fade(zf);
+
+    let n000 = noise_grad3(xi, yi, zi, seed, xf, yf, zf);
+    let n100 = noise_grad3(xi + 1, yi, zi, seed, xf - 1.0, yf, zf);
+    let n010 = noise_grad3(xi, yi + 1, zi, seed, xf, yf - 1.0, zf);
+    let n110 = noise_grad3(xi + 1, yi + 1, zi, seed, xf - 1.0, yf - 1.0, zf);
+    let n001 = noise_grad3(xi, yi, zi + 1, seed, xf, yf, zf - 1.0);
+    let n101 = noise_grad3(xi + 1, yi, zi + 1, seed, xf - 1.0, yf, zf - 1.0);
+    let n011 = noise_grad3(xi, yi + 1, zi + 1, seed, xf, yf - 1.0, zf - 1.0);
+    let n111 = noise_grad3(xi + 1, yi + 1, zi + 1, seed, xf - 1.0, yf - 1.0, zf - 1.0);
+
+    let x00 = n000 + u * (n100 - n000);
+    let x10 = n010 + u * (n110 - n010);
+    let x01 = n001 + u * (n101 - n001);
+    let x11 = n011 + u * (n111 - n011);
+    let y0 = x00 + v * (x10 - x00);
+    let y1 = x01 + v * (x11 - x01);
+    let val = y0 + w * (y1 - y0);
+    (0.5 + 0.5 * val).clamp(0.0, 1.0)
+}
+
+/// Zero-centered multi-octave fractal Brownian motion in `[-1.0, 1.0]` (#771, #463).
+pub fn fbm3(p: Vec3, octaves: usize, seed: u64) -> f64 {
+    let octs = octaves.clamp(1, 12);
+    let mut sum = 0.0;
+    let mut amp = 1.0;
+    let mut freq = 1.0;
+    let mut norm = 0.0;
+    for oct in 0..octs {
+        let s = splitmix64(seed.wrapping_add((oct as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)));
+        let n = 2.0 * noise3(p.x * freq, p.y * freq, p.z * freq, s) - 1.0;
+        sum += amp * n;
+        norm += amp;
+        amp *= 0.5;
+        freq *= 2.0;
+    }
+    if norm > 0.0 {
+        (sum / norm).clamp(-1.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+/// Displace every shared vertex along its area-weighted outward normal by
+/// `amount * fbm3(p * scale, octaves, seed)` (#771, #463).
+pub fn deform_noise(
+    mesh: &PolyMesh,
+    amount: f64,
+    scale: f64,
+    octaves: usize,
+    seed: u64,
+    _op_id: u32,
+) -> Result<PolyMesh, String> {
+    if !amount.is_finite() {
+        return Err(format!("deform('noise'): amount must be finite (got {amount})"));
+    }
+    if !scale.is_finite() || scale <= 0.0 {
+        return Err(format!("deform('noise'): scale must be finite and > 0 (got {scale})"));
+    }
+    if !(1..=12).contains(&octaves) {
+        return Err(format!(
+            "deform('noise'): octaves must be in 1..=12 (got {octaves})"
+        ));
+    }
+    if mesh.verts.is_empty() || mesh.faces.is_empty() {
+        return Err("deform('noise'): empty mesh".into());
+    }
+
+    let mut acc = vec![Vec3::ZERO; mesh.verts.len()];
+    for (fi, f) in mesh.faces.iter().enumerate() {
+        let n = mesh.face_normal(fi);
+        let a = mesh.face_area(fi);
+        if n.len_sq() <= 1e-24 || !a.is_finite() || a <= 0.0 {
+            continue;
+        }
+        let w = n.normalized() * a;
+        for &vi in &f.verts {
+            if vi < acc.len() {
+                acc[vi] += w;
+            }
+        }
+    }
+
+    let shells = capture_shell_signs(mesh);
+    let mut out = mesh.clone();
+    out.surfaces.clear();
+    for f in &mut out.faces {
+        f.surface = None;
+    }
+    for (vi, v) in out.verts.iter_mut().enumerate() {
+        let n_len = acc[vi].len();
+        if n_len > 1e-12 {
+            let n = acc[vi] / n_len;
+            let disp = amount * fbm3(*v * scale, octaves, seed);
+            *v += n * disp;
+        }
+    }
+    restore_deformed_shell_winding(&mut out, &shells);
+    out.clear_certs();
     Ok(out)
 }

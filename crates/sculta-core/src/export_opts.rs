@@ -66,8 +66,9 @@ pub struct GlbNode<'a> {
 /// its own. (A part that called `smooth()` with exactly the built-in default cannot be told apart
 /// from an untouched one, so it follows the scene default too.)
 pub fn effective_smoothing(mesh: &PolyMesh, settings: &ExportSettings) -> (Option<f64>, bool) {
-    let on_default =
-        mesh.smooth_angle_deg == Some(DEFAULT_SMOOTH_ANGLE_DEG) && mesh.weighted_normals;
+    let on_default = mesh.smooth_spans().is_empty()
+        && mesh.smooth_angle_deg == Some(DEFAULT_SMOOTH_ANGLE_DEG)
+        && mesh.weighted_normals;
     match settings.smooth_deg {
         Some(a) if on_default => (Some(a).filter(|a| *a > 0.0), true),
         _ => (

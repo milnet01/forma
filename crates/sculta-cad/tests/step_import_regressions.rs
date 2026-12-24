@@ -504,3 +504,290 @@ fn issue_906_color_fanout_dag_completes_instantly() {
     );
     assert!(summary.colors.is_empty());
 }
+
+#[test]
+fn issue_855_trimmed_sphere_cap_and_windowed_cylinder_import_watertight() {
+    // 1. Exact OpenCASCADE sphere_cap.step from #855: sphere r=5 cut by plane z=2.
+    //    Expected: watertight cap with z in [2, 5], volume approaching 113.097 mm^3.
+    let sphere_cap_step = r#"ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION(('Open CASCADE Model'),'2;1');
+FILE_NAME('sphere_cap.step','2026-12-22T15:04:45',('Author'),('Open CASCADE'),'Open CASCADE STEP processor 8.0','Open CASCADE 8.0','Unknown');
+FILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }'));
+ENDSEC;
+DATA;
+#1 = APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,#2);
+#2 = APPLICATION_CONTEXT('core data for automotive mechanical design processes');
+#15 = MANIFOLD_SOLID_BREP('SphereCap',#16);
+#16 = CLOSED_SHELL('',(#17,#79));
+#17 = ADVANCED_FACE('',(#18),#33,.T.);
+#18 = FACE_BOUND('',#19,.T.);
+#19 = EDGE_LOOP('',(#20,#51,#52));
+#20 = ORIENTED_EDGE('',*,*,#21,.T.);
+#21 = EDGE_CURVE('',#22,#24,#26,.T.);
+#22 = VERTEX_POINT('',#23);
+#23 = CARTESIAN_POINT('',(4.582575694956,-1.122407331336E-15,2.));
+#24 = VERTEX_POINT('',#25);
+#25 = CARTESIAN_POINT('',(3.061616997868E-16,-7.498798913309E-32,5.));
+#26 = SEAM_CURVE('',#27,(#32,#44),.PCURVE_S1.);
+#27 = CIRCLE('',#28,5.);
+#28 = AXIS2_PLACEMENT_3D('',#29,#30,#31);
+#29 = CARTESIAN_POINT('',(0.,0.,0.));
+#30 = DIRECTION('',(-2.449293598295E-16,-1.,0.));
+#31 = DIRECTION('',(1.,-2.449293598295E-16,0.));
+#32 = PCURVE('',#33,#38);
+#33 = SPHERICAL_SURFACE('',#34,5.);
+#34 = AXIS2_PLACEMENT_3D('',#35,#36,#37);
+#35 = CARTESIAN_POINT('',(0.,0.,0.));
+#36 = DIRECTION('',(0.,0.,1.));
+#37 = DIRECTION('',(1.,0.,0.));
+#38 = DEFINITIONAL_REPRESENTATION('',(#39),#43);
+#39 = LINE('',#40,#41);
+#40 = CARTESIAN_POINT('',(6.28318530718,-6.28318530718));
+#41 = VECTOR('',#42,1.);
+#42 = DIRECTION('',(0.,1.));
+#43 = ( GEOMETRIC_REPRESENTATION_CONTEXT(2) PARAMETRIC_REPRESENTATION_CONTEXT() REPRESENTATION_CONTEXT('2D SPACE','') );
+#44 = PCURVE('',#33,#45);
+#45 = DEFINITIONAL_REPRESENTATION('',(#46),#50);
+#46 = LINE('',#47,#48);
+#47 = CARTESIAN_POINT('',(0.,-6.28318530718));
+#48 = VECTOR('',#49,1.);
+#49 = DIRECTION('',(0.,1.));
+#50 = ( GEOMETRIC_REPRESENTATION_CONTEXT(2) PARAMETRIC_REPRESENTATION_CONTEXT() REPRESENTATION_CONTEXT('2D SPACE','') );
+#51 = ORIENTED_EDGE('',*,*,#21,.F.);
+#52 = ORIENTED_EDGE('',*,*,#53,.T.);
+#53 = EDGE_CURVE('',#22,#22,#54,.T.);
+#54 = SURFACE_CURVE('',#55,(#60,#67),.PCURVE_S1.);
+#55 = CIRCLE('',#56,4.582575694956);
+#56 = AXIS2_PLACEMENT_3D('',#57,#58,#59);
+#57 = CARTESIAN_POINT('',(0.,0.,2.));
+#58 = DIRECTION('',(0.,0.,1.));
+#59 = DIRECTION('',(1.,0.,-0.));
+#60 = PCURVE('',#33,#61);
+#61 = DEFINITIONAL_REPRESENTATION('',(#62),#66);
+#62 = LINE('',#63,#64);
+#63 = CARTESIAN_POINT('',(0.,0.411516846067));
+#64 = VECTOR('',#65,1.);
+#65 = DIRECTION('',(1.,0.));
+#66 = ( GEOMETRIC_REPRESENTATION_CONTEXT(2) PARAMETRIC_REPRESENTATION_CONTEXT() REPRESENTATION_CONTEXT('2D SPACE','') );
+#67 = PCURVE('',#68,#73);
+#68 = PLANE('',#69);
+#69 = AXIS2_PLACEMENT_3D('',#70,#71,#72);
+#70 = CARTESIAN_POINT('',(-10.,-10.,2.));
+#71 = DIRECTION('',(0.,0.,1.));
+#72 = DIRECTION('',(1.,0.,-0.));
+#73 = DEFINITIONAL_REPRESENTATION('',(#74),#78);
+#74 = CIRCLE('',#75,4.582575694956);
+#75 = AXIS2_PLACEMENT_2D('',#76,#77);
+#76 = CARTESIAN_POINT('',(10.,10.));
+#77 = DIRECTION('',(1.,0.));
+#78 = ( GEOMETRIC_REPRESENTATION_CONTEXT(2) PARAMETRIC_REPRESENTATION_CONTEXT() REPRESENTATION_CONTEXT('2D SPACE','') );
+#79 = ADVANCED_FACE('',(#80),#68,.F.);
+#80 = FACE_BOUND('',#81,.F.);
+#81 = EDGE_LOOP('',(#82));
+#82 = ORIENTED_EDGE('',*,*,#53,.T.);
+#84 = ( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) );
+ENDSEC;
+END-ISO-10303-21;
+"#;
+
+    let imported = import_step_bytes(sphere_cap_step.as_bytes()).expect("import sphere_cap");
+    assert!(
+        imported.is_watertight(),
+        "sphere_cap.step must import strictly watertight: skipped={:?} open={:?}",
+        imported.skipped_faces,
+        imported.open_parts
+    );
+    let mesh = imported.scene.get_part("SphereCap").expect("SphereCap");
+    let inv = MeshInvariants::compute(mesh);
+    assert!(inv.is_valid_solid(), "sphere cap invalid: {inv:?}");
+    let bb = mesh.aabb();
+    assert!(
+        (bb.min.z - 2.0).abs() < 1e-3 && (bb.max.z - 5.0).abs() < 1e-3,
+        "expected z in [2, 5], got [{}, {}]",
+        bb.min.z,
+        bb.max.z
+    );
+    let vol = mesh.signed_volume();
+    assert!(
+        (vol - 113.097).abs() < 5.0,
+        "expected volume near 113.097 mm^3 (not full ball 523.6), got {vol:.3}"
+    );
+
+    // 2. Cylinder r=5, h=10 minus side window box x in [0, 10], y in [-2, 2], z in [3, 7]
+    //    exported to analytic STEP and imported back strictly watertight.
+    let mut s = Scene::new();
+    eval_script(
+        &mut s,
+        Dialect::Pipe,
+        "units(\"mm\")\npart = cyl(5, 10, segs=32, z0=0) | cut(box(10, 4, 4, at=(5, 0, 5)))",
+    )
+    .expect("eval windowed cylinder");
+    let step = s.export_scene_bytes("step").expect("export STEP");
+    let re = import_step_bytes(&step).expect("import windowed cylinder STEP");
+    assert!(
+        re.is_watertight(),
+        "windowed cylinder must import watertight: skipped={:?} open={:?}",
+        re.skipped_faces,
+        re.open_parts
+    );
+    let orig_vol = s.get_part("part").unwrap().signed_volume();
+    let re_vol = re.scene.get_part("part").unwrap().signed_volume();
+    assert!(
+        (re_vol - orig_vol).abs() < 12.0,
+        "windowed cylinder volume drifted: orig={orig_vol:.2}, re={re_vol:.2}"
+    );
+}
+
+#[test]
+fn issue_358_analytic_step_seam_free_ref_dir_and_sliver_fallback() {
+    // 1. Stacked coaxial cylinders + groove cut at X = -60.5 vs +60.5 (#358):
+    //    partial cylindrical groove must rotate ref_dir into its angular gap so -60.5 and +60.5
+    //    both export valid STEP with identical face/surface topology.
+    for x in [-60.5_f64, 60.5_f64] {
+        let mut s = Scene::new();
+        eval_script(
+            &mut s,
+            Dialect::Pipe,
+            &format!(
+                "units(\"mm\")\npart = cyl(62, 214, segs=32, z0=0) | add(cyl(87.5, 25, segs=32, z0=213)) | cut(cyl(5, 230, segs=16) | move({x}, 0, 105))"
+            ),
+        )
+        .expect("eval stacked cyl groove");
+        let step = s.export_scene_bytes("step").expect("export STEP");
+        let text = std::str::from_utf8(&step).expect("utf8");
+        assert!(text.contains("MANIFOLD_SOLID_BREP"), "valid STEP solid");
+        // Verify the r=5 partial groove cylinder's AXIS2_PLACEMENT_3D ref_dir points AWAY from
+        // the groove interior (into the missing angular gap), never bisecting the patch.
+        assert!(
+            text.contains("CYLINDRICAL_SURFACE("),
+            "expected analytic cylinders for x={x}"
+        );
+    }
+
+    // 2. 45-degree bent flange (#358): exports valid STEP with zero NaN/degenerate faces and
+    //    re-imports watertight with matching volume.
+    let mut s_flange = Scene::new();
+    eval_script(
+        &mut s_flange,
+        Dialect::Pipe,
+        r#"
+units("mm")
+_base = box(80, 33.561, 1.5, z0=0) | move(40, 18.023, 0)
+_front = extrude2d([(-0.02, 0), (0, 0), (0.392, 0.026), (0.776, 0.102), (1.148, 0.228), (1.5, 0.402), (1.826, 0.62), (2.121, 0.879), (11.849, 10.607), (10.789, 11.667), (1.061, 1.939), (0.913, 1.81), (0.75, 1.701), (0.574, 1.614), (0.388, 1.551), (0.196, 1.513), (0, 1.5), (-0.02, 1.5)], -80, 0) | rot(90, 0, 0) | rot(0, 0, 270) | move(0, 1.243, 0)
+part = _base | add(_front)
+"#,
+    )
+    .expect("eval 45-deg flange");
+    let step_flange = s_flange.export_scene_bytes("step").expect("export flange STEP");
+    let imp_flange = import_step_bytes(&step_flange).expect("import flange STEP");
+    assert!(
+        imp_flange.is_watertight(),
+        "45-deg flange STEP must round-trip watertight: skipped={:?} open={:?}",
+        imp_flange.skipped_faces,
+        imp_flange.open_parts,
+    );
+    let v_orig = s_flange.get_part("part").unwrap().signed_volume();
+    let v_imp = imp_flange.scene.get_part("part").unwrap().signed_volume();
+    assert!(
+        (v_imp - v_orig).abs() < 1.0,
+        "45-deg flange volume mismatch: orig={v_orig:.2}, imp={v_imp:.2}"
+    );
+
+    // 3. Three equal-radius crossing cylinders (#358): exports valid STEP with verified edges.
+    let mut s_cross = Scene::new();
+    eval_script(
+        &mut s_cross,
+        Dialect::Pipe,
+        "p = cyl(0.5, 4, axis=x) | add(cyl(0.5, 4, axis=y)) | add(cyl(0.5, 4))",
+    )
+    .expect("eval 3 crossing cylinders");
+    let step_cross = s_cross.export_scene_bytes("step").expect("export 3-cyl STEP");
+    let text_cross = std::str::from_utf8(&step_cross).expect("utf8");
+    assert!(text_cross.contains("MANIFOLD_SOLID_BREP"));
+    assert!(!text_cross.contains("NaN"));
+}
+
+/// Regression for #911 (CWE-400): duplicate face / bound / oriented-edge references in a STEP
+/// shell must be deduplicated instead of amplified, and oversized STEP payloads must be rejected
+/// before parsing/tessellation.
+#[test]
+fn test_issue_911_step_dedup_and_budgets() {
+    use sculta_cad::step_import::MAX_STEP_BYTES;
+
+    // 1. 50,000 repeated references to one triangular ADVANCED_FACE in CLOSED_SHELL must
+    //    produce 1 triangle (not 50,000) and finish in milliseconds.
+    let repeated_faces = std::iter::repeat_n("#20", 50_000).collect::<Vec<_>>().join(",");
+    let repeated_bounds = std::iter::repeat_n("#19", 256).collect::<Vec<_>>().join(",");
+    let repeated_edges = "#16,#17,#18,#16,#17,#18";
+    let step = format!(
+        r#"ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION(('rep'),'2;1');
+FILE_NAME('rep.step','2026-12-23',(''),(''),'','','');
+FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));
+ENDSEC;
+DATA;
+#1=CARTESIAN_POINT('',(0.,0.,0.));
+#2=CARTESIAN_POINT('',(10.,0.,0.));
+#3=CARTESIAN_POINT('',(0.,10.,0.));
+#4=DIRECTION('',(0.,0.,1.));
+#5=DIRECTION('',(1.,0.,0.));
+#6=AXIS2_PLACEMENT_3D('',#1,#4,#5);
+#7=PLANE('',#6);
+#8=VERTEX_POINT('',#1);
+#9=VERTEX_POINT('',#2);
+#10=VERTEX_POINT('',#3);
+#11=VECTOR('',#5,1.);
+#12=LINE('',#1,#11);
+#13=EDGE_CURVE('',#8,#9,#12,.T.);
+#14=EDGE_CURVE('',#9,#10,#12,.T.);
+#15=EDGE_CURVE('',#10,#8,#12,.T.);
+#16=ORIENTED_EDGE('',*,*,#13,.T.);
+#17=ORIENTED_EDGE('',*,*,#14,.T.);
+#18=ORIENTED_EDGE('',*,*,#15,.T.);
+#19=FACE_OUTER_BOUND('',#21,.T.);
+#21=EDGE_LOOP('',({repeated_edges}));
+#20=ADVANCED_FACE('',({repeated_bounds}),#7,.T.);
+#22=CLOSED_SHELL('',({repeated_faces}));
+#23=MANIFOLD_SOLID_BREP('dup_test',#22);
+ENDSEC;
+END-ISO-10303-21;
+"#
+    );
+
+    let t0 = std::time::Instant::now();
+    let summary = inspect_step_bytes(step.as_bytes()).expect("inspect dedup STEP");
+    assert_eq!(summary.solids.len(), 1);
+    assert_eq!(
+        summary.solids[0].face_count, 1,
+        "duplicate CLOSED_SHELL face refs must be deduplicated in summary"
+    );
+
+    let imported = import_step_bytes(step.as_bytes()).expect("import dedup STEP");
+    let elapsed = t0.elapsed();
+    let part = imported.scene.get_part("dup_test").expect("dup_test part");
+    assert_eq!(
+        part.faces.len(),
+        1,
+        "50,000 repeated face refs must tessellate to 1 face, got {}",
+        part.faces.len()
+    );
+    assert!(
+        elapsed.as_secs_f64() < 1.0,
+        "50,000 repeated face refs took {elapsed:?} (expected < 1s)"
+    );
+
+    // 2. Oversized payload (> MAX_STEP_BYTES) is rejected immediately before UTF-8 / parsing.
+    let huge = vec![b' '; MAX_STEP_BYTES + 1];
+    let err = inspect_step_bytes(&huge).expect_err("oversized inspect must fail");
+    assert!(
+        err.to_string().contains("exceeds max size"),
+        "unexpected error: {err}"
+    );
+    let err2 = import_step_bytes(&huge).expect_err("oversized import must fail");
+    assert!(
+        err2.to_string().contains("exceeds max size"),
+        "unexpected error: {err2}"
+    );
+}

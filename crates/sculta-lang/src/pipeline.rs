@@ -10,6 +10,7 @@
 use crate::pipe_expr;
 use sculta_core::boolean::BoolOp;
 use sculta_core::math::{Aabb, Vec3};
+use sculta_core::op_cache::{OpKey, OpKeyBuilder};
 use sculta_core::selector::{EdgeSelector, FaceSelector};
 use sculta_core::{PolyMesh, Scene};
 use std::collections::HashMap;
@@ -24,6 +25,18 @@ struct ArgNames {
 
 type ParsedCallArgs = (Vec<Val>, HashMap<String, Val>, ArgNames);
 
+/// Lookup of a named argument that has aliases.
+trait NamedArgs {
+    /// Value of the first of `names` that the call passed.
+    fn get_any(&self, names: &[&str]) -> Option<&Val>;
+}
+
+impl NamedArgs for HashMap<String, Val> {
+    fn get_any(&self, names: &[&str]) -> Option<&Val> {
+        names.iter().find_map(|&name| self.get(name))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 enum Tok {
     Ident(String),
@@ -34,6 +47,7 @@ enum Tok {
     LBracket,
     RBracket,
     Comma,
+    Colon,
     Eq,
     EqEq,
     BangEq,
@@ -44,7 +58,9 @@ enum Tok {
     Pipe,
     Plus,
     Minus,
+    Arrow,
     Star,
+    StarStar,
     Percent,
     Slash,
     SlashSlash,
@@ -63,6 +79,7 @@ impl Tok {
             Tok::LBracket => "'['".into(),
             Tok::RBracket => "']'".into(),
             Tok::Comma => "','".into(),
+            Tok::Colon => "':'".into(),
             Tok::Eq => "'='".into(),
             Tok::EqEq => "'=='".into(),
             Tok::BangEq => "'!='".into(),
@@ -73,7 +90,9 @@ impl Tok {
             Tok::Pipe => "'|'".into(),
             Tok::Plus => "'+'".into(),
             Tok::Minus => "'-'".into(),
+            Tok::Arrow => "'->'".into(),
             Tok::Star => "'*'".into(),
+            Tok::StarStar => "'**'".into(),
             Tok::Percent => "'%'".into(),
             Tok::Slash => "'/'".into(),
             Tok::SlashSlash => "'//'".into(),
@@ -166,6 +185,10 @@ fn tokenize(src: &str) -> Result<Vec<(Tok, usize)>, String> {
                 out.push((Tok::Comma, line));
                 i += 1;
             }
+            ':' if depth > 0 => {
+                out.push((Tok::Colon, line));
+                i += 1;
+            }
             '=' => {
                 if i + 1 < chars.len() && chars[i + 1] == '=' {
                     out.push((Tok::EqEq, line));
@@ -212,12 +235,22 @@ fn tokenize(src: &str) -> Result<Vec<(Tok, usize)>, String> {
                 i += 1;
             }
             '-' => {
-                out.push((Tok::Minus, line));
-                i += 1;
+                if i + 1 < chars.len() && chars[i + 1] == '>' {
+                    out.push((Tok::Arrow, line));
+                    i += 2;
+                } else {
+                    out.push((Tok::Minus, line));
+                    i += 1;
+                }
             }
             '*' => {
-                out.push((Tok::Star, line));
-                i += 1;
+                if i + 1 < chars.len() && chars[i + 1] == '*' {
+                    out.push((Tok::StarStar, line));
+                    i += 2;
+                } else {
+                    out.push((Tok::Star, line));
+                    i += 1;
+                }
             }
             '/' => {
                 if i + 1 < chars.len() && chars[i + 1] == '/' {
@@ -320,6 +353,20 @@ type CachedChecks = (
 type PipeVal = (Val, Option<(bool, bool)>, CachedChecks);
 type CertifiedMesh = (PolyMesh, Option<(bool, bool)>, CachedChecks);
 
+#[derive(Clone)]
+pub(crate) struct LambdaDef {
+    params: Vec<String>,
+    toks: Arc<[(Tok, usize)]>,
+    body_start: usize,
+    body_end: usize,
+}
+
+impl std::fmt::Debug for LambdaDef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Lambda(({}) -> ...)", self.params.join(", "))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) enum Val {
     Num(f64),
@@ -331,9 +378,42 @@ pub(crate) enum Val {
     /// Shared with the scene part and the variable it came from, so reading a part into a
     /// boolean costs no copy of its mesh.
     Mesh(Arc<PolyMesh>),
+    /// First-class inline closure `(p, n) -> expr` or macro reference for `uv(fn=...)` / `vcolor(fn=...)` (#167).
+    Lambda(LambdaDef),
 }
 
 impl Val {
+    fn hash_content(&self, key: &mut OpKeyBuilder) {
+        match self {
+            Val::Num(n) => {
+                key.word(1);
+                key.word(n.to_bits());
+            }
+            Val::Bool(b) => key.word(2 | u64::from(*b) << 8),
+            Val::Str(s) => {
+                key.word(3);
+                key.text(s);
+            }
+            Val::BareAxis(s) => {
+                key.word(4);
+                key.text(s);
+            }
+            Val::List(items) => {
+                key.word(5 | (items.len() as u64) << 8);
+                items.iter().for_each(|v| v.hash_content(key));
+            }
+            Val::Mesh(m) => {
+                key.word(6);
+                key.mesh(m);
+            }
+            Val::Lambda(l) => {
+                key.word(7);
+                key.word(l.body_start as u64);
+                key.word(l.body_end as u64);
+            }
+        }
+    }
+
     pub(crate) fn as_num(&self, ctx: &str) -> Result<f64, String> {
         match self {
             Val::Num(n) => Ok(*n),
@@ -527,8 +607,8 @@ fn mesh_list(items: Vec<Val>, ctx: &str) -> Result<Vec<PolyMesh>, String> {
 }
 // Keep repeated string joins bounded across loops and macro calls in one evaluation.
 const MAX_JOIN_BYTES: usize = 16 * 1024 * 1024;
-const MAX_COMP_ITERS: usize = 512;
-const MAX_TOTAL_COMP_STEPS: usize = 8192;
+const MAX_COMP_ITERS: usize = 2048;
+const MAX_TOTAL_COMP_STEPS: usize = 32_768;
 /// Faces the lists of one script may take in all, as a multiple of what one part may have. The part cap
 /// is checked when a part is stored, which a mesh kept in a list never is.
 const LIST_FACE_FACTOR: usize = 20;
@@ -539,7 +619,8 @@ const MAX_HELD_VALUES: usize = 1_000_000;
 const MAX_LIST_DEPTH: usize = 128;
 const MAX_HINT_CHARS: usize = 64;
 const MAX_MACRO_DEPTH: usize = 16;
-const MAX_MACRO_CALLS: usize = 2048;
+const MAX_MACRO_CALLS: usize = 8192;
+const MAX_LAMBDA_EVALS: usize = 262_144;
 
 /// Count-like arguments must be whole non-negative integers.
 fn whole_count_named(v: f64, param: &str, ctx: &str) -> Result<usize, String> {
@@ -622,6 +703,7 @@ fn axis_letter(v: Option<&Val>, ctx: &str) -> Result<char, String> {
         Some(Val::Bool(b)) => b.to_string(),
         Some(Val::List(_)) => "a list".to_string(),
         Some(Val::Mesh(_)) => "a mesh".to_string(),
+        Some(Val::Lambda(_)) => "a function".to_string(),
     };
     Err(format!("{ctx}: invalid axis: got {got}, not x, y or z (quote the axis if a variable or part has that name)"))
 }
@@ -831,12 +913,18 @@ fn warn_if_clamped(
     }
 }
 
-/// Float counterpart of `warn_if_clamped`, for an angle or similar value clamped silently before (#761).
-fn warn_if_clamped_f64(scene: &mut Scene, ctx: &str, param: &str, requested: f64, lo: f64, hi: f64) {
-    if requested < lo || requested > hi {
+fn warn_if_clamped_f64(
+    scene: &mut Scene,
+    op: &str,
+    param: &str,
+    requested: f64,
+    lo: f64,
+    hi: f64,
+) {
+    if requested.is_finite() && (requested < lo || requested > hi) {
+        let clamped = requested.clamp(lo, hi);
         scene.push_warning(format!(
-            "{ctx}: {param}={requested} clamped to {} (supported range {lo}..={hi})",
-            requested.clamp(lo, hi)
+            "{op}: {param}={requested} clamped to {clamped} (supported range {lo}..={hi})"
         ));
     }
 }
@@ -890,20 +978,26 @@ fn max_call_positional(name: &str) -> Option<usize> {
         "atan2" => 2,
         "floor" | "ceil" | "round" => 1,
         "pow" | "rand" => 2,
-        "clamp" => 3,
+        "noise" => 4,
+        "scatter" => 4,
+        "clamp" | "lerp" | "smoothstep" | "linspace" => 3,
+        "sign" | "exp" | "log" | "rev" => 1,
+        "hypot" => 2,
         "len" | "sum" => 1,
         "range" => 3,
         "bezier" => 2,
         "nurbs" | "bspline" => 3,
+        "spline" | "curve" => 3,
         "clearance" | "section" | "section_loops" | "section_area" => 2,
         "swing_clear" => 7,
         "slide_clear" => 6,
         "grounded" => 3,
         "connected" => 2,
         "volume" | "size_x" | "size_y" | "size_z" | "tris" => 1,
-        "rect2d" => 4,
+        "rect2d" | "rrect" => 4,
         "circle2d" => 2,
-        "ellipse2d" | "slot2d" | "regpoly2d" => 3,
+        "ellipse2d" | "ellipse" | "slot2d" | "regpoly2d" | "lens" => 3,
+        "superellipse" => 4,
         "fillet2d" => 3,
         "chamfer2d" => 2,
         "offset2d" => 4,
@@ -917,6 +1011,8 @@ fn max_call_positional(name: &str) -> Option<usize> {
         "cyl" | "cylinder" | "prism" => 4,
         "cone" | "frustum" => 4,
         "sphere" => 2,
+        "ellipsoid" => 5,
+        "capsule" => 4,
         "icosphere" => 2,
         "torus" => 3,
         "revolve" => 2,
@@ -928,14 +1024,26 @@ fn max_call_positional(name: &str) -> Option<usize> {
         "pipe" | "hollow_cyl" => 5,
         "loft" => 3,
         "sheet" => 3,
+        "nurbs_surface" => 7,
         "facets" => 3,
         "thread" | "helix" => 5,
         "sweep" => 2,
         "text3d" | "text" => 4,
-        "gear" => 5,
+        "gear" => 7,
+        "bevel_gear" => 6,
+        "worm" => 4,
+        "heightfield" => 4,
+        "conform" => 5,
+        "load_csv" => 3,
+        "load_json" => 2,
         "load_scene" | "load_solid" => 2,
-        "load" | "import" => 2,
+        "load" | "import" => 3,
         "pivot" | "group" => 2,
+        "camera" => 4,
+        "light" => 5,
+        "sun" => 4,
+        "box_uv" => 3,
+        "offset" => 2,
         "smooth" => 3,
         "flat" => 1,
         "between" => 2,
@@ -959,6 +1067,10 @@ fn max_pipe_positional(op_name: &str) -> Option<usize> {
         "union2d" | "cut2d" | "intersect2d" => 1,
         "extrude2d" => 2,
         "poly2d" => 0,
+        "hull" => 0,
+        "merge" => 0,
+        "box_uv" => 2,
+        "offset" => 1,
         "bevel" => 4,
         "shell" | "extrude" | "subsurf" | "subdiv" => 2,
         "inset" => 3,
@@ -978,7 +1090,8 @@ fn max_pipe_positional(op_name: &str) -> Option<usize> {
         "normals" => 2,
         "decal_anchor" | "anchor" => 6,
         "vcolor" | "bake_color" => 1,
-        "solidify" | "deform" | "bisect" => 3,
+        "solidify" | "deform" | "bisect" => 5,
+        "intent" => 4,
         "imprint" => 2,
         "grid_on" => 5,
         _ => return None,
@@ -1056,6 +1169,12 @@ const CALL_NAMES: &[&str] = &[
     "text3d",
     "text",
     "gear",
+    "bevel_gear",
+    "worm",
+    "heightfield",
+    "conform",
+    "load_csv",
+    "load_json",
     "load",
     "import",
     "load_scene",
@@ -1125,6 +1244,8 @@ const CALL_NAMES: &[&str] = &[
     "clamp",
     "pow",
     "rand",
+    "noise",
+    "scatter",
     "len",
     "sum",
 ];
@@ -1153,6 +1274,7 @@ const PIPE_OP_NAMES: &[&str] = &[
     "poly2d",
     "bevel",
     "shell",
+    "offset",
     "extrude",
     "inset",
     "subsurf",
@@ -1194,6 +1316,7 @@ const PIPE_OP_NAMES: &[&str] = &[
     "grid_on",
     "pivot",
     "group",
+    "intent",
 ];
 
 /// Pipeline ops that leave every face in place, or copy it whole, so `normals()` still fits after
@@ -1217,6 +1340,12 @@ const RENDER_SCENE_HINT: &str = " (frame a preview with the native CLI `sculta r
 
 /// " — did you mean 'x'?" for the closest known name, plus the full list of accepted names.
 fn unknown_name_hint(name: &str, known: &[&str]) -> String {
+    // Meaning beats spelling: `cube` is one edit from `tube`, but it means `box`.
+    match crate::repair::synonym(name) {
+        Some(crate::repair::Synonym::Rename(k)) => return format!(" (did you mean '{k}'?); accepted: {}", known.join(", ")),
+        Some(crate::repair::Synonym::Hint(h)) => return format!(" ({h})"),
+        None => {}
+    }
     let lower = name.to_lowercase();
     let suggestion = if RENDER_SCENE_NAMES.contains(&lower.as_str()) {
         RENDER_SCENE_HINT.to_string()
@@ -1311,13 +1440,22 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
         "floor" | "ceil" | "round" => &["x"],
         "min" | "max" => &[],
         "clamp" => &["x", "lo", "hi"],
+        "lerp" => &["a", "b", "t"],
+        "smoothstep" => &["edge0", "edge1", "e0", "e1", "x"],
+        "sign" | "exp" | "log" => &["x"],
+        "hypot" => &["a", "b", "x", "y"],
+        "linspace" => &["start", "a", "stop", "b", "n", "count"],
+        "rev" => &["xs", "list"],
         "pow" => &["base", "exp"],
         "rand" => &["i", "seed"],
+        "noise" => &["x", "y", "z", "seed"],
+        "scatter" => &["part", "mesh", "p", "count", "n", "seed", "faces", "tag"],
         "len" | "sum" => &["xs", "list"],
         "bezier" => &["points", "pts", "segs", "segments"],
         "nurbs" | "bspline" => &[
             "points", "pts", "degree", "deg", "segs", "segments", "weights",
         ],
+        "spline" | "curve" => &["points", "pts", "segs", "segments", "n", "closed"],
         "clearance" => &["a", "b", "analytic"],
         "swing_clear" => &[
             "moving", "part", "a", "obstacle", "other", "b", "origin", "pivot", "at", "axis",
@@ -1331,9 +1469,11 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
         "connected" => &["part", "p", "tol"],
         "section" | "section_loops" | "section_area" => &["part", "p", "z"],
         "volume" | "size_x" | "size_y" | "size_z" | "tris" => &["part", "p"],
-        "rect2d" => &["w", "width", "h", "height", "at", "center", "r", "radius", "segs", "segments"],
+        "rect2d" | "rrect" => &["w", "width", "h", "height", "at", "center", "r", "radius", "segs", "segments"],
         "circle2d" => &["r", "radius", "at", "center", "segs", "segments"],
-        "ellipse2d" => &["rx", "ry", "at", "center", "segs", "segments"],
+        "ellipse2d" | "ellipse" => &["rx", "ry", "at", "center", "segs", "segments"],
+        "superellipse" => &["a", "rx", "b", "ry", "n", "exp", "segs", "segments", "at", "center"],
+        "lens" => &["a", "length", "l", "b", "width", "w", "segs", "segments", "at", "center"],
         "slot2d" => &["length", "len", "l", "width", "w", "at", "center", "segs", "segments"],
         "regpoly2d" => &["n", "sides", "r", "radius", "at", "center", "rot", "rotate"],
         "fillet2d" => &["points", "pts", "profile", "r", "radius", "segs", "segments"],
@@ -1358,6 +1498,8 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
         "cyl" | "cylinder" | "prism" => &["r", "radius", "h", "height", "len", "length", "segs", "segments", "sides", "axis", "rot", "rotate", "at", "center", "z0"],
         "cone" | "frustum" => &["r0", "r_bot", "r_bottom", "r1", "r_top", "h", "height", "segs", "segments", "axis", "rot", "rotate", "at", "center", "z0"],
         "sphere" => &["r", "radius", "segs", "segments", "rings", "rot", "rotate", "at", "center", "z0"],
+        "ellipsoid" => &["rx", "ry", "rz", "segs", "segments", "rings", "rot", "rotate", "at", "center", "z0"],
+        "capsule" => &["r", "radius", "h", "height", "len", "length", "segs", "segments", "axis", "rot", "rotate", "at", "center", "z0"],
         "icosphere" => &["r", "radius", "subdiv", "subdivisions", "level", "levels", "rot", "rotate", "at", "center", "z0"],
         "torus" => &["R", "major", "r", "minor", "segs", "segments", "rings", "rot", "rotate", "at", "center", "z0"],
         "revolve" => &["profile", "points", "pts", "segs", "segments", "rot", "rotate", "at", "center", "z0"],
@@ -1368,15 +1510,56 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
         "card" => &["w", "width", "h", "height", "uv", "rot", "rotate", "at", "center", "z0"],
         "pipe" | "hollow_cyl" => &["r_out", "ro", "outer", "r", "r_in", "ri", "inner", "h", "height", "len", "length", "segs", "segments", "axis", "rot", "rotate", "at", "center", "z0"],
         "loft" => &["sections", "profiles", "segs", "segments", "thickness", "t", "wall", "align", "exact", "interp", "interpolation", "steps", "subdivs", "rot", "rotate", "at", "center", "z0"],
-        "sheet" => &["rows", "grid", "points", "pts", "thickness", "t", "wall", "wrap_u", "closed", "rot", "rotate", "at", "center", "z0"],
+        "sheet" => &["rows", "grid", "points", "pts", "thickness", "t", "wall", "wrap_u", "closed", "open", "rot", "rotate", "at", "center", "z0"],
+        "nurbs_surface" => &[
+            "grid", "points", "pts", "ctrl", "weights", "degree_u", "deg_u", "degree_v", "deg_v",
+            "tol", "tolerance", "thickness", "t", "wall", "wrap_u", "closed", "rot", "rotate",
+            "at", "center", "z0",
+        ],
         "facets" => &["points", "pts", "verts", "faces", "thickness", "t", "wall", "offset", "tags", "rot", "rotate", "at", "center", "z0"],
-        "thread" | "helix" => &["r_minor", "r_min", "r_in", "r0", "r", "r_major", "r_maj", "r_out", "r1", "pitch", "p", "turns", "n", "segs", "segments", "rot", "rotate", "at", "center", "z0"],
+        "thread" | "helix" => &["r_minor", "r_min", "r_in", "r0", "r", "r_major", "r_maj", "r_out", "r1", "major", "minor", "pitch", "p", "turns", "n", "length", "h", "height", "segs", "segments", "rot", "rotate", "at", "center", "z0"],
         "sweep" => &["profile", "path", "closed", "scale_end", "taper", "scales", "cap", "twist", "twist_deg", "up", "rot", "rotate", "at", "center", "z0"],
-        "text3d" | "text" => &["text", "size", "h", "height", "depth", "d", "t", "font", "rot", "rotate", "at", "center", "z0"],
-        "gear" => &["teeth", "z", "n", "module", "m", "h", "height", "pressure_angle", "pa", "bore", "bore_r", "rot", "rotate", "at", "center", "z0"],
+        "text3d" | "text" => &[
+            "text", "size", "h", "height", "depth", "d", "t", "font", "fontfile",
+            "rot", "rotate", "at", "center", "z0",
+        ],
+        "gear" => &[
+            "teeth", "z", "n", "module", "m", "h", "height", "pressure_angle", "pa",
+            "bore", "bore_r", "helix", "helix_angle", "helix_steps", "steps",
+            "internal", "rim", "rim_thickness",
+            "rot", "rotate", "at", "center", "z0",
+        ],
+        "bevel_gear" => &[
+            "teeth", "z", "n", "module", "m", "cone", "cone_angle", "face_width", "fw", "w",
+            "pressure_angle", "pa", "bore", "bore_r",
+            "rot", "rotate", "at", "center", "z0",
+        ],
+        "worm" => &[
+            "module", "m", "starts", "length", "len", "l", "h", "pitch_radius", "rp", "r",
+            "rot", "rotate", "at", "center", "z0",
+        ],
+        "heightfield" => &[
+            "source", "path", "file", "grid", "heights", "cell", "cell_x", "cell_y",
+            "base", "base_z", "z_scale", "scale_z",
+            "rot", "rotate", "at", "center", "z0",
+        ],
+        "conform" => &[
+            "profile", "points", "pts", "onto", "target", "mesh", "t", "thickness",
+            "dir", "direction", "offset",
+            "rot", "rotate", "at", "center", "z0",
+        ],
+        "load_csv" => &["path", "file", "header", "sep", "delimiter"],
+        "load_json" => &["path", "file", "key"],
+        "hull" => &["parts", "points", "pts", "rot", "rotate", "at", "center", "z0"],
+        "merge" => &["parts", "meshes", "rot", "rotate", "at", "center", "z0"],
+        "camera" => &["eye", "at", "pos", "target", "look_at", "up", "fov", "fov_deg", "znear", "zfar", "name"],
+        "light" => &["kind", "type", "at", "pos", "target", "look_at", "color", "intensity", "inner_cone", "outer_cone", "name"],
+        "sun" => &["at", "pos", "dir", "target", "color", "intensity", "name"],
+        "box_uv" => &["mesh", "part", "scale", "s", "axis", "rect", "atlas"],
+        "offset" => &["mesh", "part", "d", "dist", "distance", "offset"],
         "load_scene" => &["path", "yup", "frames"],
         "load_solid" => &["path", "yup"],
-        "load" | "import" => &["path", "file", "yup", "rot", "rotate", "at", "center", "z0"],
+        "load" | "import" => &["path", "file", "yup", "union", "rot", "rotate", "at", "center", "z0"],
         "pivot" => &["mode", "at"],
         "smooth" => &["angle", "weighted"],
         "flat" => &[],
@@ -1393,18 +1576,22 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
 
 fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
     Some(match op_name {
-        "add" | "union" | "cut" | "sub" | "diff" | "intersect" => &["other", "at"],
+        "add" | "union" | "cut" | "sub" | "diff" | "intersect" => &["other", "at", "rot", "rotate"],
         "smooth_add" | "sadd" | "smooth_cut" | "scut" | "smooth_intersect" | "sintersect" => {
             &["other", "b", "r", "radius", "k", "voxel_size", "size", "at"]
         }
         "repair" => &["weld_tol", "tol", "fill_holes", "fix_winding"],
+        "hull" => &[],
+        "merge" => &[],
+        "box_uv" => &["scale", "s", "axis", "rect", "atlas"],
+        "offset" => &["d", "dist", "distance", "offset"],
         "fillet2d" => &["r", "radius", "segs", "segments"],
         "chamfer2d" => &["d", "dist", "distance"],
         "offset2d" => &["d", "delta", "dist", "join", "segs", "segments"],
         "union2d" | "cut2d" | "intersect2d" => &["other", "b"],
         "extrude2d" => &["z0", "z1", "holes", "rot", "rotate", "at", "center"],
         "poly2d" => &["holes", "uv", "rot", "rotate", "at", "center", "z0"],
-        "bevel" => &["edges", "w", "width", "r", "radius", "segs", "segments", "shape"],
+        "bevel" => &["edges", "select", "w", "width", "r", "radius", "segs", "segments", "shape"],
         "shell" => &["t", "thickness", "wall", "open_top"],
         "extrude" => &["faces", "dist", "d"],
         "inset" => &["faces", "amt", "amount", "depth"],
@@ -1428,6 +1615,11 @@ fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
             "transmission",
             "ior",
             "double_sided",
+            "texture",
+            "map",
+            "base_color_texture",
+            "emissive_texture",
+            "emissive_map",
             "faces",
             "tag",
         ],
@@ -1439,21 +1631,23 @@ fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
         "pivot" => &["mode", "at"],
         "solidify" => &["t", "thickness", "offset", "open_top"],
         "deform" => &[
-            "mode", "axis", "path", "corners", "angle", "factor", "subdivs",
+            "mode", "axis", "path", "corners", "angle", "factor", "subdivs", "amount", "amp",
+            "scale", "octaves", "seed",
         ],
-        "unwrap" | "uv" => &["angle", "margin"],
+        "unwrap" | "uv" => &["angle", "margin", "fn", "faces", "tag"],
         "tangents" => &["mode", "origin", "at", "axis"],
         "normals" => &["mode", "at"],
         "decal_anchor" | "anchor" => &["name", "size", "at", "origin", "normal", "up", "mode"],
         "vcolor" | "bake_color" => &[
-            "color", "low", "high", "axis", "sun", "shadow", "ambient", "steps", "ao", "faces",
-            "multiply",
+            "color", "low", "high", "ramp", "axis", "sun", "shadow", "ambient", "steps", "ao",
+            "faces", "tag", "multiply", "fn",
         ],
         "remesh" => &["voxel_size", "size"],
         "bisect" => &["normal", "offset", "clear_inner"],
         "imprint" => &["curves", "curve", "profile", "text", "faces", "tag", "closed"],
         "grid_on" => &["faces", "face", "sel", "tag", "du", "u", "dv", "v", "w", "width", "d", "depth", "t", "thickness", "origin", "at", "offset"],
         "group" => &["path", "name", "pivot"],
+        "intent" => &["kind", "tag", "intent"],
         _ => return None,
     })
 }
@@ -1514,6 +1708,246 @@ struct Parser<'a> {
 #[inline]
 fn is_boolean_op(name: &str) -> bool {
     matches!(name, "add" | "union" | "cut" | "sub" | "diff" | "intersect")
+}
+
+fn val_is_truthy(v: &Val) -> bool {
+    match v {
+        Val::Bool(b) => *b,
+        Val::Num(n) => *n != 0.0,
+        Val::Str(s) => !s.is_empty(),
+        Val::List(xs) => !xs.is_empty(),
+        Val::BareAxis(_) | Val::Mesh(_) | Val::Lambda(_) => true,
+    }
+}
+
+fn slice_indices(len: usize, start: Option<i64>, stop: Option<i64>, step: i64) -> Vec<usize> {
+    let n = len as i64;
+    let clamp_idx = |v: i64, lo: i64, hi: i64| -> i64 {
+        let r = if v < 0 { n + v } else { v };
+        r.clamp(lo, hi)
+    };
+    let mut out = Vec::new();
+    if step > 0 {
+        let s = start.map_or(0, |v| clamp_idx(v, 0, n));
+        let e = stop.map_or(n, |v| clamp_idx(v, 0, n));
+        let mut i = s;
+        while i < e {
+            out.push(i as usize);
+            i += step;
+        }
+    } else {
+        let s = start.map_or(n - 1, |v| clamp_idx(v, -1, n - 1));
+        let e = stop.map_or(-1, |v| clamp_idx(v, -1, n - 1));
+        let mut i = s;
+        while i > e {
+            out.push(i as usize);
+            i += step;
+        }
+    }
+    out
+}
+
+fn apply_slice(
+    val: Val,
+    start: Option<i64>,
+    stop: Option<i64>,
+    step: i64,
+    line: usize,
+) -> Result<Val, String> {
+    match val {
+        Val::List(items) => {
+            let idxs = slice_indices(items.len(), start, stop, step);
+            Ok(Val::List(idxs.into_iter().map(|i| items[i].clone()).collect()))
+        }
+        Val::Str(s) => {
+            let chars: Vec<char> = s.chars().collect();
+            let idxs = slice_indices(chars.len(), start, stop, step);
+            Ok(Val::Str(idxs.into_iter().map(|i| chars[i]).collect()))
+        }
+        _ => Err(format!(
+            "line {line}: slicing with [start:stop:step] requires a list or string"
+        )),
+    }
+}
+
+fn parse_curve_points(val: &Val, ctx: &str) -> Result<(Vec<Vec3>, bool), String> {
+    let Val::List(items) = val else {
+        return Err(format!("{ctx}: expected list of 2D or 3D points"));
+    };
+    if items.is_empty() {
+        return Err(format!("{ctx}: curve requires at least 2 control points"));
+    }
+    let is_2d = matches!(&items[0], Val::List(p) if p.len() == 2);
+    let mut out = Vec::with_capacity(items.len());
+    for it in items {
+        match it {
+            Val::List(p) if is_2d && p.len() == 2 => {
+                out.push(Vec3::new(p[0].as_num(ctx)?, p[1].as_num(ctx)?, 0.0));
+            }
+            Val::List(p) if !is_2d && p.len() == 3 => {
+                out.push(Vec3::new(
+                    p[0].as_num(ctx)?,
+                    p[1].as_num(ctx)?,
+                    p[2].as_num(ctx)?,
+                ));
+            }
+            _ => {
+                return Err(format!(
+                    "{ctx}: expected uniform list of {} points",
+                    if is_2d { "(x, y)" } else { "(x, y, z)" }
+                ));
+            }
+        }
+    }
+    Ok((out, is_2d))
+}
+
+fn curve_points_to_val(pts: Vec<Vec3>, is_2d: bool) -> Val {
+    Val::List(
+        pts.into_iter()
+            .map(|p| {
+                if is_2d {
+                    Val::List(vec![Val::Num(p.x), Val::Num(p.y)])
+                } else {
+                    Val::List(vec![Val::Num(p.x), Val::Num(p.y), Val::Num(p.z)])
+                }
+            })
+            .collect(),
+    )
+}
+
+fn parse_revolve_profile(val: &Val, ctx: &str) -> Result<Vec<(f64, f64)>, String> {
+    let Val::List(items) = val else {
+        return Err(format!("{ctx}: expected list of (r, z) pairs"));
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for it in items {
+        match it {
+            Val::List(p) if p.len() == 2 => {
+                out.push((p[0].as_num(ctx)?, p[1].as_num(ctx)?));
+            }
+            Val::List(p) if p.len() == 3 => {
+                let z_extra = p[2].as_num(ctx)?;
+                if z_extra.abs() > 1e-6 {
+                    return Err(format!(
+                        "{ctx}: 3D revolve profile points must lie in the z=0 plane (got z={z_extra})"
+                    ));
+                }
+                out.push((p[0].as_num(ctx)?, p[1].as_num(ctx)?));
+            }
+            _ => return Err(format!("{ctx}: expected list of (r, z) pairs")),
+        }
+    }
+    Ok(out)
+}
+
+fn collect_merge_meshes(val: &Val, out: &mut Vec<PolyMesh>, ctx: &str) -> Result<(), String> {
+    match val {
+        Val::Mesh(m) => {
+            out.push((**m).clone());
+            Ok(())
+        }
+        Val::List(items) => {
+            for item in items {
+                collect_merge_meshes(item, out, ctx)?;
+            }
+            Ok(())
+        }
+        _ => Err(format!("{ctx}: merge() expects meshes or lists of meshes")),
+    }
+}
+
+fn merge_mesh_list(meshes: &[PolyMesh], ctx: &str) -> Result<PolyMesh, String> {
+    if meshes.is_empty() {
+        return Err(format!("{ctx}: merge() requires at least one mesh"));
+    }
+    let mut combined = meshes[0].clone();
+    for m in &meshes[1..] {
+        combined.append_mesh(m);
+    }
+    Ok(combined)
+}
+
+fn collect_hull_points(val: &Val, out: &mut Vec<Vec3>, ctx: &str) -> Result<(), String> {
+    match val {
+        Val::Mesh(m) => {
+            out.extend_from_slice(&m.verts);
+            Ok(())
+        }
+        Val::List(items) => {
+            if items.len() == 3 && items.iter().all(|v| matches!(v, Val::Num(_))) {
+                out.push(Vec3::new(
+                    items[0].as_num(ctx)?,
+                    items[1].as_num(ctx)?,
+                    items[2].as_num(ctx)?,
+                ));
+                return Ok(());
+            }
+            for item in items {
+                collect_hull_points(item, out, ctx)?;
+            }
+            Ok(())
+        }
+        _ => Err(format!(
+            "{ctx}: hull() expects meshes, 3D points (x, y, z), or lists of them"
+        )),
+    }
+}
+
+/// Compact human-readable summary of the first operand in a boolean call token slice
+/// (only called on the cold diagnostic path when a boolean perturbation occurs).
+fn format_first_operand_label(toks: &[(Tok, usize)], start: usize, end: usize) -> Option<String> {
+    let slice = toks.get(start..end.min(toks.len()))?;
+    let mut i = 0usize;
+    if matches!(slice.get(i).map(|t| &t.0), Some(Tok::LParen)) {
+        i += 1;
+    }
+    let mut out = String::new();
+    let mut depth = 0usize;
+    while i < slice.len() {
+        let tok = &slice[i].0;
+        match tok {
+            Tok::Comma if depth == 0 => break,
+            Tok::RParen if depth == 0 => break,
+            Tok::LParen => {
+                if depth == 0 {
+                    out.push_str("(...)");
+                }
+                depth += 1;
+            }
+            Tok::RParen => {
+                depth = depth.saturating_sub(1);
+            }
+            Tok::LBracket => {
+                if depth == 0 {
+                    out.push_str("[...]");
+                }
+                depth += 1;
+            }
+            Tok::RBracket => {
+                depth = depth.saturating_sub(1);
+            }
+            _ if depth > 0 => {}
+            Tok::Ident(s) => out.push_str(s),
+            Tok::Pipe => out.push_str(" | "),
+            Tok::Eq => out.push('='),
+            Tok::Num(n) => out.push_str(&format!("{n}")),
+            Tok::Str(s) => out.push_str(&format!("\"{s}\"")),
+            Tok::Plus => out.push('+'),
+            Tok::Minus => out.push('-'),
+            Tok::Star => out.push('*'),
+            Tok::Slash => out.push('/'),
+            _ => {}
+        }
+        if out.len() >= 48 {
+            out.truncate(45);
+            out.push_str("...");
+            break;
+        }
+        i += 1;
+    }
+    let trimmed = out.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
 #[inline]
@@ -1595,6 +2029,31 @@ fn eval_comparison(op: &Tok, lhs: &Val, rhs: &Val, ctx: &str) -> Result<(bool, S
                 }
             };
             Ok((ok, format!("expected {a} {sym} {b}")))
+        }
+        (Val::List(a), Val::List(b)) => {
+            let eq = if a.len() != b.len() {
+                false
+            } else {
+                let mut all_eq = true;
+                for (x, y) in a.iter().zip(b.iter()) {
+                    let (item_eq, _) = eval_comparison(&Tok::EqEq, x, y, ctx)?;
+                    if !item_eq {
+                        all_eq = false;
+                        break;
+                    }
+                }
+                all_eq
+            };
+            let ok = match op {
+                Tok::EqEq => eq,
+                Tok::BangEq => !eq,
+                _ => {
+                    return Err(format!(
+                        "{ctx}: operator '{sym}' is not valid for lists (use '==' or '!=')"
+                    ))
+                }
+            };
+            Ok((ok, format!("expected list (len {}) {sym} list (len {})", a.len(), b.len())))
         }
         (Val::Str(a), Val::Str(b)) => {
             let ok = match op {
@@ -2240,6 +2699,160 @@ impl<'a> Parser<'a> {
 
     #[inline]
     fn parse_pipe_certified(&mut self) -> Result<PipeVal, String> {
+        self.parse_ternary_certified()
+    }
+
+    fn find_ternary_if_else(&self) -> Option<(usize, usize)> {
+        let mut depth = 0usize;
+        let mut i = self.pos;
+        let mut if_pos = None;
+        while i < self.toks.len() {
+            match &self.toks[i].0 {
+                Tok::LParen | Tok::LBracket => depth += 1,
+                Tok::RParen | Tok::RBracket => {
+                    if depth == 0 {
+                        break;
+                    }
+                    depth -= 1;
+                }
+                Tok::Comma | Tok::Colon | Tok::Newline | Tok::Eof if depth == 0 => break,
+                Tok::Ident(s) if depth == 0 && s == "for" => break,
+                Tok::Ident(s) if depth == 0 && s == "if" && if_pos.is_none() => {
+                    if_pos = Some(i);
+                }
+                Tok::Ident(s) if depth == 0 && s == "else" => {
+                    if let Some(ip) = if_pos {
+                        return Some((ip, i));
+                    }
+                    break;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        None
+    }
+
+    fn skip_expr_tokens(&mut self) {
+        let mut depth = 0usize;
+        while self.pos < self.toks.len() {
+            match &self.toks[self.pos].0 {
+                Tok::LParen | Tok::LBracket => depth += 1,
+                Tok::RParen | Tok::RBracket => {
+                    if depth == 0 {
+                        break;
+                    }
+                    depth -= 1;
+                }
+                Tok::Comma | Tok::Colon | Tok::Newline | Tok::Eof if depth == 0 => break,
+                Tok::Ident(s) if depth == 0 && matches!(s.as_str(), "for" | "else") => break,
+                _ => {}
+            }
+            self.pos += 1;
+        }
+    }
+
+    fn parse_ternary_certified(&mut self) -> Result<PipeVal, String> {
+        if let Some((if_pos, else_pos)) = self.find_ternary_if_else() {
+            self.enter()?;
+            let res = (|| {
+                let a_start = self.pos;
+                self.pos = if_pos + 1;
+                let (cond_val, _, _) = self.parse_or_certified()?;
+                if self.pos != else_pos {
+                    return Err(format!(
+                        "line {}: expected 'else' after conditional expression",
+                        self.line()
+                    ));
+                }
+                if val_is_truthy(&cond_val) {
+                    self.pos = a_start;
+                    let then_res = self.parse_or_certified()?;
+                    if self.pos != if_pos {
+                        return Err(format!(
+                            "line {}: unexpected token before 'if'",
+                            self.line()
+                        ));
+                    }
+                    self.pos = else_pos + 1;
+                    self.skip_expr_tokens();
+                    Ok(then_res)
+                } else {
+                    self.pos = else_pos + 1;
+                    self.parse_ternary_certified()
+                }
+            })();
+            self.leave();
+            return res;
+        }
+        self.parse_or_certified()
+    }
+
+    fn parse_or_certified(&mut self) -> Result<PipeVal, String> {
+        let mut lhs = self.parse_and_certified()?;
+        while matches!(self.peek(), Tok::Ident(s) if s == "or") {
+            self.bump();
+            if val_is_truthy(&lhs.0) {
+                self.skip_bool_rhs(false);
+                lhs = (Val::Bool(true), None, (None, None));
+            } else {
+                let (rhs, _, _) = self.parse_and_certified()?;
+                lhs = (Val::Bool(val_is_truthy(&rhs)), None, (None, None));
+            }
+        }
+        Ok(lhs)
+    }
+
+    fn parse_and_certified(&mut self) -> Result<PipeVal, String> {
+        let mut lhs = self.parse_not_certified()?;
+        while matches!(self.peek(), Tok::Ident(s) if s == "and") {
+            self.bump();
+            if !val_is_truthy(&lhs.0) {
+                self.skip_bool_rhs(true);
+                lhs = (Val::Bool(false), None, (None, None));
+            } else {
+                let (rhs, _, _) = self.parse_not_certified()?;
+                lhs = (Val::Bool(val_is_truthy(&rhs)), None, (None, None));
+            }
+        }
+        Ok(lhs)
+    }
+
+    fn skip_bool_rhs(&mut self, stop_on_or: bool) {
+        let mut depth = 0usize;
+        while self.pos < self.toks.len() {
+            match &self.toks[self.pos].0 {
+                Tok::LParen | Tok::LBracket => depth += 1,
+                Tok::RParen | Tok::RBracket => {
+                    if depth == 0 {
+                        break;
+                    }
+                    depth -= 1;
+                }
+                Tok::Comma | Tok::Colon | Tok::Newline | Tok::Eof if depth == 0 => break,
+                Tok::Ident(s)
+                    if depth == 0
+                        && (matches!(s.as_str(), "if" | "else" | "for")
+                            || (stop_on_or && s == "or")) =>
+                {
+                    break;
+                }
+                _ => {}
+            }
+            self.pos += 1;
+        }
+    }
+
+    fn parse_not_certified(&mut self) -> Result<PipeVal, String> {
+        if matches!(self.peek(), Tok::Ident(s) if s == "not")
+            && !matches!(self.toks.get(self.pos + 1).map(|t| &t.0), Some(Tok::LParen | Tok::Eq))
+            && !self.vars.contains_key("not")
+            && self.scene.get_part("not").is_err()
+        {
+            self.bump();
+            let (v, _, _) = self.parse_not_certified()?;
+            return Ok((Val::Bool(!val_is_truthy(&v)), None, (None, None)));
+        }
         self.parse_pipe_impl(true)
     }
 
@@ -2286,9 +2899,11 @@ impl<'a> Parser<'a> {
                 if is_bool {
                     self.bool_read_depth += 1;
                 }
+                let arg_tok_start = self.pos;
                 let held = self.hold(&cur)?;
                 let args_res = self.parse_call_args();
                 self.release(held);
+                let arg_tok_end = self.pos;
                 if is_bool {
                     self.bool_read_depth = self.bool_read_depth.saturating_sub(1);
                     used_bool_op = true;
@@ -2312,6 +2927,28 @@ impl<'a> Parser<'a> {
                     continue;
                 }
                 let was_list = matches!(cur, Val::List(_));
+                if was_list && op_name == "hull" && pos_args.is_empty() && kw_args.is_empty() {
+                    let mut pts = Vec::new();
+                    collect_hull_points(&cur, &mut pts, &format!("line {line}: | hull()"))?;
+                    let op_id = self.scene.next_op();
+                    let h = sculta_core::ops::convex_hull_points(&pts, op_id)
+                        .map_err(|e| format!("line {line}: | hull(): {e}"))?;
+                    first_pipe = false;
+                    pipe_certs = Some((true, true));
+                    pipe_checks = (None, None);
+                    cur = Val::Mesh(Arc::new(h));
+                    continue;
+                }
+                if was_list && op_name == "merge" && pos_args.is_empty() && kw_args.is_empty() {
+                    let mut meshes = Vec::new();
+                    collect_merge_meshes(&cur, &mut meshes, &format!("line {line}: | merge()"))?;
+                    let merged = merge_mesh_list(&meshes, &format!("line {line}: | merge()"))?;
+                    first_pipe = false;
+                    pipe_certs = None;
+                    pipe_checks = (None, None);
+                    cur = Val::Mesh(Arc::new(merged));
+                    continue;
+                }
                 let base = self.mesh_or_union(cur, &format!("line {line}: pipe into '{op_name}'"))?;
                 if was_list
                     && pos_args.is_empty()
@@ -2348,6 +2985,8 @@ impl<'a> Parser<'a> {
                     pos_args,
                     kw_args,
                     line,
+                    head_ident.as_deref(),
+                    Some((arg_tok_start, arg_tok_end)),
                 )?;
                 pipe_certs = next_certs;
                 pipe_checks = next_checks;
@@ -2460,10 +3099,24 @@ impl<'a> Parser<'a> {
             self.bump();
             self.parse_unary()
         } else {
-            self.parse_postfix()
+            self.parse_power()
         };
         self.leave();
         res
+    }
+
+    fn parse_power(&mut self) -> Result<Val, String> {
+        let lhs = self.parse_postfix()?;
+        if matches!(self.peek(), Tok::StarStar) {
+            let line = self.line();
+            self.bump();
+            let rhs = self.parse_unary()?;
+            let ctx = format!("line {line}: '**'");
+            let a = lhs.as_num(&ctx)?;
+            let b = rhs.as_num(&ctx)?;
+            return Ok(Val::Num(check_finite(a.powf(b), &ctx)?));
+        }
+        Ok(lhs)
     }
 
     fn parse_postfix(&mut self) -> Result<Val, String> {
@@ -2471,17 +3124,39 @@ impl<'a> Parser<'a> {
         while matches!(self.peek(), Tok::LBracket) {
             let line = self.line();
             self.bump(); // '['
+            let parse_opt_int = |this: &mut Self| -> Result<Option<i64>, String> {
+                if matches!(this.peek(), Tok::Colon | Tok::RBracket) {
+                    return Ok(None);
+                }
+                let v = this.parse_pipe()?;
+                let f = v.as_num(&format!("line {line}: list index"))?;
+                if !f.is_finite() || f.fract() != 0.0 || f.abs() > 1e12 {
+                    return Err(format!("line {line}: list index must be an integer, got {f}"));
+                }
+                Ok(Some(f as i64))
+            };
             let held = self.hold(&val)?;
-            let idx_val = self.parse_pipe()?;
-            self.release(held);
-            self.expect(&Tok::RBracket)?;
-            let idx_f = idx_val.as_num(&format!("line {line}: list index"))?;
-            if !idx_f.is_finite() || idx_f.fract() != 0.0 || idx_f.abs() > 1e12 {
-                return Err(format!(
-                    "line {line}: list index must be an integer, got {idx_f}"
-                ));
+            let first = parse_opt_int(self)?;
+            if matches!(self.peek(), Tok::Colon) {
+                self.bump(); // first ':'
+                let stop = parse_opt_int(self)?;
+                let step = if matches!(self.peek(), Tok::Colon) {
+                    self.bump(); // second ':'
+                    parse_opt_int(self)?.unwrap_or(1)
+                } else {
+                    1
+                };
+                self.release(held);
+                self.expect(&Tok::RBracket)?;
+                if step == 0 {
+                    return Err(format!("line {line}: slice step cannot be zero"));
+                }
+                val = apply_slice(val, first, stop, step, line)?;
+                continue;
             }
-            let idx_i = idx_f as i64;
+            self.expect(&Tok::RBracket)?;
+            self.release(held);
+            let idx_i = first.ok_or_else(|| format!("line {line}: missing list index"))?;
             match val {
                 Val::List(mut items) => {
                     let len = items.len() as i64;
@@ -2493,17 +3168,29 @@ impl<'a> Parser<'a> {
                     }
                     val = items.swap_remove(resolved as usize);
                 }
+                Val::Str(s) => {
+                    let chars: Vec<char> = s.chars().collect();
+                    let len = chars.len() as i64;
+                    let resolved = if idx_i < 0 { len + idx_i } else { idx_i };
+                    if resolved < 0 || resolved >= len {
+                        return Err(format!(
+                            "line {line}: index {idx_i} out of range for string of length {len}"
+                        ));
+                    }
+                    val = Val::Str(chars[resolved as usize].to_string());
+                }
                 other => {
                     let kind = match other {
                         Val::Num(_) => "number",
                         Val::Bool(_) => "boolean",
-                        Val::Str(_) => "string",
+                        Val::Str(_) => unreachable!(),
                         Val::BareAxis(_) => "axis",
                         Val::Mesh(_) => "mesh",
+                        Val::Lambda(_) => "function",
                         Val::List(_) => unreachable!(),
                     };
                     return Err(format!(
-                        "line {line}: cannot index into {kind} with [...] (only lists and tuples are indexable)"
+                        "line {line}: cannot index into {kind} with [...] (only lists, tuples and strings are indexable)"
                     ));
                 }
             }
@@ -2536,6 +3223,19 @@ impl<'a> Parser<'a> {
             Tok::Num(n) => Ok(Val::Num(n)),
             Tok::Str(s) => Ok(Val::Str(s)),
             Tok::LParen => {
+                // Check for inline lambda `(p, n) -> expr` or `(p) -> expr` (#167).
+                if let Some((params, after_arrow)) = self.try_peek_paren_lambda() {
+                    self.pos = after_arrow;
+                    let body_start = self.pos;
+                    let body_end = self.scan_lambda_body_end();
+                    self.pos = body_end;
+                    return Ok(Val::Lambda(LambdaDef {
+                        params,
+                        toks: Arc::clone(&self.toks),
+                        body_start,
+                        body_end,
+                    }));
+                }
                 if matches!(self.peek(), Tok::RParen) {
                     self.bump();
                     return Ok(Val::List(Vec::new()));
@@ -2579,6 +3279,19 @@ impl<'a> Parser<'a> {
                 Ok(self.finish_list(items))
             }
             Tok::Ident(id) => {
+                // Single-parameter inline lambda `p -> expr` (#167).
+                if matches!(self.peek(), Tok::Arrow) {
+                    self.bump(); // '->'
+                    let body_start = self.pos;
+                    let body_end = self.scan_lambda_body_end();
+                    self.pos = body_end;
+                    return Ok(Val::Lambda(LambdaDef {
+                        params: vec![id],
+                        toks: Arc::clone(&self.toks),
+                        body_start,
+                        body_end,
+                    }));
+                }
                 if matches!(self.peek(), Tok::LParen) {
                     let is_bool = is_boolean_op(&id) || is_smooth_boolean_op(&id);
                     if is_bool {
@@ -2613,6 +3326,13 @@ impl<'a> Parser<'a> {
                                 self.consumed_reads.push(id.clone());
                             }
                             Ok(Val::Mesh(Arc::clone(m)))
+                        } else if let Some(mdef) = self.macros.get(&id) {
+                            Ok(Val::Lambda(LambdaDef {
+                                params: mdef.params.iter().map(|p| p.name.clone()).collect(),
+                                toks: Arc::clone(&mdef.toks),
+                                body_start: mdef.body_start,
+                                body_end: mdef.body_end,
+                            }))
                         } else if matches!(id.as_str(), "x" | "y" | "z") {
                             Ok(Val::BareAxis(id))
                         } else if is_bare_selector_kw(id.as_str()) {
@@ -3005,6 +3725,127 @@ impl<'a> Parser<'a> {
         result
     }
 
+    /// Look ahead right after consuming `Tok::LParen` to see if the next tokens form
+    /// `ident [, ident]* ')' '->'`. Returns `(param_names, pos_after_arrow)` on match (#167).
+    fn try_peek_paren_lambda(&self) -> Option<(Vec<String>, usize)> {
+        let mut p = self.pos;
+        let mut params = Vec::new();
+        while let Some((tok, _)) = self.toks.get(p) {
+            match tok {
+                Tok::RParen => {
+                    if matches!(self.toks.get(p + 1), Some((Tok::Arrow, _))) {
+                        return Some((params, p + 2));
+                    }
+                    return None;
+                }
+                Tok::Ident(name) => {
+                    params.push(name.clone());
+                    p += 1;
+                    match self.toks.get(p) {
+                        Some((Tok::Comma, _)) => p += 1,
+                        Some((Tok::RParen, _)) => {}
+                        _ => return None,
+                    }
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    /// Scan tokens of an inline lambda body until the enclosing call/list/pipe delimiter at depth 0.
+    fn scan_lambda_body_end(&self) -> usize {
+        let mut p = self.pos;
+        let mut depth = 0i32;
+        while let Some((tok, _)) = self.toks.get(p) {
+            match tok {
+                Tok::LParen | Tok::LBracket => {
+                    depth += 1;
+                    p += 1;
+                }
+                Tok::RParen | Tok::RBracket => {
+                    if depth == 0 {
+                        break;
+                    }
+                    depth -= 1;
+                    p += 1;
+                }
+                Tok::Comma | Tok::Pipe | Tok::Newline | Tok::Eof if depth == 0 => {
+                    break;
+                }
+                _ => p += 1,
+            }
+        }
+        p
+    }
+
+    fn resolve_callable(&self, val: &Val, ctx: &str) -> Result<LambdaDef, String> {
+        match val {
+            Val::Lambda(l) => Ok(l.clone()),
+            Val::Str(name) => {
+                if let Some(mdef) = self.macros.get(name) {
+                    Ok(LambdaDef {
+                        params: mdef.params.iter().map(|p| p.name.clone()).collect(),
+                        toks: Arc::clone(&mdef.toks),
+                        body_start: mdef.body_start,
+                        body_end: mdef.body_end,
+                    })
+                } else {
+                    Err(format!(
+                        "{ctx}: fn=\"{name}\" is not a defined macro (pass a lambda like fn=(p, n) -> ... or define `def {name}(p, n) = ...`)"
+                    ))
+                }
+            }
+            _ => Err(format!(
+                "{ctx}: fn= expects a lambda like `(p, n) -> ...` or a `def` function name"
+            )),
+        }
+    }
+
+    fn eval_lambda(&mut self, lam: &LambdaDef, args: &[Val], line: usize) -> Result<Val, String> {
+        if self.macro_depth >= MAX_MACRO_DEPTH {
+            return Err(format!(
+                "line {line}: lambda evaluation depth exceeds limit ({MAX_MACRO_DEPTH})"
+            ));
+        }
+        let saved_toks = std::mem::replace(&mut self.toks, Arc::clone(&lam.toks));
+        let saved_pos = self.pos;
+        self.macro_depth += 1;
+        let mut shadowed: Vec<(String, Option<Val>)> = Vec::with_capacity(lam.params.len());
+        let result: Result<Val, String> = (|| {
+            for (i, pname) in lam.params.iter().enumerate() {
+                if let Some(v) = args.get(i) {
+                    let old = self.vars.insert(pname.clone(), v.clone());
+                    shadowed.push((pname.clone(), old));
+                }
+            }
+            self.pos = lam.body_start;
+            let val = self.parse_pipe()?;
+            if self.pos != lam.body_end {
+                return Err(format!(
+                    "line {}: unexpected {} in lambda body",
+                    self.line(),
+                    self.peek().describe()
+                ));
+            }
+            Ok(val)
+        })();
+        for (pname, old) in shadowed.into_iter().rev() {
+            match old {
+                Some(v) => {
+                    self.vars.insert(pname, v);
+                }
+                None => {
+                    self.vars.remove(&pname);
+                }
+            }
+        }
+        self.toks = saved_toks;
+        self.pos = saved_pos;
+        self.macro_depth = self.macro_depth.saturating_sub(1);
+        result
+    }
+
     fn parse_call_args(&mut self) -> Result<(Vec<Val>, HashMap<String, Val>), String> {
         let (pos, kw, _) = self.parse_call_args_named()?;
         Ok((pos, kw))
@@ -3215,6 +4056,82 @@ impl<'a> Parser<'a> {
                 // max/min rather than f64::clamp, which panics on a NaN bound.
                 return finite_result(x.max(lo).min(hi), &ctx);
             }
+            "lerp" => {
+                let a = get_num(0, "a", None)?;
+                let b = get_num(1, "b", None)?;
+                let t = get_num(2, "t", None)?;
+                return finite_result(a + (b - a) * t, &ctx);
+            }
+            "smoothstep" => {
+                let e0 = get_num_any(0, &["edge0", "e0"], None)?;
+                let e1 = get_num_any(1, &["edge1", "e1"], None)?;
+                let x = get_num(2, "x", None)?;
+                if (e1 - e0).abs() <= 1e-15 {
+                    return Err(format!("{ctx}: edge0 and edge1 must differ"));
+                }
+                let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+                return finite_result(t * t * (3.0 - 2.0 * t), &ctx);
+            }
+            "sign" => {
+                let x = get_num(0, "x", None)?;
+                return Ok(Val::Num(if x > 0.0 { 1.0 } else if x < 0.0 { -1.0 } else { 0.0 }));
+            }
+            "exp" => return finite_result(get_num(0, "x", None)?.exp(), &ctx),
+            "log" => return finite_result(get_num(0, "x", None)?.ln(), &ctx),
+            "hypot" => {
+                let a = get_num_any(0, &["a", "x"], None)?;
+                let b = get_num_any(1, &["b", "y"], None)?;
+                return finite_result(a.hypot(b), &ctx);
+            }
+            "linspace" => {
+                let start = get_num_any(0, &["start", "a"], None)?;
+                let stop = get_num_any(1, &["stop", "b"], None)?;
+                let n = whole_count(get_num_any(2, &["n", "count"], None)?, &ctx)?;
+                if n == 0 || n > MAX_BATCH_POINTS {
+                    return Err(format!("{ctx}: count must be in 1..={MAX_BATCH_POINTS} (got {n})"));
+                }
+                let items = if n == 1 {
+                    vec![Val::Num(check_finite(start, &ctx)?)]
+                } else {
+                    (0..n)
+                        .map(|i| {
+                            let t = i as f64 / (n - 1) as f64;
+                            Ok(Val::Num(check_finite(start + (stop - start) * t, &ctx)?))
+                        })
+                        .collect::<Result<Vec<_>, String>>()?
+                };
+                return Ok(Val::List(items));
+            }
+            "rev" => {
+                let v = kw.get_any(&["xs", "list"]).or(pos.first())
+                    .ok_or_else(|| format!("{ctx}: missing list argument"))?;
+                match v {
+                    Val::List(items) => {
+                        let mut out = items.clone();
+                        out.reverse();
+                        return Ok(Val::List(out));
+                    }
+                    Val::Str(s) => return Ok(Val::Str(s.chars().rev().collect())),
+                    _ => return Err(format!("{ctx}: expected a list or string")),
+                }
+            }
+            "concat" => {
+                let mut out = Vec::new();
+                for arg in &pos {
+                    match arg {
+                        Val::List(items) => {
+                            if out.len().saturating_add(items.len()) > MAX_BATCH_POINTS {
+                                return Err(format!(
+                                    "{ctx}: concatenated list exceeds limit ({MAX_BATCH_POINTS})"
+                                ));
+                            }
+                            out.extend(items.iter().cloned());
+                        }
+                        _ => return Err(format!("{ctx}: concat() expects list arguments")),
+                    }
+                }
+                return Ok(Val::List(out));
+            }
             "pow" => {
                 let base = get_num(0, "base", None)?;
                 let exp = get_num(1, "exp", None)?;
@@ -3224,6 +4141,59 @@ impl<'a> Parser<'a> {
                 let i = rand_arg(get_num(0, "i", None)?, "i", &ctx)?;
                 let seed = rand_arg(get_num(1, "seed", Some(0.0))?, "seed", &ctx)?;
                 return Ok(Val::Num(seeded_rand(i, seed)));
+            }
+            "noise" => {
+                let x = get_num(0, "x", None)?;
+                let y = get_num(1, "y", Some(0.0))?;
+                let z = get_num(2, "z", Some(0.0))?;
+                let seed = rand_arg(get_num(3, "seed", Some(0.0))?, "seed", &ctx)?;
+                return finite_result(
+                    sculta_core::deform::noise3(x, y, z, seed as u64),
+                    &ctx,
+                );
+            }
+            "scatter" => {
+                let target_val = kw
+                    .get("part")
+                    .or_else(|| kw.get("mesh"))
+                    .or_else(|| kw.get("p"))
+                    .or_else(|| pos.first())
+                    .ok_or(format!("{ctx}: missing part/mesh argument"))?;
+                let target_mesh = target_val.as_mesh(&ctx)?;
+                let count = whole_count(
+                    kw.get("count")
+                        .or_else(|| kw.get("n"))
+                        .or_else(|| pos.get(1))
+                        .ok_or(format!("{ctx}: missing point count"))?
+                        .as_num(&ctx)?,
+                    &ctx,
+                )?;
+                if count > MAX_BATCH_POINTS {
+                    return Err(format!(
+                        "{ctx}: scatter count {count} exceeds limit ({MAX_BATCH_POINTS})"
+                    ));
+                }
+                let seed = rand_arg(get_num(2, "seed", Some(0.0))?, "seed", &ctx)?;
+                let sel = if let Some(fv) = kw.get("faces").or_else(|| kw.get("tag")).or_else(|| pos.get(3)) {
+                    Some(
+                        FaceSelector::parse_simple(fv.as_str(&ctx)?)
+                            .map_err(|e| format!("{ctx}: {e}"))?,
+                    )
+                } else {
+                    None
+                };
+                let pts = sculta_core::ops::scatter_points(
+                    &target_mesh,
+                    count,
+                    seed as u64,
+                    sel.as_ref(),
+                )
+                .map_err(|e| format!("{ctx}: {e}"))?;
+                return Ok(Val::List(
+                    pts.into_iter()
+                        .map(|p| Val::List(vec![Val::Num(p.x), Val::Num(p.y), Val::Num(p.z)]))
+                        .collect(),
+                ));
             }
             "len" | "sum" => {
                 // Both keyword aliases name the same input as position zero.
@@ -3250,29 +4220,19 @@ impl<'a> Parser<'a> {
                 return finite_result(total, &ctx);
             }
             "bezier" => {
-                let ctrl = kw
-                    .get("points")
-                    .or_else(|| kw.get("pts"))
-                    .or_else(|| pos.first())
-                    .ok_or(format!("{ctx}: missing control points"))?
-                    .as_vec3_list(&ctx)?;
+                let ctrl_val = kw.get_any(&["points", "pts"]).or(pos.first())
+                    .ok_or(format!("{ctx}: missing control points"))?;
+                let (ctrl, is_2d) = parse_curve_points(ctrl_val, &ctx)?;
                 let segs = whole_count(get_num_any(1, &["segs", "segments"], Some(24.0))?, &ctx)?;
                 warn_if_clamped(self.scene, "bezier", "segs", segs, 4, 128);
                 let pts = sculta_core::curves::eval_bezier_3d(&ctrl, segs)
                     .map_err(|e| format!("{ctx}: {e}"))?;
-                return Ok(Val::List(
-                    pts.into_iter()
-                        .map(|p| Val::List(vec![Val::Num(p.x), Val::Num(p.y), Val::Num(p.z)]))
-                        .collect(),
-                ));
+                return Ok(curve_points_to_val(pts, is_2d));
             }
             "nurbs" | "bspline" => {
-                let ctrl = kw
-                    .get("points")
-                    .or_else(|| kw.get("pts"))
-                    .or_else(|| pos.first())
-                    .ok_or(format!("{ctx}: missing control points"))?
-                    .as_vec3_list(&ctx)?;
+                let ctrl_val = kw.get_any(&["points", "pts"]).or(pos.first())
+                    .ok_or(format!("{ctx}: missing control points"))?;
+                let (ctrl, is_2d) = parse_curve_points(ctrl_val, &ctx)?;
                 let degree = whole_count(get_num_any(1, &["degree", "deg"], Some(3.0))?, &ctx)?;
                 let segs = whole_count(get_num_any(2, &["segs", "segments"], Some(32.0))?, &ctx)?;
                 warn_if_clamped(self.scene, "nurbs", "segs", segs, 4, 128);
@@ -3289,11 +4249,22 @@ impl<'a> Parser<'a> {
                 let pts =
                     sculta_core::curves::eval_nurbs_3d(&ctrl, weights.as_deref(), degree, segs)
                         .map_err(|e| format!("{ctx}: {e}"))?;
-                return Ok(Val::List(
-                    pts.into_iter()
-                        .map(|p| Val::List(vec![Val::Num(p.x), Val::Num(p.y), Val::Num(p.z)]))
-                        .collect(),
-                ));
+                return Ok(curve_points_to_val(pts, is_2d));
+            }
+            "spline" | "curve" => {
+                let ctrl_val = kw.get_any(&["points", "pts"]).or(pos.first())
+                    .ok_or(format!("{ctx}: missing control points"))?;
+                let (ctrl, is_2d) = parse_curve_points(ctrl_val, &ctx)?;
+                let segs = whole_count(get_num_any(1, &["segs", "segments", "n"], Some(12.0))?, &ctx)?;
+                let closed = kw
+                    .get("closed")
+                    .or(pos.get(2))
+                    .map(|v| v.as_bool(&ctx))
+                    .transpose()?
+                    .unwrap_or(false);
+                let pts = sculta_core::curves::eval_catmull_rom_3d(&ctrl, segs, closed)
+                    .map_err(|e| format!("{ctx}: {e}"))?;
+                return Ok(curve_points_to_val(pts, is_2d));
             }
             "clearance" => {
                 let (ma, a_name) = if let Some(v) = pos.first() {
@@ -3352,7 +4323,8 @@ impl<'a> Parser<'a> {
             | "section_area" | "volume" | "size_x" | "size_y" | "size_z" | "tris" => {
                 return self.eval_spatial_query_call(name, &pos, &kw, arg_names, &ctx);
             }
-            "rect2d" | "circle2d" | "ellipse2d" | "slot2d" | "regpoly2d" => {
+            "rect2d" | "rrect" | "circle2d" | "ellipse2d" | "ellipse" | "slot2d" | "regpoly2d"
+            | "superellipse" | "lens" => {
                 return self.eval_sketch2d_prim_call(name, &pos, &kw, &ctx);
             }
             "fillet2d" | "chamfer2d" | "offset2d" | "union2d" | "cut2d" | "intersect2d" => {
@@ -3385,7 +4357,7 @@ impl<'a> Parser<'a> {
                 } else {
                     return Err(format!("{ctx}: missing part"));
                 };
-                match kw.get("z").or_else(|| pos.get(1)) {
+                match kw.get("z").or(pos.get(1)) {
                     Some(Val::List(items)) => {
                         if items.len() > MAX_COMP_ITERS {
                             return Err(format!(
@@ -3445,20 +4417,14 @@ impl<'a> Parser<'a> {
                 return Ok(Val::Num(count));
             }
             "checkpoint" => {
-                let tag = pos
-                    .first()
-                    .or_else(|| kw.get("name"))
-                    .or_else(|| kw.get("tag"))
+                let tag = pos.first().or(kw.get_any(&["name", "tag"]))
                     .ok_or(format!("{ctx}: missing tag"))?
                     .as_str(&ctx)?;
                 self.scene.checkpoint(tag);
                 return Ok(Val::Bool(true));
             }
             "rollback" => {
-                let tag = pos
-                    .first()
-                    .or_else(|| kw.get("name"))
-                    .or_else(|| kw.get("tag"))
+                let tag = pos.first().or(kw.get_any(&["name", "tag"]))
                     .ok_or(format!("{ctx}: missing tag"))?
                     .as_str(&ctx)?;
                 self.scene
@@ -3467,23 +4433,148 @@ impl<'a> Parser<'a> {
                 self.reset_vars_to_scalars();
                 return Ok(Val::Bool(true));
             }
+            "camera" => {
+                let eye = kw
+                    .get_any(&["eye", "at", "pos"])
+                    .or(pos.first())
+                    .map(|v| v.as_vec3(&ctx))
+                    .transpose()?
+                    .unwrap_or(Vec3::new(3.0, -4.0, 2.5));
+                let target = kw
+                    .get_any(&["target", "look_at"])
+                    .or(pos.get(1))
+                    .map(|v| v.as_vec3(&ctx))
+                    .transpose()?
+                    .unwrap_or(Vec3::ZERO);
+                let up = kw
+                    .get("up")
+                    .or(pos.get(2))
+                    .map(|v| v.as_vec3(&ctx))
+                    .transpose()?
+                    .unwrap_or(Vec3::Z);
+                let fov_deg = get_num_any(3, &["fov", "fov_deg"], Some(35.0))?;
+                if !fov_deg.is_finite() || !(1.0..179.0).contains(&fov_deg) {
+                    return Err(format!("{ctx}: fov must be in (1, 179) degrees (got {fov_deg})"));
+                }
+                let znear = kw
+                    .get("znear")
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(0.01);
+                let zfar = kw.get("zfar").map(|v| v.as_num(&ctx)).transpose()?;
+                let cam_name = kw
+                    .get("name")
+                    .map(|v| v.as_str(&ctx).map(str::to_string))
+                    .transpose()?
+                    .unwrap_or_else(|| format!("camera_{}", self.scene.cameras().len()));
+                self.scene.add_camera(sculta_core::SceneCamera {
+                    name: cam_name,
+                    eye,
+                    target,
+                    up,
+                    fov_deg,
+                    znear,
+                    zfar,
+                });
+                return Ok(Val::Bool(true));
+            }
+            "light" | "sun" => {
+                let (kind, pos_shift) = if name == "sun" {
+                    (sculta_core::SceneLightKind::Directional, 0usize)
+                } else {
+                    let kind_str = kw
+                        .get_any(&["kind", "type"])
+                        .or(pos.first())
+                        .map(|v| v.as_str(&ctx))
+                        .transpose()?
+                        .unwrap_or("directional");
+                    let k = match kind_str.to_ascii_lowercase().as_str() {
+                        "directional" | "sun" | "dir" => sculta_core::SceneLightKind::Directional,
+                        "point" | "omni" => sculta_core::SceneLightKind::Point,
+                        "spot" => sculta_core::SceneLightKind::Spot,
+                        other => {
+                            return Err(format!(
+                                "{ctx}: unknown light kind '{other}' (expected directional, point, or spot)"
+                            ));
+                        }
+                    };
+                    let shifted = usize::from(kw.get_any(&["kind", "type"]).is_none() && !pos.is_empty());
+                    (k, shifted)
+                };
+                let lpos = kw
+                    .get_any(&["at", "pos", "dir"])
+                    .or(pos.get(pos_shift))
+                    .map(|v| v.as_vec3(&ctx))
+                    .transpose()?
+                    .unwrap_or(Vec3::new(4.0, -4.0, 6.0));
+                let target = kw
+                    .get_any(&["target", "look_at"])
+                    .or(pos.get(pos_shift + 1))
+                    .map(|v| v.as_vec3(&ctx))
+                    .transpose()?
+                    .unwrap_or(Vec3::ZERO);
+                let color = if let Some(cv) = kw.get("color").or(pos.get(pos_shift + 2)) {
+                    let v = cv.as_vec3(&ctx)?;
+                    [v.x.clamp(0.0, 1.0), v.y.clamp(0.0, 1.0), v.z.clamp(0.0, 1.0)]
+                } else {
+                    [1.0, 1.0, 1.0]
+                };
+                let intensity = kw
+                    .get("intensity")
+                    .or(pos.get(pos_shift + 3))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(1.0);
+                if !intensity.is_finite() || intensity < 0.0 {
+                    return Err(format!("{ctx}: intensity must be finite and >= 0"));
+                }
+                let inner_cone_deg = kw
+                    .get("inner_cone")
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(15.0)
+                    .clamp(0.0, 89.0);
+                let outer_cone_deg = kw
+                    .get("outer_cone")
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(30.0)
+                    .clamp(inner_cone_deg + 0.1, 89.9);
+                let lname = kw
+                    .get("name")
+                    .map(|v| v.as_str(&ctx).map(str::to_string))
+                    .transpose()?
+                    .unwrap_or_else(|| format!("{}_{}", kind.as_str(), self.scene.lights().len()));
+                self.scene.add_light(sculta_core::SceneLight {
+                    name: lname,
+                    kind,
+                    color,
+                    intensity,
+                    pos: lpos,
+                    target,
+                    inner_cone_deg,
+                    outer_cone_deg,
+                });
+                return Ok(Val::Bool(true));
+            }
             "units" | "unit" => {
-                let name = pos
-                    .first()
-                    .or_else(|| kw.get("unit"))
-                    .or_else(|| kw.get("name"))
+                let name = pos.first().or(kw.get_any(&["unit", "name"]))
                     .ok_or(format!("{ctx}: missing unit name (m, cm, mm, um, in, ft)"))?
                     .as_str(&ctx)?;
-                self.scene.unit =
+                let parsed =
                     sculta_core::Unit::parse(name).map_err(|e| format!("{ctx}: {e}"))?;
+                if (self.scene.last_part_name().is_some() || self.scene.total_instance_count() > 0)
+                    && self.scene.unit != parsed
+                {
+                    self.scene.push_warning(format!(
+                        "units(\"{name}\"): unit metadata changed after parts were created; existing geometry is not rescaled"
+                    ));
+                }
+                self.scene.unit = parsed;
                 return Ok(Val::Bool(true));
             }
             "chord_tol" => {
-                let tol = pos
-                    .first()
-                    .or_else(|| kw.get("tol"))
-                    .or_else(|| kw.get("tolerance"))
-                    .or_else(|| kw.get("error"))
+                let tol = pos.first().or(kw.get_any(&["tol", "tolerance", "error"]))
                     .ok_or(format!("{ctx}: missing chord error budget"))?
                     .as_num(&ctx)?;
                 if !tol.is_finite() || tol <= 0.0 {
@@ -3506,10 +4597,7 @@ impl<'a> Parser<'a> {
                 return Ok(Val::Bool(true));
             }
             "del" | "remove" => {
-                let target = pos
-                    .first()
-                    .or_else(|| kw.get("name"))
-                    .or_else(|| kw.get("tag"))
+                let target = pos.first().or(kw.get_any(&["name", "tag"]))
                     .ok_or(format!("{ctx}: missing part name"))?
                     .as_str(&ctx)?;
                 self.scene
@@ -3522,7 +4610,7 @@ impl<'a> Parser<'a> {
             "pivot" | "smooth" | "flat" if !matches!(pos.first(), Some(Val::Mesh(_))) => {
                 match name {
                     "pivot" => {
-                        let v = pos.first().or_else(|| kw.get("mode")).ok_or(format!(
+                        let v = pos.first().or(kw.get("mode")).ok_or(format!(
                             "{ctx}: missing pivot mode (\"origin\", \"center\", \"base\")"
                         ))?;
                         if kw.contains_key("at") || matches!(v, Val::List(_)) {
@@ -3536,9 +4624,7 @@ impl<'a> Parser<'a> {
                         if kw.contains_key("weighted") || pos.len() > 1 {
                             return Err(format!("{ctx}: the scene default takes only an angle; use `part | smooth(angle, weighted)` per part"));
                         }
-                        let angle = kw
-                            .get("angle")
-                            .or_else(|| pos.first())
+                        let angle = kw.get("angle").or(pos.first())
                             .map(|v| v.as_num(&ctx))
                             .transpose()?
                             .unwrap_or(sculta_core::mesh::DEFAULT_SMOOTH_ANGLE_DEG);
@@ -3551,19 +4637,13 @@ impl<'a> Parser<'a> {
                 return Ok(Val::Bool(true));
             }
             "group" => {
-                let path = pos
-                    .first()
-                    .or_else(|| kw.get("path"))
-                    .or_else(|| kw.get("name"))
+                let path = pos.first().or(kw.get_any(&["path", "name"]))
                     .ok_or(format!(
                         "{ctx}: missing group path (e.g. group(\"pavilion/drum\", [\"a\", \"b\"]))"
                     ))?
                     .as_str(&ctx)?
                     .to_string();
-                let parts_val = kw
-                    .get("parts")
-                    .or_else(|| kw.get("children"))
-                    .or_else(|| pos.get(1))
+                let parts_val = kw.get_any(&["parts", "children"]).or(pos.get(1))
                     .ok_or(format!("{ctx}: missing parts list (e.g. [\"a\", \"b\"])"))?;
                 let mut count = 0usize;
                 match parts_val {
@@ -3596,17 +4676,10 @@ impl<'a> Parser<'a> {
                 return Ok(Val::Num(count as f64));
             }
             "inst" | "instance" => {
-                let proto = kw
-                    .get("part")
-                    .or_else(|| kw.get("mesh"))
-                    .or_else(|| kw.get("proto"))
-                    .or_else(|| pos.first())
+                let proto = kw.get_any(&["part", "mesh", "proto"]).or(pos.first())
                     .ok_or(format!("{ctx}: missing prototype mesh"))?
                     .as_mesh(&ctx)?;
-                let at_val = kw
-                    .get("at")
-                    .or_else(|| kw.get("pos"))
-                    .or_else(|| pos.get(1))
+                let at_val = kw.get_any(&["at", "pos"]).or(pos.get(1))
                     .ok_or(format!("{ctx}: missing at=(x,y,z) or at=[(x,y,z), ...]"))?;
                 let positions: Vec<Vec3> = if let Ok(v) = at_val.as_vec3(&ctx) {
                     vec![v]
@@ -3617,10 +4690,7 @@ impl<'a> Parser<'a> {
                 if n == 0 {
                     return Err(format!("{ctx}: at list must not be empty"));
                 }
-                let rots: Vec<Vec3> = if let Some(rv) = kw
-                    .get("rot")
-                    .or_else(|| kw.get("rotate"))
-                    .or_else(|| pos.get(2))
+                let rots: Vec<Vec3> = if let Some(rv) = kw.get_any(&["rot", "rotate"]).or(pos.get(2))
                 {
                     if let Ok(v) = rv.as_vec3(&ctx) {
                         vec![v; n]
@@ -3654,7 +4724,7 @@ impl<'a> Parser<'a> {
                         Ok(sv)
                     }
                 };
-                let scales: Vec<Vec3> = if let Some(sv) = kw.get("scale").or_else(|| pos.get(3)) {
+                let scales: Vec<Vec3> = if let Some(sv) = kw.get("scale").or(pos.get(3)) {
                     if let Ok(one) = parse_scale_item(sv) {
                         // A flat triple is also one number per instance at n = 3.
                         // Scalars and equal triples give the same result either way.
@@ -3685,9 +4755,7 @@ impl<'a> Parser<'a> {
                 } else {
                     vec![Vec3::new(1.0, 1.0, 1.0); n]
                 };
-                let grp = kw
-                    .get("group")
-                    .or_else(|| kw.get("parent"))
+                let grp = kw.get_any(&["group", "parent"])
                     .map(|v| v.as_str(&ctx).map(str::to_string))
                     .transpose()?;
                 let default_name = arg_names
@@ -3721,16 +4789,12 @@ impl<'a> Parser<'a> {
                 return Ok(Val::Num(added as f64));
             }
             "between" => {
-                let a = kw
-                    .get("a")
-                    .or_else(|| pos.first())
+                let a = kw.get("a").or(pos.first())
                     .ok_or_else(|| {
                         format!("{ctx}: missing first face selector (e.g. between(top, sides))")
                     })?
                     .as_str(&ctx)?;
-                let b = kw
-                    .get("b")
-                    .or_else(|| pos.get(1))
+                let b = kw.get("b").or(pos.get(1))
                     .ok_or_else(|| {
                         format!("{ctx}: missing second face selector (e.g. between(top, sides))")
                     })?
@@ -3746,16 +4810,10 @@ impl<'a> Parser<'a> {
                 return Ok(Val::Str(format!("on:{face}")));
             }
             "slope" => {
-                let min_deg = kw
-                    .get("min")
-                    .or_else(|| kw.get("min_deg"))
-                    .or_else(|| pos.first())
+                let min_deg = kw.get_any(&["min", "min_deg"]).or(pos.first())
                     .ok_or_else(|| format!("{ctx}: missing min_deg (e.g. slope(55, 90))"))?
                     .as_num(&ctx)?;
-                let max_deg = kw
-                    .get("max")
-                    .or_else(|| kw.get("max_deg"))
-                    .or_else(|| pos.get(1))
+                let max_deg = kw.get_any(&["max", "max_deg"]).or(pos.get(1))
                     .ok_or_else(|| format!("{ctx}: missing max_deg (e.g. slope(55, 90))"))?
                     .as_num(&ctx)?;
                 let sel_str = format!("slope({min_deg},{max_deg})");
@@ -3763,10 +4821,7 @@ impl<'a> Parser<'a> {
                 return Ok(Val::Str(sel_str));
             }
             "include" => {
-                let path = kw
-                    .get("path")
-                    .or_else(|| kw.get("file"))
-                    .or_else(|| pos.first())
+                let path = kw.get_any(&["path", "file"]).or(pos.first())
                     .ok_or_else(|| format!("{ctx}: missing file path (e.g. include(\"lib.sculta\"))"))?
                     .as_str(&ctx)?
                     .to_string();
@@ -3797,6 +4852,98 @@ impl<'a> Parser<'a> {
                 run_res.map_err(|e| format!("{ctx}: in '{path}': {e}"))?;
                 return Ok(Val::Bool(true));
             }
+            "load_csv" => {
+                let path = kw
+                    .get_any(&["path", "file"])
+                    .or(pos.first())
+                    .ok_or_else(|| format!("{ctx}: missing CSV path or asset key"))?
+                    .as_str(&ctx)?;
+                let skip_header = kw
+                    .get("header")
+                    .or(pos.get(1))
+                    .map(|v| v.as_bool(&ctx))
+                    .transpose()?
+                    .unwrap_or(false);
+                let sep_str = kw
+                    .get_any(&["sep", "delimiter"])
+                    .or(pos.get(2))
+                    .map(|v| v.as_str(&ctx))
+                    .transpose()?
+                    .unwrap_or(",");
+                let sep = sep_str.chars().next().unwrap_or(',');
+                let bytes = self
+                    .scene
+                    .read_sandboxed_asset_bytes(path)
+                    .map_err(|e| format!("{ctx}: {e}"))?;
+                let text = std::str::from_utf8(&bytes)
+                    .map_err(|_| format!("{ctx}: '{path}' is not valid UTF-8"))?;
+                let mut rows = Vec::new();
+                let mut skipped = false;
+                for raw_line in text.lines() {
+                    let line_s = raw_line.trim();
+                    if line_s.is_empty() || line_s.starts_with('#') {
+                        continue;
+                    }
+                    if skip_header && !skipped {
+                        skipped = true;
+                        continue;
+                    }
+                    let cells: Vec<Val> = line_s
+                        .split(sep)
+                        .map(|cell| {
+                            let c = cell.trim().trim_matches('"');
+                            if let Ok(n) = c.parse::<f64>() {
+                                if n.is_finite() {
+                                    return Val::Num(n);
+                                }
+                            }
+                            Val::Str(c.to_string())
+                        })
+                        .collect();
+                    rows.push(Val::List(cells));
+                }
+                return Ok(Val::List(rows));
+            }
+            "load_json" => {
+                let path = kw
+                    .get_any(&["path", "file"])
+                    .or(pos.first())
+                    .ok_or_else(|| format!("{ctx}: missing JSON path or asset key"))?
+                    .as_str(&ctx)?;
+                let key_path = kw
+                    .get("key")
+                    .or(pos.get(1))
+                    .map(|v| v.as_str(&ctx))
+                    .transpose()?;
+                let bytes = self
+                    .scene
+                    .read_sandboxed_asset_bytes(path)
+                    .map_err(|e| format!("{ctx}: {e}"))?;
+                let root: serde_json::Value = serde_json::from_slice(&bytes)
+                    .map_err(|e| format!("{ctx}: invalid JSON in '{path}': {e}"))?;
+                let mut cur = &root;
+                if let Some(kp) = key_path {
+                    for seg in kp.split('.').filter(|s| !s.is_empty()) {
+                        if let Some(obj) = cur.as_object() {
+                            cur = obj.get(seg).ok_or_else(|| {
+                                format!("{ctx}: key '{seg}' not found in JSON path '{kp}'")
+                            })?;
+                        } else if let Some(arr) = cur.as_array() {
+                            let idx = seg.parse::<usize>().map_err(|_| {
+                                format!("{ctx}: expected array index for '{seg}' in '{kp}'")
+                            })?;
+                            cur = arr.get(idx).ok_or_else(|| {
+                                format!("{ctx}: index {idx} out of bounds in '{kp}'")
+                            })?;
+                        } else {
+                            return Err(format!(
+                                "{ctx}: cannot traverse '{seg}' into non-container JSON value"
+                            ));
+                        }
+                    }
+                }
+                return json_to_val(cur, &ctx);
+            }
             "decal_anchor" | "anchor" if !matches!(pos.first(), Some(Val::Mesh(_))) => {
                 let part_opt = kw.get("part").map(|v| v.as_str(&ctx)).transpose()?;
                 let target_mesh = match part_opt {
@@ -3820,12 +4967,12 @@ impl<'a> Parser<'a> {
             // Functional call equivalents of pipeline ops: e.g. cut(base, cyl(...)), bevel(nut, top_rim, 0.1)
             "add" | "union" | "cut" | "sub" | "diff" | "intersect" | "smooth_add" | "sadd"
             | "smooth_cut" | "scut" | "smooth_intersect" | "sintersect" | "repair" | "bevel"
-            | "shell" | "extrude" | "inset" | "subsurf" | "subdiv" | "move" | "translate"
+            | "shell" | "offset" | "extrude" | "inset" | "subsurf" | "subdiv" | "move" | "translate"
             | "rot" | "rotate" | "scale" | "align_z0" | "align" | "on" | "place_on" | "mirror"
             | "pattern_linear" | "pattern_radial" | "array" | "radial" | "mat" | "material"
             | "color" | "decimate" | "lod" | "smooth" | "flat" | "solidify" | "deform"
-            | "unwrap" | "uv" | "tangents" | "normals" | "decal_anchor" | "anchor" | "vcolor"
-            | "bake_color" | "remesh" | "bisect" | "imprint" | "grid_on" | "pivot" => {
+            | "unwrap" | "uv" | "box_uv" | "tangents" | "normals" | "decal_anchor" | "anchor" | "vcolor"
+            | "bake_color" | "remesh" | "bisect" | "imprint" | "grid_on" | "pivot" | "intent" => {
                 if pos.is_empty() {
                     return Err(format!("{ctx}: requires target mesh as first argument (or use `mesh | {name}(...)`)"));
                 }
@@ -3885,7 +5032,7 @@ impl<'a> Parser<'a> {
                 let mut m = sculta_core::primitives::make_cylinder_with_max_segs(
                     r, h, segs, max_segs, op_id,
                 );
-                orient_along_axis(&mut m, kw.get("axis").or_else(|| pos.get(3)), &ctx)?;
+                orient_along_axis(&mut m, kw.get("axis").or(pos.get(3)), &ctx)?;
                 m
             }
             "cone" | "frustum" => {
@@ -3965,13 +5112,9 @@ impl<'a> Parser<'a> {
                 )
             }
             "revolve" => {
-                let prof_val = kw
-                    .get("profile")
-                    .or_else(|| kw.get("points"))
-                    .or_else(|| kw.get("pts"))
-                    .or_else(|| pos.first())
+                let prof_val = kw.get_any(&["profile", "points", "pts"]).or(pos.first())
                     .ok_or(format!("{ctx}: missing profile list"))?;
-                let prof = prof_val.as_vec2_list(&ctx)?;
+                let prof = parse_revolve_profile(prof_val, &ctx)?;
                 let segs_req = whole_count(get_num_any(1, &["segs", "segments"], Some(32.0))?, &ctx)?;
                 let max_r = prof.iter().map(|&(r, _)| r.abs()).fold(0.0_f64, f64::max);
                 let segs = resolve_circular_segs(self.scene, "revolve", max_r, segs_req, 3, 128);
@@ -3989,10 +5132,7 @@ impl<'a> Parser<'a> {
                 mesh
             }
             "arc_tube" => {
-                let center = if let Some(v) = kw
-                    .get("center")
-                    .or_else(|| kw.get("at"))
-                    .or_else(|| pos.first())
+                let center = if let Some(v) = kw.get_any(&["center", "at"]).or(pos.first())
                 {
                     v.as_vec3(&ctx)?
                 } else {
@@ -4017,10 +5157,7 @@ impl<'a> Parser<'a> {
                 .map_err(|e| format!("{ctx}: {e}"))?
             }
             "tube" => {
-                let pts = kw
-                    .get("points")
-                    .or_else(|| kw.get("pts"))
-                    .or_else(|| pos.first())
+                let pts = kw.get_any(&["points", "pts"]).or(pos.first())
                     .ok_or(format!("{ctx}: missing points"))?
                     .as_vec3_list(&ctx)?;
                 let r = get_num_any(1, &["r", "radius"], Some(0.08))?;
@@ -4031,9 +5168,7 @@ impl<'a> Parser<'a> {
                     .transpose()?
                     .unwrap_or(false);
                 let has_scale_end = kw.contains_key("scale_end") || kw.contains_key("taper");
-                let scale_end = kw
-                    .get("scale_end")
-                    .or_else(|| kw.get("taper"))
+                let scale_end = kw.get_any(&["scale_end", "taper"])
                     .map(|v| v.as_num(&ctx))
                     .transpose()?
                     .unwrap_or(1.0);
@@ -4067,10 +5202,7 @@ impl<'a> Parser<'a> {
                 }
             }
             "extrude2d" => {
-                let prof_val = kw
-                    .get("points")
-                    .or_else(|| kw.get("pts"))
-                    .or_else(|| pos.first())
+                let prof_val = kw.get_any(&["points", "pts"]).or(pos.first())
                     .ok_or(format!("{ctx}: missing points"))?;
                 let loops = prof_val.as_region_2d(&ctx)?;
                 let z0 = get_num(1, "z0", Some(0.0))?;
@@ -4109,14 +5241,11 @@ impl<'a> Parser<'a> {
                     r_out, r_in, h, segs, max_segs, op_id,
                 )
                 .map_err(|e| format!("{ctx}: {e}"))?;
-                orient_along_axis(&mut m, kw.get("axis").or_else(|| pos.get(4)), &ctx)?;
+                orient_along_axis(&mut m, kw.get("axis").or(pos.get(4)), &ctx)?;
                 m
             }
             "loft" => {
-                let secs_val = kw
-                    .get("sections")
-                    .or_else(|| kw.get("profiles"))
-                    .or_else(|| pos.first())
+                let secs_val = kw.get_any(&["sections", "profiles"]).or(pos.first())
                     .ok_or(format!("{ctx}: missing sections [(z, [(x,y),...]), ...]"))?;
                 let mut sections: Vec<(f64, Vec<(f64, f64)>)> = Vec::new();
                 if let Val::List(items) = secs_val {
@@ -4159,13 +5288,13 @@ impl<'a> Parser<'a> {
                     .map(|v| v.as_bool(&ctx))
                     .transpose()?
                     .unwrap_or(true);
-                let interp = if let Some(iv) = kw.get("interp").or_else(|| kw.get("interpolation")) {
+                let interp = if let Some(iv) = kw.get_any(&["interp", "interpolation"]) {
                     sculta_core::primitives::LoftInterp::parse(iv.as_str(&ctx)?)
                         .map_err(|e| format!("{ctx}: {e}"))?
                 } else {
                     sculta_core::primitives::LoftInterp::Linear
                 };
-                let steps = if let Some(sv) = kw.get("steps").or_else(|| kw.get("subdivs")) {
+                let steps = if let Some(sv) = kw.get_any(&["steps", "subdivs"]) {
                     let s = whole_count(sv.as_num(&ctx)?, &ctx)?;
                     warn_if_clamped(self.scene, "loft", "steps", s, 1, 64);
                     s.clamp(1, 64)
@@ -4180,12 +5309,7 @@ impl<'a> Parser<'a> {
                 .map_err(|e| format!("{ctx}: {e}"))?
             }
             "sheet" => {
-                let rows_val = kw
-                    .get("rows")
-                    .or_else(|| kw.get("grid"))
-                    .or_else(|| kw.get("points"))
-                    .or_else(|| kw.get("pts"))
-                    .or_else(|| pos.first())
+                let rows_val = kw.get_any(&["rows", "grid", "points", "pts"]).or(pos.first())
                     .ok_or(format!("{ctx}: missing 3D point grid [[(x,y,z),...], ...]"))?;
                 let mut grid: Vec<Vec<Vec3>> = Vec::new();
                 if let Val::List(row_vals) = rows_val {
@@ -4195,28 +5319,39 @@ impl<'a> Parser<'a> {
                 } else {
                     return Err(format!("{ctx}: rows must be a list of 3D point lists"));
                 }
-                let thickness = get_num_any(1, &["thickness", "t", "wall"], Some(0.02))?;
-                let wrap_u = kw
-                    .get("wrap_u")
-                    .or_else(|| kw.get("closed"))
-                    .or_else(|| pos.get(2))
+                let open = kw
+                    .get("open")
                     .map(|v| v.as_bool(&ctx))
                     .transpose()?
                     .unwrap_or(false);
-                sculta_core::primitives::make_sheet(&grid, thickness, wrap_u, op_id)
-                    .map_err(|e| format!("{ctx}: {e}"))?
+                let thickness = get_num_any(1, &["thickness", "t", "wall"], Some(if open { 0.0 } else { 0.02 }))?;
+                let wrap_u = kw.get_any(&["wrap_u", "closed"]).or(pos.get(2))
+                    .map(|v| v.as_bool(&ctx))
+                    .transpose()?
+                    .unwrap_or(false);
+                if open {
+                    if thickness > 1e-6 {
+                        return Err(format!(
+                            "{ctx}: open=true produces a single-sided zero-thickness sheet (pass t=0 or omit t)"
+                        ));
+                    }
+                    sculta_core::primitives::make_sheet_open(&grid, wrap_u, op_id)
+                        .map_err(|e| format!("{ctx}: {e}"))?
+                } else {
+                    if thickness.abs() <= 1e-6 {
+                        return Err(format!(
+                            "{ctx}: sheet thickness must be > 0 (or pass open=true for a single-sided open sheet outside --strict)"
+                        ));
+                    }
+                    sculta_core::primitives::make_sheet(&grid, thickness, wrap_u, op_id)
+                        .map_err(|e| format!("{ctx}: {e}"))?
+                }
             }
             "facets" => {
-                let pts_val = kw
-                    .get("points")
-                    .or_else(|| kw.get("pts"))
-                    .or_else(|| kw.get("verts"))
-                    .or_else(|| pos.first())
+                let pts_val = kw.get_any(&["points", "pts", "verts"]).or(pos.first())
                     .ok_or(format!("{ctx}: missing 3D corner points [(x,y,z), ...]"))?;
                 let points = pts_val.as_vec3_list(&ctx)?;
-                let faces_val = kw
-                    .get("faces")
-                    .or_else(|| pos.get(1))
+                let faces_val = kw.get("faces").or(pos.get(1))
                     .ok_or(format!("{ctx}: missing face index list [(i0,i1,i2,...), ...]"))?;
                 let Val::List(face_rows) = faces_val else {
                     return Err(format!(
@@ -4242,11 +5377,7 @@ impl<'a> Parser<'a> {
                     }
                     face_indices.push(fv);
                 }
-                let thickness = kw
-                    .get("thickness")
-                    .or_else(|| kw.get("t"))
-                    .or_else(|| kw.get("wall"))
-                    .or_else(|| pos.get(2))
+                let thickness = kw.get_any(&["thickness", "t", "wall"]).or(pos.get(2))
                     .map(|v| v.as_num(&ctx))
                     .transpose()?;
                 let offset = kw
@@ -4277,11 +5408,91 @@ impl<'a> Parser<'a> {
                 .map_err(|e| format!("{ctx}: {e}"))?
             }
             "thread" | "helix" => {
-                let r_min = get_num_any(0, &["r_minor", "r_min", "r_in", "r0", "r"], None)?;
-                let r_maj =
-                    get_num_any(1, &["r_major", "r_maj", "r_out", "r1"], Some(r_min * 1.15))?;
-                let pitch = get_num_any(2, &["pitch", "p"], Some(r_min * 0.3))?;
-                let turns = get_num_any(3, &["turns", "n"], Some(4.0))?;
+                // Support both canonical radius+turns form (`thread(r_min, r_maj, pitch, turns)`)
+                // and metric diameter+length form (`thread(major=10, pitch=1.5, length=24)` #859).
+                let has_major_diam = kw.contains_key("major");
+                let has_minor_diam = kw.contains_key("minor");
+                let (r_min, r_maj, pitch) = if has_major_diam || has_minor_diam {
+                    let r_maj_opt = match kw.get("major") {
+                        Some(v) => Some(v.as_num(&ctx)? * 0.5),
+                        None => kw
+                            .get("r_major")
+                            .or_else(|| kw.get("r_maj"))
+                            .or_else(|| kw.get("r_out"))
+                            .or_else(|| kw.get("r1"))
+                            .or_else(|| pos.get(1))
+                            .map(|v| v.as_num(&ctx))
+                            .transpose()?,
+                    };
+                    let r_min_opt = match kw.get("minor") {
+                        Some(v) => Some(v.as_num(&ctx)? * 0.5),
+                        None => kw
+                            .get("r_minor")
+                            .or_else(|| kw.get("r_min"))
+                            .or_else(|| kw.get("r_in"))
+                            .or_else(|| kw.get("r0"))
+                            .or_else(|| kw.get("r"))
+                            .or_else(|| pos.first())
+                            .map(|v| v.as_num(&ctx))
+                            .transpose()?,
+                    };
+                    let r_maj = match (r_maj_opt, r_min_opt) {
+                        (Some(rm), _) => rm,
+                        (None, Some(rn)) => rn * 1.15,
+                        (None, None) => {
+                            return Err(format!("{ctx}: missing thread major/minor radius or diameter"));
+                        }
+                    };
+                    let pitch = match kw.get("pitch").or_else(|| kw.get("p")).or_else(|| pos.get(2)) {
+                        Some(v) => v.as_num(&ctx)?,
+                        None => r_min_opt.unwrap_or(r_maj * 0.85) * 0.3,
+                    };
+                    let r_min = match r_min_opt {
+                        Some(rn) => rn,
+                        // ISO 68-1 metric thread depth = (5/8) * (sqrt(3)/2) * pitch ≈ 0.541266 * pitch
+                        None => {
+                            let derived = r_maj - 0.541_265_877_365 * pitch;
+                            if !derived.is_finite() || derived <= 1e-6 {
+                                return Err(format!(
+                                    "{ctx}: thread pitch ({pitch}) is too large for major diameter ({})",
+                                    r_maj * 2.0
+                                ));
+                            }
+                            derived
+                        }
+                    };
+                    (r_min, r_maj, pitch)
+                } else {
+                    let r_min = get_num_any(0, &["r_minor", "r_min", "r_in", "r0", "r"], None)?;
+                    let r_maj = get_num_any(
+                        1,
+                        &["r_major", "r_maj", "r_out", "r1"],
+                        Some(r_min * 1.15),
+                    )?;
+                    let pitch = get_num_any(2, &["pitch", "p"], Some(r_min * 0.3))?;
+                    (r_min, r_maj, pitch)
+                };
+                let turns = if let Some(v) = kw
+                    .get("turns")
+                    .or_else(|| kw.get("n"))
+                    .or_else(|| pos.get(3))
+                {
+                    v.as_num(&ctx)?
+                } else if let Some(v) = kw
+                    .get("length")
+                    .or_else(|| kw.get("h"))
+                    .or_else(|| kw.get("height"))
+                {
+                    let len = v.as_num(&ctx)?;
+                    if !len.is_finite() || len <= 1e-6 || !pitch.is_finite() || pitch <= 1e-6 {
+                        return Err(format!(
+                            "{ctx}: thread length ({len}) and pitch ({pitch}) must be positive"
+                        ));
+                    }
+                    len / pitch
+                } else {
+                    4.0
+                };
                 let segs = whole_count(get_num_any(4, &["segs", "segments"], Some(28.0))?, &ctx)?;
                 warn_if_clamped(self.scene, "thread", "segs", segs, 12, 96);
                 if turns.is_finite() && turns * sculta_core::primitives::THREAD_RINGS_PER_PITCH as f64 > sculta_core::primitives::THREAD_MAX_RINGS as f64 {
@@ -4295,14 +5506,10 @@ impl<'a> Parser<'a> {
                     .map_err(|e| format!("{ctx}: {e}"))?
             }
             "sweep" => {
-                let prof = kw
-                    .get("profile")
-                    .or_else(|| pos.first())
+                let prof = kw.get("profile").or(pos.first())
                     .ok_or(format!("{ctx}: missing 2D profile"))?
                     .as_vec2_list(&ctx)?;
-                let path = kw
-                    .get("path")
-                    .or_else(|| pos.get(1))
+                let path = kw.get("path").or(pos.get(1))
                     .ok_or(format!("{ctx}: missing 3D path"))?
                     .as_vec3_list(&ctx)?;
                 let closed = kw
@@ -4311,9 +5518,7 @@ impl<'a> Parser<'a> {
                     .transpose()?
                     .unwrap_or(false);
                 let has_scale_end = kw.contains_key("scale_end") || kw.contains_key("taper");
-                let scale_end = kw
-                    .get("scale_end")
-                    .or_else(|| kw.get("taper"))
+                let scale_end = kw.get_any(&["scale_end", "taper"])
                     .map(|v| v.as_num(&ctx))
                     .transpose()?
                     .unwrap_or(1.0);
@@ -4324,9 +5529,7 @@ impl<'a> Parser<'a> {
                     ));
                 }
                 let cap = parse_sweep_cap(kw.get("cap"), &ctx)?;
-                let twist_deg = kw
-                    .get("twist")
-                    .or_else(|| kw.get("twist_deg"))
+                let twist_deg = kw.get_any(&["twist", "twist_deg"])
                     .map(|v| v.as_num(&ctx))
                     .transpose()?
                     .unwrap_or(0.0);
@@ -4357,16 +5560,14 @@ impl<'a> Parser<'a> {
                 }
             }
             "text3d" | "text" => {
-                let txt = kw
-                    .get("text")
-                    .or_else(|| pos.first())
+                let txt = kw.get("text").or(pos.first())
                     .ok_or(format!("{ctx}: missing text string"))?
                     .as_str(&ctx)?;
                 let h = get_num_any(1, &["size", "h", "height"], Some(0.5))?;
                 let d = get_num_any(2, &["depth", "d", "t"], Some(0.1))?;
                 let font_path = kw
-                    .get("font")
-                    .or_else(|| pos.get(3))
+                    .get_any(&["font", "fontfile"])
+                    .or(pos.get(3))
                     .map(|v| v.as_str(&ctx))
                     .transpose()?;
                 if let Some(path_or_key) = font_path {
@@ -4397,20 +5598,275 @@ impl<'a> Parser<'a> {
                 let module = get_num_any(1, &["module", "m"], Some(1.0))?;
                 let h = get_num_any(2, &["h", "height"], Some(1.0))?;
                 let pa = get_num_any(3, &["pressure_angle", "pa"], Some(20.0))?;
-                let bore = get_num_any(4, &["bore", "bore_r"], Some(0.0))?;
-                let bore_segs = resolve_circular_segs(self.scene, "gear bore", bore, 32, 3, 128);
-                sculta_core::primitives::make_gear_with_bore_segs(teeth, module, h, pa, bore, bore_segs, op_id)
+                let internal = kw
+                    .get("internal")
+                    .map(|v| v.as_bool(&ctx))
+                    .transpose()?
+                    .unwrap_or(false);
+                if internal {
+                    let rim = kw
+                        .get_any(&["rim", "rim_thickness"])
+                        .map(|v| v.as_num(&ctx))
+                        .transpose()?
+                        .unwrap_or(2.5 * module);
+                    sculta_core::primitives::make_gear_internal(teeth, module, h, pa, rim, op_id)
+                        .map_err(|e| format!("{ctx}: {e}"))?
+                } else {
+                    let bore = get_num_any(4, &["bore", "bore_r"], Some(0.0))?;
+                    let bore_segs = resolve_circular_segs(self.scene, "gear bore", bore, 32, 3, 128);
+                    let helix = get_num_any(5, &["helix", "helix_angle"], Some(0.0))?;
+                    let helix_steps = if let Some(v) = kw.get_any(&["helix_steps", "steps"]).or(pos.get(6)) {
+                        Some(whole_count(v.as_num(&ctx)?, &ctx)?)
+                    } else {
+                        None
+                    };
+                    sculta_core::primitives::make_gear_helical_with_bore_segs(
+                        teeth, module, h, pa, bore, bore_segs, helix, helix_steps, op_id,
+                    )
+                    .map_err(|e| format!("{ctx}: {e}"))?
+                }
+            }
+            "bevel_gear" => {
+                let teeth = whole_count_named(
+                    get_num_any(0, &["teeth", "z", "n"], None)?,
+                    "teeth (z)",
+                    &ctx,
+                )?;
+                let module = get_num_any(1, &["module", "m"], Some(1.0))?;
+                let cone = get_num_any(2, &["cone", "cone_angle"], Some(45.0))?;
+                let default_fw = 0.25 * (module * (teeth as f64) * 0.5) / cone.to_radians().sin().max(0.1);
+                let fw = get_num_any(3, &["face_width", "fw", "w"], Some(default_fw))?;
+                let pa = get_num_any(4, &["pressure_angle", "pa"], Some(20.0))?;
+                let bore = get_num_any(5, &["bore", "bore_r"], Some(0.0))?;
+                sculta_core::primitives::make_bevel_gear(teeth, module, cone, fw, pa, bore, op_id)
                     .map_err(|e| format!("{ctx}: {e}"))?
             }
+            "worm" => {
+                let module = get_num_any(0, &["module", "m"], Some(1.0))?;
+                let starts = whole_count_named(
+                    get_num_any(1, &["starts"], Some(1.0))?,
+                    "starts",
+                    &ctx,
+                )?;
+                let length = get_num_any(2, &["length", "len", "l", "h"], Some(20.0 * module))?;
+                let rp = get_num_any(3, &["pitch_radius", "rp", "r"], Some(0.0))?;
+                sculta_core::primitives::make_worm(module, starts, length, rp, op_id)
+                    .map_err(|e| format!("{ctx}: {e}"))?
+            }
+            "heightfield" => {
+                let src = kw
+                    .get_any(&["source", "path", "file", "grid", "heights"])
+                    .or(pos.first())
+                    .ok_or_else(|| format!("{ctx}: missing elevation grid or .asc file path"))?;
+                let explicit_cell = kw
+                    .get("cell")
+                    .or(pos.get(1))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?;
+                let base_z = get_num_any(2, &["base", "base_z"], Some(0.0))?;
+                let z_scale = get_num_any(3, &["z_scale", "scale_z"], Some(1.0))?;
+                let (grid, default_cell) = match src {
+                    Val::Str(path) => {
+                        let bytes = self
+                            .scene
+                            .read_sandboxed_asset_bytes(path)
+                            .map_err(|e| format!("{ctx}: {e}"))?;
+                        let text = std::str::from_utf8(&bytes)
+                            .map_err(|_| format!("{ctx}: '{path}' is not valid UTF-8"))?;
+                        if text.to_ascii_lowercase().contains("ncols") {
+                            sculta_core::primitives::parse_esri_ascii_grid(text)
+                                .map_err(|e| format!("{ctx}: {e}"))?
+                        } else {
+                            let mut rows = Vec::new();
+                            for raw_line in text.lines() {
+                                let line_s = raw_line.trim();
+                                if line_s.is_empty() || line_s.starts_with('#') {
+                                    continue;
+                                }
+                                let row: Vec<f64> = line_s
+                                    .split(|c: char| c == ',' || c.is_whitespace())
+                                    .filter(|s| !s.is_empty())
+                                    .map(|tok| {
+                                        tok.parse::<f64>().map_err(|_| {
+                                            format!("{ctx}: invalid elevation '{tok}'")
+                                        })
+                                    })
+                                    .collect::<Result<Vec<_>, _>>()?;
+                                if !row.is_empty() {
+                                    rows.push(row);
+                                }
+                            }
+                            (rows, 1.0)
+                        }
+                    }
+                    Val::List(rows_val) => {
+                        let mut rows = Vec::with_capacity(rows_val.len());
+                        for r in rows_val {
+                            match r {
+                                Val::List(cols) => {
+                                    let row = cols
+                                        .iter()
+                                        .map(|v| v.as_num(&ctx))
+                                        .collect::<Result<Vec<_>, _>>()?;
+                                    rows.push(row);
+                                }
+                                _ => {
+                                    return Err(format!(
+                                        "{ctx}: grid must be a 2D list of elevation numbers"
+                                    ))
+                                }
+                            }
+                        }
+                        (rows, 1.0)
+                    }
+                    _ => {
+                        return Err(format!(
+                            "{ctx}: expected file path string or 2D list of elevation numbers"
+                        ))
+                    }
+                };
+                let cell_x = kw
+                    .get("cell_x")
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .or(explicit_cell)
+                    .unwrap_or(default_cell);
+                let cell_y = kw
+                    .get("cell_y")
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .or(explicit_cell)
+                    .unwrap_or(default_cell);
+                sculta_core::primitives::make_heightfield_from_grid(
+                    &grid, cell_x, cell_y, base_z, z_scale, op_id,
+                )
+                .map_err(|e| format!("{ctx}: {e}"))?
+            }
+            "conform" => {
+                let prof_val = kw
+                    .get_any(&["profile", "points", "pts"])
+                    .or(pos.first())
+                    .ok_or_else(|| format!("{ctx}: missing 2D profile"))?;
+                let prof = prof_val.as_vec2_list(&ctx)?;
+                let target = kw
+                    .get_any(&["onto", "target", "mesh"])
+                    .or(pos.get(1))
+                    .ok_or_else(|| format!("{ctx}: missing target mesh (onto=...)"))?
+                    .as_mesh(&ctx)?;
+                let thickness = get_num_any(2, &["t", "thickness"], Some(0.05))?;
+                let dir = if let Some(dv) = kw.get_any(&["dir", "direction"]).or(pos.get(3)) {
+                    dv.as_vec3(&ctx)?
+                } else {
+                    Vec3::new(0.0, 0.0, -1.0)
+                };
+                let offset = get_num_any(4, &["offset"], Some(0.0))?;
+                sculta_core::ops::conform_profile_onto_mesh(
+                    &prof, &target, dir, thickness, offset, op_id,
+                )
+                .map_err(|e| format!("{ctx}: {e}"))?
+            }
+            "ellipsoid" => {
+                let rx = get_num(0, "rx", None)?;
+                let ry = get_num(1, "ry", Some(rx))?;
+                let rz = get_num(2, "rz", Some(ry))?;
+                let segs = whole_count(get_num_any(3, &["segs", "segments"], Some(32.0))?, &ctx)?;
+                let default_rings = (segs / 2).clamp(12, 48) as f64;
+                let rings = whole_count(get_num(4, "rings", Some(default_rings))?, &ctx)?;
+                sculta_core::primitives::make_ellipsoid(rx, ry, rz, segs, rings, op_id)
+                    .map_err(|e| format!("{ctx}: {e}"))?
+            }
+            "capsule" => {
+                let r = get_num_any(0, &["r", "radius"], None)?;
+                let h = get_num_any(1, &["h", "height", "len", "length"], Some(1.0))?;
+                let segs = whole_count(get_num_any(2, &["segs", "segments"], Some(32.0))?, &ctx)?;
+                let axis = kw
+                    .get("axis")
+                    .or(pos.get(3))
+                    .map(|v| v.as_str(&ctx))
+                    .transpose()?
+                    .unwrap_or("z")
+                    .chars()
+                    .next()
+                    .unwrap_or('z');
+                sculta_core::primitives::make_capsule(r, h, segs, axis, op_id)
+                    .map_err(|e| format!("{ctx}: {e}"))?
+            }
+            "merge" => {
+                let mut meshes = Vec::new();
+                if let Some(v) = kw.get_any(&["parts", "meshes"]) {
+                    collect_merge_meshes(v, &mut meshes, &ctx)?;
+                }
+                for v in &pos {
+                    collect_merge_meshes(v, &mut meshes, &ctx)?;
+                }
+                merge_mesh_list(&meshes, &ctx)?
+            }
+            "hull" => {
+                let mut pts = Vec::new();
+                if let Some(v) = kw.get_any(&["parts", "points", "pts"]) {
+                    collect_hull_points(v, &mut pts, &ctx)?;
+                }
+                for v in &pos {
+                    collect_hull_points(v, &mut pts, &ctx)?;
+                }
+                sculta_core::ops::convex_hull_points(&pts, op_id)
+                    .map_err(|e| format!("{ctx}: {e}"))?
+            }
+            "nurbs_surface" => {
+                let grid_val = kw
+                    .get_any(&["grid", "points", "pts", "ctrl"])
+                    .or(pos.first())
+                    .ok_or_else(|| format!("{ctx}: missing control point grid"))?;
+                let ctrl = match grid_val {
+                    Val::List(rows) => rows
+                        .iter()
+                        .map(|r| r.as_vec3_list(&ctx))
+                        .collect::<Result<Vec<_>, _>>()?,
+                    _ => return Err(format!("{ctx}: control grid must be a list of point rows")),
+                };
+                let weights: Option<Vec<Vec<f64>>> = kw
+                    .get("weights")
+                    .map(|v| match v {
+                        Val::List(rows) => rows
+                            .iter()
+                            .map(|r| match r {
+                                Val::List(ws) => ws
+                                    .iter()
+                                    .map(|w| w.as_num(&ctx))
+                                    .collect::<Result<Vec<_>, _>>(),
+                                _ => Err(format!("{ctx}: weights must be a 2D list of numbers")),
+                            })
+                            .collect::<Result<Vec<_>, _>>(),
+                        _ => Err(format!("{ctx}: weights must be a 2D list of numbers")),
+                    })
+                    .transpose()?;
+                let deg_u = whole_count(get_num_any(1, &["degree_u", "deg_u"], Some(2.0))?, &ctx)?;
+                let deg_v = whole_count(get_num_any(2, &["degree_v", "deg_v"], Some(2.0))?, &ctx)?;
+                let tol = get_num_any(3, &["tol", "tolerance"], Some(0.01))?;
+                let thickness = get_num_any(4, &["thickness", "t", "wall"], Some(0.05))?;
+                let wrap_u = kw
+                    .get_any(&["wrap_u", "closed"])
+                    .or(pos.get(5))
+                    .map(|v| v.as_bool(&ctx))
+                    .transpose()?
+                    .unwrap_or(false);
+                sculta_core::primitives::make_nurbs_surface(
+                    &ctrl,
+                    weights.as_deref(),
+                    deg_u,
+                    deg_v,
+                    tol,
+                    thickness,
+                    wrap_u,
+                    op_id,
+                )
+                .map_err(|e| format!("{ctx}: {e}"))?
+            }
             "load_scene" | "load_solid" => {
-                let path = kw
-                    .get("path")
-                    .or_else(|| pos.first())
+                let path = kw.get("path").or(pos.first())
                     .ok_or_else(|| format!("{ctx}: missing GLB path or asset"))?
                     .as_str(&ctx)?;
-                let yup = kw
-                    .get("yup")
-                    .or_else(|| pos.get(1))
+                let yup = kw.get("yup").or(pos.get(1))
                     .map(|value| value.as_bool(&ctx))
                     .transpose()?;
                 let mut warnings = sculta_core::import::GlbImportWarnings::default();
@@ -4437,22 +5893,27 @@ impl<'a> Parser<'a> {
                 }
             }
             "load" | "import" => {
-                let path_or_key = kw
-                    .get("path")
-                    .or_else(|| kw.get("file"))
-                    .or_else(|| pos.first())
+                let path_or_key = kw.get_any(&["path", "file"]).or(pos.first())
                     .ok_or(format!("{ctx}: missing path/asset string"))?
                     .as_str(&ctx)?;
-                let yup = kw
-                    .get("yup")
-                    .or_else(|| pos.get(1))
+                let yup = kw.get("yup").or(pos.get(1))
                     .map(|v| v.as_bool(&ctx))
                     .transpose()?;
+                let do_union = kw
+                    .get("union")
+                    .or_else(|| pos.get(2))
+                    .map(|v| v.as_bool(&ctx))
+                    .transpose()?
+                    .unwrap_or(false);
                 let mut warnings = sculta_core::import::GlbImportWarnings::default();
-                let mesh = self.scene.load_asset_mesh_with_warnings(path_or_key, yup, &mut warnings)
+                let mut mesh = self.scene.load_asset_mesh_with_warnings(path_or_key, yup, &mut warnings)
                     .map_err(|e| format!("{ctx}: {e}"))?;
                 if let Some(w) = warnings.message() {
                     self.scene.push_warning(format!("{ctx}: {w}"));
+                }
+                if do_union {
+                    mesh = sculta_core::boolean::union_components(&mesh, op_id)
+                        .map_err(|e| format!("{ctx}: union failed: {e}"))?;
                 }
                 mesh
             }
@@ -4468,14 +5929,14 @@ impl<'a> Parser<'a> {
         };
 
         // Optional placement kwargs common to all primitives: rot=, at= (single OR multi-point!), z0=
-        if let Some(rot) = kw.get("rot").or_else(|| kw.get("rotate")) {
+        if let Some(rot) = kw.get_any(&["rot", "rotate"]) {
             let rv = rot.as_vec3(&ctx)?;
             mesh.rotate_deg(rv.x, rv.y, rv.z);
         }
         if name == "arc_tube" {
             mesh.translate(arc_center);
         } else {
-            if let Some(at) = kw.get("at").or_else(|| kw.get("center")) {
+            if let Some(at) = kw.get_any(&["at", "center"]) {
                 let pts = at.as_vec3_list(&ctx)?;
                 if pts.len() > MAX_BATCH_POINTS {
                     let key = if kw.contains_key("at") { "at" } else { "center" };
@@ -4591,10 +6052,7 @@ impl<'a> Parser<'a> {
                             .and_then(|o| o.as_deref())
                             .unwrap_or("moving"),
                     )
-                } else if let Some(v) = kw
-                    .get("moving")
-                    .or_else(|| kw.get("part"))
-                    .or_else(|| kw.get("a"))
+                } else if let Some(v) = kw.get_any(&["moving", "part", "a"])
                 {
                     (v.as_mesh(ctx)?, "moving")
                 } else {
@@ -4609,24 +6067,17 @@ impl<'a> Parser<'a> {
                             .and_then(|o| o.as_deref())
                             .unwrap_or("obstacle"),
                     )
-                } else if let Some(v) = kw
-                    .get("obstacle")
-                    .or_else(|| kw.get("other"))
-                    .or_else(|| kw.get("b"))
+                } else if let Some(v) = kw.get_any(&["obstacle", "other", "b"])
                 {
                     (v.as_mesh(ctx)?, "obstacle")
                 } else {
                     return Err(format!("{ctx}: missing obstacle part"));
                 };
-                let origin = kw
-                    .get("origin")
-                    .or_else(|| kw.get("pivot"))
-                    .or_else(|| kw.get("at"))
-                    .or_else(|| pos.get(2))
+                let origin = kw.get_any(&["origin", "pivot", "at"]).or(pos.get(2))
                     .map(|v| v.as_vec3(ctx))
                     .transpose()?
                     .unwrap_or(Vec3::ZERO);
-                let axis = if let Some(av) = kw.get("axis").or_else(|| pos.get(3)) {
+                let axis = if let Some(av) = kw.get("axis").or(pos.get(3)) {
                     parse_dir_vec(av, ctx)?
                 } else {
                     Vec3::Z
@@ -4652,10 +6103,7 @@ impl<'a> Parser<'a> {
                             .and_then(|o| o.as_deref())
                             .unwrap_or("moving"),
                     )
-                } else if let Some(v) = kw
-                    .get("moving")
-                    .or_else(|| kw.get("part"))
-                    .or_else(|| kw.get("a"))
+                } else if let Some(v) = kw.get_any(&["moving", "part", "a"])
                 {
                     (v.as_mesh(ctx)?, "moving")
                 } else {
@@ -4670,19 +6118,13 @@ impl<'a> Parser<'a> {
                             .and_then(|o| o.as_deref())
                             .unwrap_or("obstacle"),
                     )
-                } else if let Some(v) = kw
-                    .get("obstacle")
-                    .or_else(|| kw.get("other"))
-                    .or_else(|| kw.get("b"))
+                } else if let Some(v) = kw.get_any(&["obstacle", "other", "b"])
                 {
                     (v.as_mesh(ctx)?, "obstacle")
                 } else {
                     return Err(format!("{ctx}: missing obstacle part"));
                 };
-                let dir = if let Some(dv) = kw
-                    .get("dir")
-                    .or_else(|| kw.get("axis"))
-                    .or_else(|| pos.get(2))
+                let dir = if let Some(dv) = kw.get_any(&["dir", "axis"]).or(pos.get(2))
                 {
                     parse_dir_vec(dv, ctx)?
                 } else {
@@ -4699,10 +6141,7 @@ impl<'a> Parser<'a> {
                 Ok(Val::Num(rep.min_clearance))
             }
             "grounded" => {
-                let m = pos
-                    .first()
-                    .or_else(|| kw.get("part"))
-                    .or_else(|| kw.get("p"))
+                let m = pos.first().or(kw.get_any(&["part", "p"]))
                     .ok_or_else(|| format!("{ctx}: missing part"))?
                     .as_mesh(ctx)?;
                 let z = get_num(1, "z", Some(0.0))?;
@@ -4711,15 +6150,10 @@ impl<'a> Parser<'a> {
                 Ok(Val::Bool(bb.is_valid() && (bb.min.z - z).abs() <= tol))
             }
             "connected" => {
-                let tol = kw
-                    .get("tol")
-                    .or_else(|| pos.get(1))
+                let tol = kw.get("tol").or(pos.get(1))
                     .map(|v| v.as_num(ctx))
                     .transpose()?;
-                if let Some(v) = pos
-                    .first()
-                    .or_else(|| kw.get("part"))
-                    .or_else(|| kw.get("p"))
+                if let Some(v) = pos.first().or(kw.get_any(&["part", "p"]))
                 {
                     let m = v.as_mesh(ctx)?;
                     return Ok(Val::Bool(
@@ -4738,10 +6172,7 @@ impl<'a> Parser<'a> {
                 Ok(Val::Bool(ok))
             }
             "section_loops" | "section_area" => {
-                let m = pos
-                    .first()
-                    .or_else(|| kw.get("part"))
-                    .or_else(|| kw.get("p"))
+                let m = pos.first().or(kw.get_any(&["part", "p"]))
                     .ok_or_else(|| format!("{ctx}: missing part"))?
                     .as_mesh(ctx)?;
                 let extract = |rep: &sculta_core::spatial::SectionReport| {
@@ -4751,7 +6182,7 @@ impl<'a> Parser<'a> {
                         rep.area
                     }
                 };
-                match kw.get("z").or_else(|| pos.get(1)) {
+                match kw.get("z").or(pos.get(1)) {
                     Some(Val::List(items)) => {
                         if items.len() > MAX_COMP_ITERS {
                             return Err(format!(
@@ -4779,10 +6210,7 @@ impl<'a> Parser<'a> {
                 Ok(Val::Num(total as f64))
             }
             _ => {
-                let m = pos
-                    .first()
-                    .or_else(|| kw.get("part"))
-                    .or_else(|| kw.get("p"))
+                let m = pos.first().or(kw.get_any(&["part", "p"]))
                     .ok_or_else(|| format!("{ctx}: missing part"))?
                     .as_mesh(ctx)?;
                 let v = match name {
@@ -4830,14 +6258,12 @@ impl<'a> Parser<'a> {
                 Err(format!("{ctx}: missing argument '{}'", keys[0]))
             }
         };
-        let at = kw
-            .get("at")
-            .or_else(|| kw.get("center"))
+        let at = kw.get_any(&["at", "center"])
             .map(|v| v.as_vec2(ctx))
             .transpose()?
             .unwrap_or((0.0, 0.0));
         let pts = match name {
-            "rect2d" => {
+            "rect2d" | "rrect" => {
                 let w = get_num_any(0, &["w", "width"], None)?;
                 let h = get_num_any(1, &["h", "height"], Some(w))?;
                 let r = get_num_any(2, &["r", "radius"], Some(0.0))?;
@@ -4866,7 +6292,7 @@ impl<'a> Parser<'a> {
                 let segs = resolve_circular_segs(self.scene, "circle2d", r, segs_req, 3, 256);
                 sculta_core::sketch2d::circle_2d(r, at, segs)
             }
-            "ellipse2d" => {
+            "ellipse2d" | "ellipse" => {
                 let rx = get_num(0, "rx", None)?;
                 let ry = get_num(1, "ry", None)?;
                 let segs = whole_count(get_num_any(2, &["segs", "segments"], Some(32.0))?, ctx)?;
@@ -4878,6 +6304,21 @@ impl<'a> Parser<'a> {
                     segs
                 };
                 sculta_core::sketch2d::ellipse_2d(rx, ry, at, segs)
+            }
+            "superellipse" => {
+                let a = get_num_any(0, &["a", "rx"], None)?;
+                let b = get_num_any(1, &["b", "ry"], Some(a))?;
+                let n = get_num_any(2, &["n", "exp"], Some(2.5))?;
+                let segs = whole_count(get_num_any(3, &["segs", "segments"], Some(48.0))?, ctx)?;
+                sculta_core::curves::make_superellipse_2d(a, b, n, segs)
+                    .map(|pts| pts.into_iter().map(|(x, y)| (x + at.0, y + at.1)).collect())
+            }
+            "lens" => {
+                let a = get_num_any(0, &["a", "length", "l"], None)?;
+                let b = get_num_any(1, &["b", "width", "w"], None)?;
+                let segs = whole_count(get_num_any(2, &["segs", "segments"], Some(32.0))?, ctx)?;
+                sculta_core::curves::make_lens_2d(a, b, segs)
+                    .map(|pts| pts.into_iter().map(|(x, y)| (x + at.0, y + at.1)).collect())
             }
             "slot2d" => {
                 let length = get_num_any(0, &["length", "len", "l"], None)?;
@@ -4912,12 +6353,7 @@ impl<'a> Parser<'a> {
         line: usize,
         ctx: &str,
     ) -> Result<Val, String> {
-        let first_opt = pos
-            .first()
-            .or_else(|| kw.get("points"))
-            .or_else(|| kw.get("pts"))
-            .or_else(|| kw.get("profile"))
-            .or_else(|| kw.get("a"))
+        let first_opt = pos.first().or(kw.get_any(&["points", "pts", "profile", "a"]))
             .cloned();
         let first = first_opt.ok_or_else(|| format!("{ctx}: missing 2D profile"))?;
         let rest = if !pos.is_empty() {
@@ -4954,16 +6390,11 @@ impl<'a> Parser<'a> {
         let region_a = input.as_region_2d(&ctx)?;
         match op_name {
             "fillet2d" => {
-                let r = kw
-                    .get("r")
-                    .or_else(|| kw.get("radius"))
-                    .or_else(|| pos.first())
+                let r = kw.get_any(&["r", "radius"]).or(pos.first())
                     .ok_or_else(|| format!("{ctx}: missing fillet radius r"))?
                     .as_num(&ctx)?;
                 let segs = whole_count(
-                    kw.get("segs")
-                        .or_else(|| kw.get("segments"))
-                        .or_else(|| pos.get(1))
+                    kw.get_any(&["segs", "segments"]).or(pos.get(1))
                         .map(|v| v.as_num(&ctx))
                         .transpose()?
                         .unwrap_or(6.0),
@@ -4979,11 +6410,7 @@ impl<'a> Parser<'a> {
                 Ok(region_2d_to_val(out))
             }
             "chamfer2d" => {
-                let d = kw
-                    .get("d")
-                    .or_else(|| kw.get("dist"))
-                    .or_else(|| kw.get("distance"))
-                    .or_else(|| pos.first())
+                let d = kw.get_any(&["d", "dist", "distance"]).or(pos.first())
                     .ok_or_else(|| format!("{ctx}: missing chamfer distance d"))?
                     .as_num(&ctx)?;
                 let mut out = Vec::with_capacity(region_a.len());
@@ -4996,25 +6423,17 @@ impl<'a> Parser<'a> {
                 Ok(region_2d_to_val(out))
             }
             "offset2d" => {
-                let d = kw
-                    .get("d")
-                    .or_else(|| kw.get("delta"))
-                    .or_else(|| kw.get("dist"))
-                    .or_else(|| pos.first())
+                let d = kw.get_any(&["d", "delta", "dist"]).or(pos.first())
                     .ok_or_else(|| format!("{ctx}: missing offset distance d"))?
                     .as_num(&ctx)?;
-                let join_str = kw
-                    .get("join")
-                    .or_else(|| pos.get(1))
+                let join_str = kw.get("join").or(pos.get(1))
                     .map(|v| v.as_str(&ctx))
                     .transpose()?
                     .unwrap_or("miter");
                 let join = sculta_core::sketch2d::JoinStyle2d::parse(join_str)
                     .map_err(|e| format!("{ctx}: {e}"))?;
                 let segs = whole_count(
-                    kw.get("segs")
-                        .or_else(|| kw.get("segments"))
-                        .or_else(|| pos.get(2))
+                    kw.get_any(&["segs", "segments"]).or(pos.get(2))
                         .map(|v| v.as_num(&ctx))
                         .transpose()?
                         .unwrap_or(6.0),
@@ -5025,10 +6444,7 @@ impl<'a> Parser<'a> {
                 Ok(region_2d_to_val(out))
             }
             "union2d" | "cut2d" | "intersect2d" => {
-                let other_val = pos
-                    .first()
-                    .or_else(|| kw.get("other"))
-                    .or_else(|| kw.get("b"))
+                let other_val = pos.first().or(kw.get_any(&["other", "b"]))
                     .ok_or_else(|| format!("{ctx}: missing second 2D profile"))?;
                 let region_b = other_val.as_region_2d(&ctx)?;
                 let op = match op_name {
@@ -5041,15 +6457,11 @@ impl<'a> Parser<'a> {
                 Ok(region_2d_to_val(loops))
             }
             "extrude2d" | "poly2d" => {
-                let z0 = kw
-                    .get("z0")
-                    .or_else(|| pos.first())
+                let z0 = kw.get("z0").or(pos.first())
                     .map(|v| v.as_num(&ctx))
                     .transpose()?
                     .unwrap_or(0.0);
-                let z1 = kw
-                    .get("z1")
-                    .or_else(|| pos.get(1))
+                let z1 = kw.get("z1").or(pos.get(1))
                     .map(|v| v.as_num(&ctx))
                     .transpose()?
                     .unwrap_or(1.0);
@@ -5062,11 +6474,11 @@ impl<'a> Parser<'a> {
                     sculta_core::sketch2d::extrude_loops_2d(&loops, &holes, z0, z1, op_id)
                 }
                 .map_err(|e| format!("{ctx}: {e}"))?;
-                if let Some(rot) = kw.get("rot").or_else(|| kw.get("rotate")) {
+                if let Some(rot) = kw.get_any(&["rot", "rotate"]) {
                     let rv = rot.as_vec3(&ctx)?;
                     mesh.rotate_deg(rv.x, rv.y, rv.z);
                 }
-                if let Some(at) = kw.get("at").or_else(|| kw.get("center")) {
+                if let Some(at) = kw.get_any(&["at", "center"]) {
                     let p = at.as_vec3(&ctx)?;
                     mesh.translate(p);
                 }
@@ -5107,8 +6519,17 @@ impl<'a> Parser<'a> {
         kw: HashMap<String, Val>,
         line: usize,
     ) -> Result<PolyMesh, String> {
-        let (mut out, certs, _) =
-            self.apply_pipe_op_certified(mesh, None, (None, None), op_name, pos, kw, line)?;
+        let (mut out, certs, _) = self.apply_pipe_op_certified(
+            mesh,
+            None,
+            (None, None),
+            op_name,
+            pos,
+            kw,
+            line,
+            None,
+            None,
+        )?;
         if let Some((si, mf)) = certs {
             out.add_certificates(si, mf);
         }
@@ -5117,7 +6538,7 @@ impl<'a> Parser<'a> {
 
     #[expect(
         clippy::too_many_arguments,
-        reason = "carries input mesh, certificates, cached verdicts, op name, args and line"
+        reason = "carries input mesh, certificates, cached verdicts, op name, args, line and diagnostic operand span"
     )]
     fn apply_pipe_op_certified(
         &mut self,
@@ -5128,7 +6549,14 @@ impl<'a> Parser<'a> {
         pos: Vec<Val>,
         kw: HashMap<String, Val>,
         line: usize,
+        lhs_ident: Option<&str>,
+        arg_tok_span: Option<(usize, usize)>,
     ) -> Result<CertifiedMesh, String> {
+        let key = self.op_key(&mesh, known_certs, known_checks, op_name, &pos, &kw);
+        if let Some(hit) = key.as_ref().and_then(|k| self.scene.cached_op(k)) {
+            return Ok(hit);
+        }
+        let mark = self.scene.op_mark();
         // Carry cached overlap/self-intersection verdicts (and manifold cert) across similarity
         // transforms (`move`, `rot`, positive uniform `scale`) unless a huge translation could
         // lose enough f64 mantissa bits to collapse a tiny gap (#830).
@@ -5218,14 +6646,69 @@ impl<'a> Parser<'a> {
         if !events.is_empty() {
             let context = format!("line {line}: | {op_name}()");
             let target = self.current_target.as_deref().unwrap_or("result");
-            if let Err(err) = self.scene.accept_boolean_nudges(&context, target, &events) {
+            let lhs = lhs_ident.unwrap_or(target);
+            let rhs = arg_tok_span
+                .and_then(|(s, e)| format_first_operand_label(&self.toks, s, e))
+                .unwrap_or_else(|| "tool".to_string());
+            let pair = format!("{lhs} {op_name} {rhs}");
+            if let Err(err) = self.scene.accept_boolean_nudges_with_operands(
+                &context,
+                target,
+                Some(&pair),
+                &events,
+            ) {
                 return Err(self.map_scene_err(&context, err));
             }
+        } else if let Some(key) = key {
+            self.scene.store_op(key, &mark, &res);
         }
         if had_normals && !keeps_custom_normals(op_name) {
             self.scene.drop_custom_normals(&mut res.0, &format!("line {line}: {op_name}()"));
         }
         Ok(res)
+    }
+
+    /// Cache key of a pipe operation, when it is costly and its result depends only on its
+    /// inputs. `None` without a cache.
+    fn op_key(
+        &self,
+        mesh: &PolyMesh,
+        certs: Option<(bool, bool)>,
+        checks: CachedChecks,
+        op_name: &str,
+        pos: &[Val],
+        kw: &HashMap<String, Val>,
+    ) -> Option<OpKey> {
+        let cacheable = is_boolean_op(op_name)
+            || is_smooth_boolean_op(op_name)
+            || matches!(
+                op_name,
+                "bevel" | "shell" | "extrude" | "inset" | "subsurf" | "subdiv" | "decimate" | "lod"
+                    | "solidify" | "deform" | "unwrap" | "uv" | "repair" | "remesh" | "bisect" | "imprint"
+            );
+        if !cacheable
+            || !self.scene.has_op_cache()
+            || kw.contains_key("fn")
+            || pos.iter().chain(kw.values()).any(|v| matches!(v, Val::Lambda(_)))
+        {
+            return None;
+        }
+        let mut key = OpKeyBuilder::default();
+        key.text(op_name);
+        // Repair reports by part name, and the face budgets turn large results into errors.
+        key.debug(&(certs, checks, self.scene.max_faces_per_part, self.scene.max_total_faces, self.scene.chord_tol()));
+        if op_name == "repair" {
+            key.debug(&self.current_target);
+        }
+        key.mesh(mesh);
+        pos.iter().for_each(|v| v.hash_content(&mut key));
+        let mut names: Vec<&String> = kw.keys().collect();
+        names.sort_unstable();
+        for name in names {
+            key.text(name);
+            kw[name].hash_content(&mut key);
+        }
+        self.scene.op_key(key)
     }
 
     fn apply_boolean_op_certified(
@@ -5248,7 +6731,7 @@ impl<'a> Parser<'a> {
             "intersect" => BoolOp::Intersect,
             _ => BoolOp::Difference,
         };
-        let operand = pos.first().or_else(|| kw.get("other")).ok_or(format!("{ctx}: missing operand"))?;
+        let operand = pos.first().or(kw.get("other")).ok_or(format!("{ctx}: missing operand"))?;
         // A list operand stands for its union: add/cut take every mesh as a tool;
         // intersect keeps what lies inside any of them.
         let mut others: Vec<PolyMesh> = match operand {
@@ -5267,6 +6750,17 @@ impl<'a> Parser<'a> {
             )
             .map_err(|e| format!("{ctx}: {e}"))?;
             others = vec![u];
+        }
+        let rot = match kw.get("rot").or_else(|| kw.get("rotate")) {
+            Some(v) => Some(v.as_vec3(&ctx)?),
+            None => None,
+        };
+        if let Some(r) = rot {
+            if r.len_sq() > 1e-12 {
+                for o in &mut others {
+                    o.rotate_deg(r.x, r.y, r.z);
+                }
+            }
         }
         let placements = if let Some(at) = kw.get("at") {
             let pts = at.as_vec3_list(&ctx)?;
@@ -5385,25 +6879,69 @@ impl<'a> Parser<'a> {
         )?;
         let op_id = self.scene.next_op();
         match op_name {
+            "hull" => sculta_core::ops::convex_hull_points(&mesh.verts, op_id)
+                .map_err(|e| format!("{ctx}: {e}")),
+            "merge" => Ok(mesh),
+            "box_uv" => {
+                let scale = kw
+                    .get_any(&["scale", "s"])
+                    .or(pos.first())
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(1.0);
+                let axis = kw
+                    .get("axis")
+                    .map(|v| v.as_str(&ctx))
+                    .transpose()?
+                    .and_then(|s| s.chars().next());
+                let rect = if let Some(rv) = kw.get_any(&["rect", "atlas"]).or(pos.get(1)) {
+                    match rv {
+                        Val::List(v) if v.len() == 4 => Some([
+                            v[0].as_num(&ctx)?,
+                            v[1].as_num(&ctx)?,
+                            v[2].as_num(&ctx)?,
+                            v[3].as_num(&ctx)?,
+                        ]),
+                        _ => {
+                            return Err(format!(
+                                "{ctx}: rect must be a 4-tuple (u0, v0, u1, v1)"
+                            ))
+                        }
+                    }
+                } else {
+                    None
+                };
+                sculta_core::uv::box_uv_project_ex(&mut mesh, scale, axis, rect)
+                    .map_err(|e| format!("{ctx}: {e}"))?;
+                Ok(mesh)
+            }
+            "offset" => {
+                let d = kw
+                    .get_any(&["d", "dist", "distance", "offset"])
+                    .or(pos.first())
+                    .ok_or_else(|| format!("{ctx}: missing offset distance"))?
+                    .as_num(&ctx)?;
+                sculta_core::ops::offset_mesh(&mesh, d, op_id)
+                    .map_err(|e| format!("{ctx}: {e}"))
+            }
             "bevel" => {
-                let sel_s = kw
-                    .get("edges")
-                    .or_else(|| pos.first())
+                let kw_sel = kw.get_any(&["edges", "select"]);
+                let sel_s = kw_sel
+                    .or(pos.first())
                     .ok_or(format!("{ctx}: missing edges selector"))?
                     .as_str(&ctx)?;
                 let sel = EdgeSelector::parse_simple(sel_s).map_err(|e| format!("{ctx}: {e}"))?;
+                // When edges/select is passed by keyword (e.g. `bevel(4, select="vertical")`),
+                // positional args start at width instead of edges (#859).
+                let w_pos = if kw_sel.is_some() { 0 } else { 1 };
                 let w = kw
-                    .get("w")
-                    .or_else(|| kw.get("width"))
-                    .or_else(|| kw.get("r"))
-                    .or_else(|| kw.get("radius"))
-                    .or_else(|| pos.get(1))
+                    .get_any(&["w", "width", "r", "radius"])
+                    .or(pos.get(w_pos))
                     .ok_or(format!("{ctx}: missing width"))?
                     .as_num(&ctx)?;
                 let segs = whole_count(
-                    kw.get("segs")
-                        .or_else(|| kw.get("segments"))
-                        .or_else(|| pos.get(2))
+                    kw.get_any(&["segs", "segments"])
+                        .or(pos.get(w_pos + 1))
                         .map(|v| v.as_num(&ctx))
                         .transpose()?
                         .unwrap_or(1.0),
@@ -5411,7 +6949,7 @@ impl<'a> Parser<'a> {
                 )?;
                 let shape = kw
                     .get("shape")
-                    .or_else(|| pos.get(3))
+                    .or(pos.get(w_pos + 2))
                     .map(|v| v.as_num(&ctx))
                     .transpose()?
                     .unwrap_or(0.5);
@@ -5429,16 +6967,10 @@ impl<'a> Parser<'a> {
                 Ok(out)
             }
             "shell" => {
-                let t = kw
-                    .get("t")
-                    .or_else(|| kw.get("thickness"))
-                    .or_else(|| kw.get("wall"))
-                    .or_else(|| pos.first())
+                let t = kw.get_any(&["t", "thickness", "wall"]).or(pos.first())
                     .ok_or(format!("{ctx}: missing thickness"))?
                     .as_num(&ctx)?;
-                let open_top = kw
-                    .get("open_top")
-                    .or_else(|| pos.get(1))
+                let open_top = kw.get("open_top").or(pos.get(1))
                     .map(|v| v.as_bool(&ctx))
                     .transpose()?
                     .unwrap_or(true);
@@ -5446,37 +6978,25 @@ impl<'a> Parser<'a> {
                     .map_err(|e| format!("{ctx}: {e}"))
             }
             "extrude" => {
-                let sel_s = kw
-                    .get("faces")
-                    .or_else(|| pos.first())
+                let sel_s = kw.get("faces").or(pos.first())
                     .ok_or(format!("{ctx}: missing faces selector"))?
                     .as_str(&ctx)?;
                 let sel = FaceSelector::parse_simple(sel_s).map_err(|e| format!("{ctx}: {e}"))?;
-                let dist = kw
-                    .get("dist")
-                    .or_else(|| kw.get("d"))
-                    .or_else(|| pos.get(1))
+                let dist = kw.get_any(&["dist", "d"]).or(pos.get(1))
                     .ok_or(format!("{ctx}: missing dist"))?
                     .as_num(&ctx)?;
                 sculta_core::ops::extrude_faces(&mesh, &sel, dist, None, op_id)
                     .map_err(|e| format!("{ctx}: {e}"))
             }
             "inset" => {
-                let sel_s = kw
-                    .get("faces")
-                    .or_else(|| pos.first())
+                let sel_s = kw.get("faces").or(pos.first())
                     .ok_or(format!("{ctx}: missing faces selector"))?
                     .as_str(&ctx)?;
                 let sel = FaceSelector::parse_simple(sel_s).map_err(|e| format!("{ctx}: {e}"))?;
-                let amt = kw
-                    .get("amt")
-                    .or_else(|| kw.get("amount"))
-                    .or_else(|| pos.get(1))
+                let amt = kw.get_any(&["amt", "amount"]).or(pos.get(1))
                     .ok_or(format!("{ctx}: missing amount"))?
                     .as_num(&ctx)?;
-                let depth = kw
-                    .get("depth")
-                    .or_else(|| pos.get(2))
+                let depth = kw.get("depth").or(pos.get(2))
                     .map(|v| v.as_num(&ctx))
                     .transpose()?
                     .unwrap_or(0.0);
@@ -5484,18 +7004,14 @@ impl<'a> Parser<'a> {
                     .map_err(|e| format!("{ctx}: {e}"))
             }
             "subsurf" | "subdiv" => {
-                let lv = kw
-                    .get("levels")
-                    .or_else(|| kw.get("level"))
-                    .or_else(|| kw.get("n"))
-                    .or_else(|| pos.first())
+                let lv = kw.get_any(&["levels", "level", "n"]).or(pos.first())
                     .map(|v| v.as_num(&ctx))
                     .transpose()?
                     .unwrap_or(1.0);
                 let lv = whole_count(lv, &ctx)?;
                 warn_if_clamped(self.scene, "subsurf", "levels", lv, 0, 4);
                 let (crease_deg, crease_seams) =
-                    if let Some(cv) = kw.get("crease").or_else(|| pos.get(1)) {
+                    if let Some(cv) = kw.get("crease").or(pos.get(1)) {
                         match cv {
                             Val::Bool(true) => (Some(55.0), true),
                             Val::Bool(false) => (None, false),
@@ -5636,24 +7152,17 @@ impl<'a> Parser<'a> {
                 Ok(mesh)
             }
             "align" => {
-                let ax = kw
-                    .get("axis")
-                    .or_else(|| pos.first())
+                let ax = kw.get("axis").or(pos.first())
                     .ok_or(format!("{ctx}: missing axis"))?
                     .as_str(&ctx)?
                     .chars()
                     .next()
                     .ok_or_else(|| format!("{ctx}: invalid axis '' (use x, y, z)"))?;
-                let mode = kw
-                    .get("mode")
-                    .or_else(|| pos.get(1))
+                let mode = kw.get("mode").or(pos.get(1))
                     .map(|v| v.as_str(&ctx))
                     .transpose()?
                     .unwrap_or("min");
-                let val = kw
-                    .get("val")
-                    .or_else(|| kw.get("to"))
-                    .or_else(|| pos.get(2))
+                let val = kw.get_any(&["val", "to"]).or(pos.get(2))
                     .map(|v| v.as_num(&ctx))
                     .transpose()?
                     .unwrap_or(0.0);
@@ -5662,14 +7171,10 @@ impl<'a> Parser<'a> {
                 Ok(mesh)
             }
             "on" | "place_on" => {
-                let base = pos
-                    .first()
-                    .or_else(|| kw.get("base"))
+                let base = pos.first().or(kw.get("base"))
                     .ok_or(format!("{ctx}: missing base part"))?
                     .as_mesh(&ctx)?;
-                let gap = kw
-                    .get("gap")
-                    .or_else(|| pos.get(1))
+                let gap = kw.get("gap").or(pos.get(1))
                     .map(|v| v.as_num(&ctx))
                     .transpose()?
                     .unwrap_or(0.0);
@@ -5677,37 +7182,25 @@ impl<'a> Parser<'a> {
                 Ok(mesh)
             }
             "mat" | "material" => {
-                let mname = kw
-                    .get("name")
-                    .or_else(|| pos.first())
+                let mname = kw.get("name").or(pos.first())
                     .map(|v| v.as_str(&ctx))
                     .transpose()?
                     .unwrap_or("mat")
                     .to_string();
-                let mut rgba = if let Some(cv) = kw.get("color").or_else(|| pos.get(1)) {
+                let mut rgba = if let Some(cv) = kw.get("color").or(pos.get(1)) {
                     cv.as_rgba(&ctx)?
                 } else {
                     [0.78, 0.80, 0.84, 1.0]
                 };
-                let metallic = kw
-                    .get("metallic")
-                    .or_else(|| kw.get("m"))
-                    .or_else(|| pos.get(2))
+                let metallic = kw.get_any(&["metallic", "m"]).or(pos.get(2))
                     .map(|v| v.as_num(&ctx))
                     .transpose()?
                     .unwrap_or(0.0) as f32;
-                let roughness = kw
-                    .get("roughness")
-                    .or_else(|| kw.get("r"))
-                    .or_else(|| pos.get(3))
+                let roughness = kw.get_any(&["roughness", "r"]).or(pos.get(3))
                     .map(|v| v.as_num(&ctx))
                     .transpose()?
                     .unwrap_or(0.5) as f32;
-                if let Some(av) = kw
-                    .get("alpha")
-                    .or_else(|| kw.get("opacity"))
-                    .or_else(|| kw.get("a"))
-                    .or_else(|| pos.get(4))
+                if let Some(av) = kw.get_any(&["alpha", "opacity", "a"]).or(pos.get(4))
                 {
                     rgba[3] = av.as_num(&ctx)? as f32;
                 }
@@ -5760,11 +7253,25 @@ impl<'a> Parser<'a> {
                     .map(|v| v.as_bool(&ctx))
                     .transpose()?
                     .unwrap_or(false);
-                let tag_filter = kw
-                    .get("faces")
-                    .or_else(|| kw.get("tag"))
+                let tag_filter = kw.get_any(&["faces", "tag"])
                     .map(|v| v.as_str(&ctx))
                     .transpose()?;
+                let base_color_tex = if let Some(tv) =
+                    kw.get_any(&["texture", "map", "base_color_texture"])
+                {
+                    let tp = tv.as_str(&ctx)?;
+                    Some(load_texture_asset(self.scene, tp, &ctx)?)
+                } else {
+                    None
+                };
+                let emissive_tex = if let Some(tv) =
+                    kw.get_any(&["emissive_texture", "emissive_map"])
+                {
+                    let tp = tv.as_str(&ctx)?;
+                    Some(load_texture_asset(self.scene, tp, &ctx)?)
+                } else {
+                    None
+                };
                 let mat = sculta_core::Material {
                     name: mname,
                     color: rgba,
@@ -5775,7 +7282,8 @@ impl<'a> Parser<'a> {
                     transmission: transmission.clamp(0.0, 1.0),
                     ior: ior.clamp(1.0, 3.0),
                     double_sided,
-                    ..Default::default()
+                    base_color_tex,
+                    emissive_tex,
                 };
                 if (pos.len() == 1 || (pos.is_empty() && kw.contains_key("name")))
                     && kw
@@ -5817,10 +7325,7 @@ impl<'a> Parser<'a> {
                         .unwrap_or(1.0) as f32;
                     [r, g, b, a]
                 };
-                if let Some(av) = kw
-                    .get("alpha")
-                    .or_else(|| kw.get("opacity"))
-                    .or_else(|| kw.get("a"))
+                if let Some(av) = kw.get_any(&["alpha", "opacity", "a"])
                 {
                     rgba[3] = av.as_num(&ctx)? as f32;
                 }
@@ -5832,9 +7337,7 @@ impl<'a> Parser<'a> {
                     rgba[2].clamp(0.0, 1.0),
                     rgba[3].clamp(0.0, 1.0),
                 ];
-                let tag_filter = kw
-                    .get("faces")
-                    .or_else(|| kw.get("tag"))
+                let tag_filter = kw.get_any(&["faces", "tag"])
                     .map(|v| v.as_str(&ctx))
                     .transpose()?;
                 let name = if rgba[3] < 1.0 - 1e-4 {
@@ -5856,17 +7359,13 @@ impl<'a> Parser<'a> {
                 Ok(mesh)
             }
             "mirror" => {
-                let ax = pos
-                    .first()
-                    .or_else(|| kw.get("axis"))
+                let ax = pos.first().or(kw.get("axis"))
                     .ok_or(format!("{ctx}: missing axis"))?
                     .as_str(&ctx)?
                     .chars()
                     .next()
                     .ok_or_else(|| format!("{ctx}: invalid axis '' (use x, y, z)"))?;
-                let u = kw
-                    .get("union")
-                    .or_else(|| pos.get(1))
+                let u = kw.get("union").or(pos.get(1))
                     .map(|v| v.as_bool(&ctx))
                     .transpose()?
                     .unwrap_or(true);
@@ -5875,21 +7374,15 @@ impl<'a> Parser<'a> {
             }
             "pattern_linear" | "array" => {
                 let cnt = whole_count(
-                    kw.get("count")
-                        .or_else(|| kw.get("n"))
-                        .or_else(|| pos.first())
+                    kw.get_any(&["count", "n"]).or(pos.first())
                         .ok_or(format!("{ctx}: missing count"))?
                         .as_num(&ctx)?,
                     &ctx,
                 )?;
-                let step = kw
-                    .get("step")
-                    .or_else(|| pos.get(1))
+                let step = kw.get("step").or(pos.get(1))
                     .ok_or(format!("{ctx}: missing step (dx,dy,dz)"))?
                     .as_vec3(&ctx)?;
-                let u = kw
-                    .get("union")
-                    .or_else(|| pos.get(2))
+                let u = kw.get("union").or(pos.get(2))
                     .map(|v| v.as_bool(&ctx))
                     .transpose()?
                     .unwrap_or(true);
@@ -5905,9 +7398,7 @@ impl<'a> Parser<'a> {
             }
             "pattern_radial" | "radial" => {
                 let cnt = whole_count(
-                    kw.get("count")
-                        .or_else(|| kw.get("n"))
-                        .or_else(|| pos.first())
+                    kw.get_any(&["count", "n"]).or(pos.first())
                         .ok_or(format!("{ctx}: missing count"))?
                         .as_num(&ctx)?,
                     &ctx,
@@ -5917,9 +7408,7 @@ impl<'a> Parser<'a> {
                     Some(_) => (pos.get(1), pos.get(2)),
                     None => (None, None),
                 };
-                let radius = kw
-                    .get("r")
-                    .or_else(|| kw.get("radius"))
+                let radius = kw.get_any(&["r", "radius"])
                     .or(pos_r)
                     .map(|v| v.as_num(&ctx))
                     .transpose()?
@@ -5943,15 +7432,11 @@ impl<'a> Parser<'a> {
                 .map_err(|e| format!("{ctx}: {e}"))
             }
             "decimate" | "lod" => {
-                let ratio = kw
-                    .get("ratio")
-                    .or_else(|| pos.first())
+                let ratio = kw.get("ratio").or(pos.first())
                     .map(|v| v.as_num(&ctx))
                     .transpose()?
                     .unwrap_or(0.5);
-                let target_faces = kw
-                    .get("faces")
-                    .or_else(|| kw.get("target_faces"))
+                let target_faces = kw.get_any(&["faces", "target_faces"])
                     .map(|v| v.as_num(&ctx))
                     .transpose()?;
                 if let Some(x) = target_faces.filter(|&x| x < 4.0) {
@@ -5962,55 +7447,80 @@ impl<'a> Parser<'a> {
                     .map_err(|e| format!("{ctx}: {e}"))
             }
             "smooth" => {
-                let angle = kw
-                    .get("angle")
-                    .or_else(|| pos.first())
+                let angle = kw.get("angle").or(pos.first())
                     .map(|v| v.as_num(&ctx))
                     .transpose()?
                     .unwrap_or(35.0);
-                let weighted = kw
-                    .get("weighted")
-                    .or_else(|| pos.get(1))
+                let weighted = kw.get("weighted").or(pos.get(1))
                     .map(|v| v.as_bool(&ctx))
                     .transpose()?
                     .unwrap_or(true);
                 warn_if_clamped_f64(self.scene, &ctx, "angle", angle, 0.0, 180.0);
-                mesh.smooth_angle_deg = Some(angle.clamp(0.0, 180.0));
-                mesh.weighted_normals = weighted;
+                let clamped = angle.clamp(0.0, 180.0);
+                mesh.smooth_angle_deg = if clamped > 0.0 { Some(clamped) } else { None };
+                mesh.weighted_normals = clamped > 0.0 && weighted;
+                mesh.set_smooth_spans(Vec::new());
                 Ok(mesh)
             }
             "flat" => {
                 mesh.smooth_angle_deg = None;
                 mesh.weighted_normals = false;
+                mesh.set_smooth_spans(Vec::new());
                 Ok(mesh)
             }
             "pivot" => {
-                let v = kw
-                    .get("at")
-                    .or_else(|| kw.get("mode"))
-                    .or_else(|| pos.first())
+                let v = kw.get_any(&["at", "mode"]).or(pos.first())
                     .ok_or(format!(
                         "{ctx}: missing pivot (\"origin\", \"center\", \"base\" or (x, y, z))"
                     ))?;
                 mesh.pivot = Some(v.as_pivot(&ctx)?);
                 Ok(mesh)
             }
+            "intent" => {
+                let mut labels: Vec<String> = Vec::new();
+                for v in &pos {
+                    match v {
+                        Val::List(items) => {
+                            for item in items {
+                                labels.push(item.as_str(&ctx)?.to_string());
+                            }
+                        }
+                        other => labels.push(other.as_str(&ctx)?.to_string()),
+                    }
+                }
+                if let Some(kv) = kw
+                    .get("kind")
+                    .or_else(|| kw.get("tag"))
+                    .or_else(|| kw.get("intent"))
+                {
+                    match kv {
+                        Val::List(items) => {
+                            for item in items {
+                                labels.push(item.as_str(&ctx)?.to_string());
+                            }
+                        }
+                        other => labels.push(other.as_str(&ctx)?.to_string()),
+                    }
+                }
+                if labels.is_empty() {
+                    return Err(format!(
+                        "{ctx}: missing intent (\"seated\", \"reveal\", \"display\", or \"sheet\")"
+                    ));
+                }
+                for label in &labels {
+                    mesh.add_intent(label).map_err(|e| format!("{ctx}: {e}"))?;
+                }
+                Ok(mesh)
+            }
             "solidify" => {
-                let t = kw
-                    .get("t")
-                    .or_else(|| kw.get("thickness"))
-                    .or_else(|| pos.first())
+                let t = kw.get_any(&["t", "thickness"]).or(pos.first())
                     .ok_or(format!("{ctx}: missing thickness"))?
                     .as_num(&ctx)?;
-                let offset = kw
-                    .get("offset")
-                    .or_else(|| pos.get(1))
+                let offset = kw.get("offset").or(pos.get(1))
                     .map(|v| v.as_num(&ctx))
                     .transpose()?
                     .unwrap_or(-1.0);
-                let open_top = kw
-                    .get("open_top")
-                    .or_else(|| pos.get(2))
+                let open_top = kw.get("open_top").or(pos.get(2))
                     .map(|v| v.as_bool(&ctx))
                     .transpose()?
                     .unwrap_or(false);
@@ -6018,9 +7528,7 @@ impl<'a> Parser<'a> {
                     .map_err(|e| format!("{ctx}: {e}"))
             }
             "deform" => {
-                let mode = kw
-                    .get("mode")
-                    .or_else(|| pos.first())
+                let mode = kw.get("mode").or(pos.first())
                     .ok_or(format!(
                         "{ctx}: missing deform mode (bend|twist|taper|curve|lattice)"
                     ))?
@@ -6033,6 +7541,7 @@ impl<'a> Parser<'a> {
                     "lattice" => Some(&["mode", "corners"]),
                     "bend" | "twist" => Some(&["mode", "axis", "angle"]),
                     "taper" => Some(&["mode", "axis", "factor"]),
+                    "noise" => Some(&["mode", "amount", "scale", "octaves", "seed"]),
                     _ => None,
                 };
                 if let Some(slots) = slots {
@@ -6040,12 +7549,10 @@ impl<'a> Parser<'a> {
                 }
                 match mode.to_lowercase().as_str() {
                     "curve" => {
-                        let path = kw
-                            .get("path")
-                            .or_else(|| pos.get(1))
+                        let path = kw.get("path").or(pos.get(1))
                             .ok_or(format!("{ctx}: deform('curve') missing path=[(x,y,z),...]"))?
                             .as_vec3_list(&ctx)?;
-                        let axis = axis_letter(kw.get("axis").or_else(|| pos.get(2)), &ctx)?;
+                        let axis = axis_letter(kw.get("axis").or(pos.get(2)), &ctx)?;
                         let subdivs = if let Some(v) = kw.get("subdivs") {
                             let n = v.as_num(&ctx)?;
                             if !n.is_finite() || n < 1.0 {
@@ -6067,9 +7574,7 @@ impl<'a> Parser<'a> {
                         Ok(out)
                     }
                     "lattice" => {
-                        let pts = kw
-                            .get("corners")
-                            .or_else(|| pos.get(1))
+                        let pts = kw.get("corners").or(pos.get(1))
                             .ok_or(format!("{ctx}: deform('lattice') missing 8 corner points"))?
                             .as_vec3_list(&ctx)?;
                         let corners: [Vec3; 8] = pts.try_into().map_err(|pts: Vec<Vec3>| {
@@ -6081,17 +7586,53 @@ impl<'a> Parser<'a> {
                         sculta_core::deform::deform_lattice(&mesh, &corners, op_id)
                             .map_err(|e| format!("{ctx}: {e}"))
                     }
-                    _ => {
-                        let axis = axis_letter(kw.get("axis").or_else(|| pos.get(1)), &ctx)?;
-                        let angle = kw
-                            .get("angle")
+                    "noise" => {
+                        let amount = kw
+                            .get("amount")
+                            .or_else(|| kw.get("amp"))
+                            .or_else(|| pos.get(1))
+                            .ok_or(format!("{ctx}: deform('noise') missing amount="))?
+                            .as_num(&ctx)?;
+                        let scale = kw
+                            .get("scale")
                             .or_else(|| pos.get(2))
                             .map(|v| v.as_num(&ctx))
                             .transpose()?
+                            .unwrap_or(1.0);
+                        let octaves = whole_count(
+                            kw.get("octaves")
+                                .or_else(|| pos.get(3))
+                                .map(|v| v.as_num(&ctx))
+                                .transpose()?
+                                .unwrap_or(4.0),
+                            &ctx,
+                        )?;
+                        let seed = rand_arg(
+                            kw.get("seed")
+                                .or_else(|| pos.get(4))
+                                .map(|v| v.as_num(&ctx))
+                                .transpose()?
+                                .unwrap_or(0.0),
+                            "seed",
+                            &ctx,
+                        )?;
+                        sculta_core::deform::deform_noise(
+                            &mesh,
+                            amount,
+                            scale,
+                            octaves,
+                            seed as u64,
+                            op_id,
+                        )
+                        .map_err(|e| format!("{ctx}: {e}"))
+                    }
+                    _ => {
+                        let axis = axis_letter(kw.get("axis").or(pos.get(1)), &ctx)?;
+                        let angle = kw.get("angle").or(pos.get(2))
+                            .map(|v| v.as_num(&ctx))
+                            .transpose()?
                             .unwrap_or(45.0);
-                        let factor = kw
-                            .get("factor")
-                            .or_else(|| pos.get(2))
+                        let factor = kw.get("factor").or(pos.get(2))
                             .map(|v| v.as_num(&ctx))
                             .transpose()?
                             .unwrap_or(0.5);
@@ -6110,15 +7651,63 @@ impl<'a> Parser<'a> {
                 }
             }
             "unwrap" | "uv" => {
-                let angle = kw
-                    .get("angle")
-                    .or_else(|| pos.first())
+                if let Some(fn_val) = kw.get("fn") {
+                    let lam = self.resolve_callable(fn_val, &ctx)?;
+                    let sel = kw
+                        .get_any(&["faces", "tag"])
+                        .map(|v| v.as_str(&ctx))
+                        .transpose()?
+                        .map(|s| FaceSelector::parse_simple(s).map_err(|e| format!("{ctx}: {e}")))
+                        .transpose()?;
+                    let (flat_n, offs) = mesh.compute_corner_normals_flat();
+                    let selected: Option<Vec<bool>> = sel.as_ref().map(|s| {
+                        let idxs = s.select(&mesh);
+                        let mut mask = vec![false; mesh.faces.len()];
+                        for fi in idxs {
+                            if fi < mask.len() {
+                                mask[fi] = true;
+                            }
+                        }
+                        mask
+                    });
+                    let mut eval_count = 0usize;
+                    for fi in 0..mesh.faces.len() {
+                        if let Some(ref mask) = selected {
+                            if !mask[fi] {
+                                continue;
+                            }
+                        }
+                        let n_verts = mesh.faces[fi].verts.len();
+                        let face_n = mesh.face_normal(fi);
+                        let mut uvs = Vec::with_capacity(n_verts);
+                        for ci in 0..n_verts {
+                            eval_count += 1;
+                            if eval_count > MAX_LAMBDA_EVALS {
+                                return Err(format!(
+                                    "{ctx}: fn= corner evaluation count exceeds limit ({MAX_LAMBDA_EVALS})"
+                                ));
+                            }
+                            let vi = mesh.faces[fi].verts[ci];
+                            let p = mesh.verts[vi];
+                            let n = flat_n.get(offs[fi] + ci).copied().unwrap_or(face_n);
+                            let p_val = Val::List(vec![Val::Num(p.x), Val::Num(p.y), Val::Num(p.z)]);
+                            let n_val = Val::List(vec![Val::Num(n.x), Val::Num(n.y), Val::Num(n.z)]);
+                            let res = self.eval_lambda(&lam, &[p_val, n_val], line)?;
+                            let (u, v) = res.as_vec2(&ctx)?;
+                            if !u.is_finite() || !v.is_finite() {
+                                return Err(format!("{ctx}: fn= returned non-finite UV ({u}, {v})"));
+                            }
+                            uvs.push([u as f32, v as f32]);
+                        }
+                        mesh.faces[fi].uvs = uvs;
+                    }
+                    return Ok(mesh);
+                }
+                let angle = kw.get("angle").or(pos.first())
                     .map(|v| v.as_num(&ctx))
                     .transpose()?
                     .unwrap_or(45.0);
-                let margin = kw
-                    .get("margin")
-                    .or_else(|| pos.get(1))
+                let margin = kw.get("margin").or(pos.get(1))
                     .map(|v| v.as_num(&ctx))
                     .transpose()?
                     .unwrap_or(0.01) as f32;
@@ -6134,9 +7723,7 @@ impl<'a> Parser<'a> {
                 Ok(mesh)
             }
             "tangents" => {
-                let mode_s = kw
-                    .get("mode")
-                    .or_else(|| pos.first())
+                let mode_s = kw.get("mode").or(pos.first())
                     .map(|v| v.as_str(&ctx))
                     .transpose()?
                     .unwrap_or("mikk");
@@ -6155,14 +7742,11 @@ impl<'a> Parser<'a> {
                     }
                     "radial" | "spun" | "aniso_radial" => {
                         let (def_orig, def_axis) = mesh.infer_radial_axis();
-                        let origin = kw
-                            .get("origin")
-                            .or_else(|| kw.get("at"))
-                            .or_else(|| pos.get(1))
+                        let origin = kw.get_any(&["origin", "at"]).or(pos.get(1))
                             .map(|v| v.as_vec3(&ctx))
                             .transpose()?
                             .unwrap_or(def_orig);
-                        let axis = if let Some(av) = kw.get("axis").or_else(|| pos.get(2)) {
+                        let axis = if let Some(av) = kw.get("axis").or(pos.get(2)) {
                             parse_dir_vec(av, &ctx)?
                         } else {
                             def_axis
@@ -6212,10 +7796,78 @@ impl<'a> Parser<'a> {
                 Ok(mesh)
             }
             "vcolor" | "bake_color" => {
+                if let Some(fn_val) = kw.get("fn") {
+                    let lam = self.resolve_callable(fn_val, &ctx)?;
+                    let sel = kw
+                        .get_any(&["faces", "tag"])
+                        .map(|v| v.as_str(&ctx))
+                        .transpose()?
+                        .map(|s| FaceSelector::parse_simple(s).map_err(|e| format!("{ctx}: {e}")))
+                        .transpose()?;
+                    let multiply = kw
+                        .get("multiply")
+                        .map(|v| v.as_bool(&ctx))
+                        .transpose()?
+                        .unwrap_or(false);
+                    let (flat_n, offs) = mesh.compute_corner_normals_flat();
+                    let selected: Option<Vec<bool>> = sel.as_ref().map(|s| {
+                        let idxs = s.select(&mesh);
+                        let mut mask = vec![false; mesh.faces.len()];
+                        for fi in idxs {
+                            if fi < mask.len() {
+                                mask[fi] = true;
+                            }
+                        }
+                        mask
+                    });
+                    let mut eval_count = 0usize;
+                    for fi in 0..mesh.faces.len() {
+                        if let Some(ref mask) = selected {
+                            if !mask[fi] {
+                                continue;
+                            }
+                        }
+                        let n_verts = mesh.faces[fi].verts.len();
+                        let face_n = mesh.face_normal(fi);
+                        let existing = mesh.faces[fi].colors.clone();
+                        let mut cols = Vec::with_capacity(n_verts);
+                        for ci in 0..n_verts {
+                            eval_count += 1;
+                            if eval_count > MAX_LAMBDA_EVALS {
+                                return Err(format!(
+                                    "{ctx}: fn= corner evaluation count exceeds limit ({MAX_LAMBDA_EVALS})"
+                                ));
+                            }
+                            let vi = mesh.faces[fi].verts[ci];
+                            let p = mesh.verts[vi];
+                            let n = flat_n.get(offs[fi] + ci).copied().unwrap_or(face_n);
+                            let p_val = Val::List(vec![Val::Num(p.x), Val::Num(p.y), Val::Num(p.z)]);
+                            let n_val = Val::List(vec![Val::Num(n.x), Val::Num(n.y), Val::Num(n.z)]);
+                            let res = self.eval_lambda(&lam, &[p_val, n_val], line)?;
+                            let mut c = res.as_rgba(&ctx)?;
+                            for ch in &mut c {
+                                *ch = ch.clamp(0.0, 1.0);
+                            }
+                            if multiply {
+                                if let Some(&prev) = existing.get(ci) {
+                                    c = [
+                                        c[0] * prev[0],
+                                        c[1] * prev[1],
+                                        c[2] * prev[2],
+                                        c[3] * prev[3],
+                                    ];
+                                }
+                            }
+                            cols.push(c);
+                        }
+                        mesh.faces[fi].colors = cols;
+                    }
+                    return Ok(mesh);
+                }
                 let mut params = sculta_core::ops::VColorParams::default();
                 // op_vcolor clamps each vertex colour to 0..1; say so when a value it uses is
                 // outside it. A gradient replaces color=, and shadow= uses no alpha.
-                let gradient = kw.contains_key("low") || kw.contains_key("high");
+                let gradient = ["low", "high", "ramp"].iter().any(|k| kw.contains_key(*k));
                 let mut rgba_arg = |v: &Val, name: &str, used: usize| -> Result<[f32; 4], String> {
                     let c = v.as_rgba(&ctx)?;
                     if used > 0 {
@@ -6226,7 +7878,7 @@ impl<'a> Parser<'a> {
                     }
                     Ok(c)
                 };
-                if let Some(cv) = kw.get("color").or_else(|| pos.first()) {
+                if let Some(cv) = kw.get("color").or(pos.first()) {
                     params.color = Some(rgba_arg(cv, "color", if gradient { 0 } else { 4 })?);
                 }
                 if let Some(lv) = kw.get("low") {
@@ -6239,6 +7891,35 @@ impl<'a> Parser<'a> {
                     return Err(format!(
                         "{ctx}: gradient requires both low= and high= colors"
                     ));
+                }
+                if let Some(rv) = kw.get("ramp") {
+                    if params.low.is_some() || params.high.is_some() {
+                        return Err(format!("{ctx}: use ramp= or low=/high=, not both"));
+                    }
+                    let Val::List(items) = rv else {
+                        return Err(format!(
+                            "{ctx}: ramp= takes a list of (position, color) pairs, such as [(0, (0.3, 0.5, 0.2)), (8, (0.95, 0.95, 0.95))]"
+                        ));
+                    };
+                    let mut stops = Vec::with_capacity(items.len());
+                    for item in items {
+                        let Val::List(pair) = item else {
+                            return Err(format!(
+                                "{ctx}: ramp= takes a list of (position, color) pairs, such as [(0, (0.3, 0.5, 0.2)), (8, (0.95, 0.95, 0.95))]"
+                            ));
+                        };
+                        if pair.len() != 2 {
+                            return Err(format!(
+                                "{ctx}: ramp= takes a list of (position, color) pairs, such as [(0, (0.3, 0.5, 0.2)), (8, (0.95, 0.95, 0.95))]"
+                            ));
+                        }
+                        let stop_pos = pair[0].as_num(&ctx)?;
+                        let col = pair[1].as_rgba(&ctx)?;
+                        warn_if_outside_unit(self.scene, &ctx, "ramp", &col[..3]);
+                        warn_if_outside_unit(self.scene, &ctx, "alpha", &col[3..]);
+                        stops.push((stop_pos, col));
+                    }
+                    params.ramp = Some(stops);
                 }
                 if let Some(axv) = kw.get("axis") {
                     let s = axv.as_str(&ctx)?;
@@ -6275,10 +7956,7 @@ impl<'a> Parser<'a> {
                 sculta_core::ops::op_vcolor(&mesh, &params).map_err(|e| format!("{ctx}: {e}"))
             }
             "smooth_add" | "sadd" | "smooth_cut" | "scut" | "smooth_intersect" | "sintersect" => {
-                let other_val = pos
-                    .first()
-                    .or_else(|| kw.get("other"))
-                    .or_else(|| kw.get("b"))
+                let other_val = pos.first().or(kw.get_any(&["other", "b"]))
                     .ok_or_else(|| format!("{ctx}: missing operand mesh"))?;
                 let mut other = match other_val {
                     Val::List(items) => {
@@ -6291,17 +7969,10 @@ impl<'a> Parser<'a> {
                     let p = at.as_vec3(&ctx)?;
                     other.translate(p);
                 }
-                let r = kw
-                    .get("r")
-                    .or_else(|| kw.get("radius"))
-                    .or_else(|| kw.get("k"))
-                    .or_else(|| pos.get(1))
+                let r = kw.get_any(&["r", "radius", "k"]).or(pos.get(1))
                     .ok_or_else(|| format!("{ctx}: missing smooth blend radius r"))?
                     .as_num(&ctx)?;
-                let voxel_size = kw
-                    .get("voxel_size")
-                    .or_else(|| kw.get("size"))
-                    .or_else(|| pos.get(2))
+                let voxel_size = kw.get_any(&["voxel_size", "size"]).or(pos.get(2))
                     .map(|v| v.as_num(&ctx))
                     .transpose()?
                     .unwrap_or(0.0);
@@ -6314,22 +7985,15 @@ impl<'a> Parser<'a> {
                     .map_err(|e| format!("{ctx}: {e}"))
             }
             "repair" => {
-                let weld_tol = kw
-                    .get("weld_tol")
-                    .or_else(|| kw.get("tol"))
-                    .or_else(|| pos.first())
+                let weld_tol = kw.get_any(&["weld_tol", "tol"]).or(pos.first())
                     .map(|v| v.as_num(&ctx))
                     .transpose()?
                     .unwrap_or(0.0);
-                let fill_holes = kw
-                    .get("fill_holes")
-                    .or_else(|| pos.get(1))
+                let fill_holes = kw.get("fill_holes").or(pos.get(1))
                     .map(|v| v.as_bool(&ctx))
                     .transpose()?
                     .unwrap_or(true);
-                let fix_winding = kw
-                    .get("fix_winding")
-                    .or_else(|| pos.get(2))
+                let fix_winding = kw.get("fix_winding").or(pos.get(2))
                     .map(|v| v.as_bool(&ctx))
                     .transpose()?
                     .unwrap_or(true);
@@ -6344,10 +8008,7 @@ impl<'a> Parser<'a> {
                 Ok(repaired)
             }
             "remesh" => {
-                let vs = kw
-                    .get("voxel_size")
-                    .or_else(|| kw.get("size"))
-                    .or_else(|| pos.first())
+                let vs = kw.get_any(&["voxel_size", "size"]).or(pos.first())
                     .map(|v| v.as_num(&ctx))
                     .transpose()?
                     .unwrap_or(0.0);
@@ -6355,21 +8016,15 @@ impl<'a> Parser<'a> {
                     .map_err(|e| format!("{ctx}: {e}"))
             }
             "bisect" => {
-                let n = kw
-                    .get("normal")
-                    .or_else(|| pos.first())
+                let n = kw.get("normal").or(pos.first())
                     .map(|v| v.as_vec3(&ctx))
                     .transpose()?
                     .unwrap_or(Vec3::Z);
-                let offset = kw
-                    .get("offset")
-                    .or_else(|| pos.get(1))
+                let offset = kw.get("offset").or(pos.get(1))
                     .map(|v| v.as_num(&ctx))
                     .transpose()?
                     .unwrap_or(0.0);
-                let clear_inner = kw
-                    .get("clear_inner")
-                    .or_else(|| pos.get(2))
+                let clear_inner = kw.get("clear_inner").or(pos.get(2))
                     .map(|v| v.as_bool(&ctx))
                     .transpose()?
                     .unwrap_or(false);
@@ -6377,12 +8032,7 @@ impl<'a> Parser<'a> {
                     .map_err(|e| format!("{ctx}: {e}"))
             }
             "imprint" => {
-                let src_val = kw
-                    .get("curves")
-                    .or_else(|| kw.get("curve"))
-                    .or_else(|| kw.get("profile"))
-                    .or_else(|| kw.get("text"))
-                    .or_else(|| pos.first())
+                let src_val = kw.get_any(&["curves", "curve", "profile", "text"]).or(pos.first())
                     .ok_or_else(|| {
                         format!(
                             "{ctx}: missing curve points [(x,y[,z]), ...] or text(...) mesh to imprint"
@@ -6393,7 +8043,7 @@ impl<'a> Parser<'a> {
                     .map(|v| v.as_bool(&ctx))
                     .transpose()?;
                 let curves = parse_imprint_curves(src_val, explicit_closed, &ctx)?;
-                let selector = if let Some(fv) = kw.get("faces").or_else(|| pos.get(1)) {
+                let selector = if let Some(fv) = kw.get("faces").or(pos.get(1)) {
                     let sel_s = fv.as_str(&ctx)?;
                     Some(FaceSelector::parse_simple(sel_s).map_err(|e| format!("{ctx}: {e}"))?)
                 } else {
@@ -6414,12 +8064,7 @@ impl<'a> Parser<'a> {
                 .map_err(|e| format!("{ctx}: {e}"))
             }
             "grid_on" => {
-                let sel_s = kw
-                    .get("faces")
-                    .or_else(|| kw.get("face"))
-                    .or_else(|| kw.get("sel"))
-                    .or_else(|| kw.get("tag"))
-                    .or_else(|| pos.first())
+                let sel_s = kw.get_any(&["faces", "face", "sel", "tag"]).or(pos.first())
                     .ok_or_else(|| {
                         format!(
                             "{ctx}: missing face selector (e.g. | grid_on(front, du=1.5, dv=4.2, w=0.07, d=0.2))"
@@ -6427,37 +8072,21 @@ impl<'a> Parser<'a> {
                     })?
                     .as_str(&ctx)?;
                 let sel = FaceSelector::parse_simple(sel_s).map_err(|e| format!("{ctx}: {e}"))?;
-                let du = kw
-                    .get("du")
-                    .or_else(|| kw.get("u"))
-                    .or_else(|| pos.get(1))
+                let du = kw.get_any(&["du", "u"]).or(pos.get(1))
                     .map(|v| v.as_num(&ctx))
                     .transpose()?;
-                let dv = kw
-                    .get("dv")
-                    .or_else(|| kw.get("v"))
-                    .or_else(|| pos.get(2))
+                let dv = kw.get_any(&["dv", "v"]).or(pos.get(2))
                     .map(|v| v.as_num(&ctx))
                     .transpose()?;
-                let width = kw
-                    .get("w")
-                    .or_else(|| kw.get("width"))
-                    .or_else(|| pos.get(3))
+                let width = kw.get_any(&["w", "width"]).or(pos.get(3))
                     .map(|v| v.as_num(&ctx))
                     .transpose()?
                     .unwrap_or(0.05);
-                let depth = kw
-                    .get("d")
-                    .or_else(|| kw.get("depth"))
-                    .or_else(|| kw.get("t"))
-                    .or_else(|| kw.get("thickness"))
-                    .or_else(|| pos.get(4))
+                let depth = kw.get_any(&["d", "depth", "t", "thickness"]).or(pos.get(4))
                     .map(|v| v.as_num(&ctx))
                     .transpose()?
                     .unwrap_or(0.1);
-                let origin = kw
-                    .get("origin")
-                    .or_else(|| kw.get("at"))
+                let origin = kw.get_any(&["origin", "at"])
                     .map(|v| v.as_vec3(&ctx))
                     .transpose()?
                     .unwrap_or(Vec3::ZERO);
@@ -6478,10 +8107,7 @@ impl<'a> Parser<'a> {
                     .map_err(|e| format!("{ctx}: {e}"))
             }
             "group" => {
-                let path = kw
-                    .get("path")
-                    .or_else(|| kw.get("name"))
-                    .or_else(|| pos.first())
+                let path = kw.get_any(&["path", "name"]).or(pos.first())
                     .ok_or(format!(
                         "{ctx}: missing group path (e.g. | group(\"pavilion/drum\"))"
                     ))?
@@ -6555,15 +8181,11 @@ fn parse_decal_anchor_val(
     target_mesh: Option<&PolyMesh>,
     ctx: &str,
 ) -> Result<sculta_core::DecalAnchor, String> {
-    let name = kw
-        .get("name")
-        .or_else(|| pos.first())
+    let name = kw.get("name").or(pos.first())
         .ok_or_else(|| format!("{ctx}: missing anchor name"))?
         .as_str(ctx)?
         .to_string();
-    let size_val = kw
-        .get("size")
-        .or_else(|| pos.get(1))
+    let size_val = kw.get("size").or(pos.get(1))
         .ok_or_else(|| format!("{ctx}: missing size=(width, height[, depth])"))?;
     let size: [f64; 3] = match size_val {
         Val::List(items) if items.len() == 2 => {
@@ -6577,15 +8199,12 @@ fn parse_decal_anchor_val(
             [v.x, v.y, v.z]
         }
     };
-    let normal = if let Some(nv) = kw.get("normal").or_else(|| pos.get(3)) {
+    let normal = if let Some(nv) = kw.get("normal").or(pos.get(3)) {
         parse_dir_vec(nv, ctx)?
     } else {
         Vec3::Z
     };
-    let origin = if let Some(av) = kw
-        .get("at")
-        .or_else(|| kw.get("origin"))
-        .or_else(|| pos.get(2))
+    let origin = if let Some(av) = kw.get_any(&["at", "origin"]).or(pos.get(2))
     {
         av.as_vec3(ctx)?
     } else if let Some(m) = target_mesh.filter(|m| !m.verts.is_empty()) {
@@ -6602,14 +8221,10 @@ fn parse_decal_anchor_val(
     } else {
         return Err(format!("{ctx}: missing at=(x,y,z) anchor position"));
     };
-    let up = kw
-        .get("up")
-        .or_else(|| pos.get(4))
+    let up = kw.get("up").or(pos.get(4))
         .map(|uv| parse_dir_vec(uv, ctx))
         .transpose()?;
-    let mode = kw
-        .get("mode")
-        .or_else(|| pos.get(5))
+    let mode = kw.get("mode").or(pos.get(5))
         .map(|mv| mv.as_str(ctx).map(str::to_string))
         .transpose()?;
     sculta_core::DecalAnchor::try_new(name, origin, normal, up, size, mode)
@@ -6722,6 +8337,67 @@ fn parse_single_imprint_polyline(
             "{ctx}: expected (x, y) or (x, y, z) points, got tuple of length {first_len}"
         ))
     }
+}
+
+fn json_to_val(v: &serde_json::Value, ctx: &str) -> Result<Val, String> {
+    match v {
+        serde_json::Value::Null => Ok(Val::Num(0.0)),
+        serde_json::Value::Bool(b) => Ok(Val::Bool(*b)),
+        serde_json::Value::Number(n) => {
+            let f = n
+                .as_f64()
+                .ok_or_else(|| format!("{ctx}: JSON number out of f64 range"))?;
+            if !f.is_finite() {
+                return Err(format!("{ctx}: non-finite JSON number"));
+            }
+            Ok(Val::Num(f))
+        }
+        serde_json::Value::String(s) => Ok(Val::Str(s.clone())),
+        serde_json::Value::Array(arr) => {
+            let mut out = Vec::with_capacity(arr.len());
+            for item in arr {
+                out.push(json_to_val(item, ctx)?);
+            }
+            Ok(Val::List(out))
+        }
+        serde_json::Value::Object(map) => {
+            let mut out = Vec::with_capacity(map.len());
+            for (k, val) in map {
+                out.push(Val::List(vec![Val::Str(k.clone()), json_to_val(val, ctx)?]));
+            }
+            Ok(Val::List(out))
+        }
+    }
+}
+
+fn load_texture_asset(
+    scene: &Scene,
+    path_or_key: &str,
+    ctx: &str,
+) -> Result<sculta_core::Texture, String> {
+    let bytes = scene
+        .read_sandboxed_asset_bytes(path_or_key)
+        .map_err(|e| format!("{ctx}: {e}"))?;
+    let mime: &'static str = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "image/png"
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        "image/jpeg"
+    } else {
+        return Err(format!(
+            "{ctx}: texture '{path_or_key}' must be a PNG or JPEG image (glTF 2.0 core formats)"
+        ));
+    };
+    let name = std::path::Path::new(path_or_key)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(path_or_key)
+        .to_string();
+    Ok(sculta_core::Texture {
+        name,
+        mime,
+        data: Arc::from(bytes.into_boxed_slice()),
+        sampler: [0; 4],
+    })
 }
 
 pub fn eval_pipe_typed(scene: &mut Scene, src: &str) -> Result<(), crate::LangError> {

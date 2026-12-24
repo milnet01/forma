@@ -311,7 +311,7 @@ fn mcp_jsonrpc_lists_tools_and_executes_cad_calls() {
     let tools = list_resp["result"]["tools"]
         .as_array()
         .expect("tools array");
-    assert_eq!(tools.len(), 6);
+    assert_eq!(tools.len(), 8);
 
     let fit_req = json!({
         "jsonrpc": "2.0",

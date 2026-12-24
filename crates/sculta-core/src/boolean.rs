@@ -22,8 +22,10 @@
 
 mod boxes;
 
+use crate::sorting::SharedSort as _;
 use crate::analytic::SurfaceRef;
 use crate::bvh4::Bvh4;
+use crate::fasthash::FastMap;
 use crate::math::{Aabb, Vec3};
 use crate::mesh::{Face, LineageId, PolyMesh, Tag};
 use smallvec::SmallVec;
@@ -1262,16 +1264,22 @@ fn arrangement_cdt(
     };
     // Points on `t`'s boundary go in before interior ones (fewer flips).
     // `slot == 0` is a steiner point; `slot > 0` writes the resolved vertex ID into `seg_idx[slot - 1]`.
-    let mut order: SmallVec<[(bool, u32, Vec3); 32]> = SmallVec::new();
+    let mut order: SmallVec<[(u32, Vec3); 32]> = SmallVec::new();
+    let mut interior: SmallVec<[(u32, Vec3); 32]> = SmallVec::new();
     for &p in steiner {
-        order.push((false, 0, p));
+        order.push((0, p));
     }
     for (si, &(p, q)) in segs.iter().enumerate() {
         let base = (2 * si + 1) as u32;
-        order.push((is_interior(p), base, p));
-        order.push((is_interior(q), base + 1, q));
+        for (slot, p) in [(base, p), (base + 1, q)] {
+            if is_interior(p) {
+                interior.push((slot, p));
+            } else {
+                order.push((slot, p));
+            }
+        }
     }
-    order.sort_by_key(|&(interior, _, _)| interior);
+    order.extend_from_slice(&interior);
     let mut seg_idx: SmallVec<[u32; 64]> = SmallVec::new();
     seg_idx.resize(segs.len() * 2, u32::MAX);
     let merge_sq = ARR_MERGE * ARR_MERGE;
@@ -1288,9 +1296,9 @@ fn arrangement_cdt(
             None
         }
     };
-    let mut grid: std::collections::HashMap<(i64, i64, i64), SmallVec<[usize; 2]>> = if use_grid {
-        let mut g: std::collections::HashMap<(i64, i64, i64), SmallVec<[usize; 2]>> =
-            std::collections::HashMap::with_capacity(order.len().min(ARR_MAX_POINTS));
+    let mut grid: FastMap<(i64, i64, i64), SmallVec<[usize; 2]>> = if use_grid {
+        let mut g: FastMap<(i64, i64, i64), SmallVec<[usize; 2]>> =
+            crate::fasthash::map_with_capacity(order.len().min(ARR_MAX_POINTS));
         for (idx, &(v, _)) in ends.iter().enumerate() {
             if let Some(c) = cell_of(v) {
                 g.entry(c).or_default().push(idx);
@@ -1298,9 +1306,9 @@ fn arrangement_cdt(
         }
         g
     } else {
-        std::collections::HashMap::new()
+        FastMap::default()
     };
-    for &(_, slot, p) in &order {
+    for &(slot, p) in &order {
         let existing = if use_grid {
             if let Some((cx, cy, cz)) = cell_of(p) {
                 let mut found = None;
@@ -1841,7 +1849,7 @@ impl<'a> PreparedCsgA<'a> {
         let split_len = {
             let sz = bvh_b.root_aabb.size();
             let mut e = [sz.x, sz.y, sz.z];
-            e.sort_by(f64::total_cmp);
+            e.sort_shared_by(f64::total_cmp);
             ARR_GRADE * e[1]
         };
         let fz = &self.frozen;
@@ -2006,7 +2014,8 @@ type SavedFaceAttr = (usize, Vec<[f32; 2]>);
 struct SavedSplice {
     orig_nv: usize,
     orig_nf: usize,
-    orig_verts: Vec<Vec3>,
+    /// A's vertices, when the result does not still start with them.
+    orig_verts: Option<Vec<Vec3>>,
     kept_len: usize,
     kept_to_orig_v: Option<Vec<usize>>,
     removed_patch: Vec<(usize, Face)>,
@@ -2019,7 +2028,10 @@ struct SavedSplice {
 impl SavedSplice {
     fn reconstruct_a(&self, res: &PolyMesh) -> PolyMesh {
         let mut out = self.shell_a.clone();
-        out.verts = self.orig_verts.clone();
+        out.verts = match self.orig_verts {
+            Some(ref verts) => verts.clone(),
+            None => res.verts[..self.orig_nv].to_vec(),
+        };
         out.materials = self.materials.clone();
         out.surfaces = self.surfaces.clone();
         out.faces = Vec::with_capacity(self.orig_nf);
@@ -2103,11 +2115,14 @@ impl LocalPatch {
         // Patch = faces with a triangle that truly meets a padded window (exact separating-axis
         // test: the long slivers of a triangulated plate only count where they pass near B).
         let mut in_patch = vec![false; nf];
+        // World-space face boxes, kept for the later per-face filters.
+        let mut face_bb_w: Vec<Aabb> = Vec::with_capacity(nf);
         for (fi, f) in a.faces.iter().enumerate() {
             let mut fb_w = Aabb::empty();
             for &vi in &f.verts {
                 fb_w.include(*a.verts.get(vi)?);
             }
+            face_bb_w.push(fb_w);
             if !fb_w.overlaps(&all_pad_world, 0.0) {
                 continue;
             }
@@ -2149,8 +2164,15 @@ impl LocalPatch {
         }
         touched_e.sort_unstable();
         touched_e.dedup();
+        // Only a face whose box meets the box of the touched vertices can contain one of them.
+        let mut touched_bb = Aabb::empty();
+        for (v, &p) in a.verts.iter().enumerate() {
+            if touched_v[v] {
+                touched_bb.include(p);
+            }
+        }
         for (fi, f) in a.faces.iter().enumerate() {
-            if in_patch[fi] {
+            if in_patch[fi] || !face_bb_w[fi].overlaps(&touched_bb, 0.0) {
                 continue;
             }
             if wide {
@@ -2201,11 +2223,11 @@ impl LocalPatch {
         if patch_vkeys.windows(2).any(|w| w[0].0 == w[1].0) {
             return None;
         }
+        let mut seam_bb_w = Aabb::empty();
+        for &(_, sv) in &seam_keys {
+            seam_bb_w.include(a.verts[sv]);
+        }
         if !seam_keys.is_empty() {
-            let mut seam_bb_w = Aabb::empty();
-            for &(_, sv) in &seam_keys {
-                seam_bb_w.include(a.verts[sv]);
-            }
             for (v, &p) in a.verts.iter().enumerate() {
                 if used_keep[v]
                     && !used_patch[v]
@@ -2229,7 +2251,9 @@ impl LocalPatch {
         let mut seam_keep_pos: Vec<usize> = Vec::new();
         let mut seam_keep_faces: Vec<usize> = Vec::new();
         for (ki, &fi) in keep.iter().enumerate() {
-            if a.faces[fi].verts.iter().any(|&v| is_seam_v(v)) {
+            if face_bb_w[fi].overlaps(&seam_bb_w, 0.0)
+                && a.faces[fi].verts.iter().any(|&v| is_seam_v(v))
+            {
                 seam_keep_pos.push(ki);
                 seam_keep_faces.push(fi);
             }
@@ -2271,9 +2295,14 @@ impl LocalPatch {
         // box a window sweeps along a ray direction for t >= 0 (one slab interval per axis).
         // The pad dwarfs the BVH's own conservative ray prefilter, so this drops only faces the
         // full BVH would also reject.
+        let mut all_windows = Aabb::empty();
+        for w in &windows {
+            all_windows.include(w.min);
+            all_windows.include(w.max);
+        }
         let reach = |fb: &Aabb| -> bool {
             let pad = 1e-3 + 1e-4 * fb.size().len();
-            windows.iter().any(|w| {
+            let hit = |w: &Aabb| {
                 INSIDE_RAYS.iter().any(|&(_, inv)| {
                     let mut t0 = 0.0_f64;
                     let mut t1 = f64::INFINITY;
@@ -2287,7 +2316,9 @@ impl LocalPatch {
                     }
                     t0 <= t1
                 })
-            })
+            };
+            // The box around all windows is a superset of each: it rejects most faces in one test.
+            hit(&all_windows) && (windows.len() == 1 || windows.iter().any(hit))
         };
         let mut a_bounds_w = Aabb::empty();
         for &p in &a.verts {
@@ -2306,10 +2337,7 @@ impl LocalPatch {
             .iter()
             .copied()
             .filter(|&fi| {
-                let mut fb_w = Aabb::empty();
-                for &vi in &a.faces[fi].verts {
-                    fb_w.include(a.verts[vi]);
-                }
+                let fb_w = face_bb_w[fi];
                 if fb_w.max.x + world_ray_slack < ray_min_world.x
                     || fb_w.max.y + world_ray_slack < ray_min_world.y
                     || fb_w.max.z + world_ray_slack < ray_min_world.z
@@ -2465,7 +2493,6 @@ impl LocalPatch {
         let old_sigs: Vec<u128> = self.patch.iter().map(|&fi| face_geom_signature(a, fi)).collect();
         let orig_nv = a.verts.len();
         let orig_nf = a.faces.len();
-        let orig_verts = a.verts.clone();
         let mut out = prep.shell;
         let mut verts = std::mem::take(&mut a.verts);
         verts.extend(prep.new_world_verts);
@@ -2497,7 +2524,8 @@ impl LocalPatch {
         a_faces.extend(prep.patch_faces);
         out.faces = a_faces;
 
-        // Record inverse compaction map for `0..orig_nv` only if `compact_unused_verts` will drop any vertex.
+        // Record inverse compaction map for `0..orig_nv` only if `compact_unused_verts` will drop
+        // any vertex; otherwise A's vertices are still the first `orig_nv` of the result.
         let pre_nv = out.verts.len();
         let mut used = vec![false; pre_nv];
         let mut used_count = 0usize;
@@ -2509,7 +2537,9 @@ impl LocalPatch {
                 }
             }
         }
+        let mut orig_verts = None;
         let kept_to_orig_v = if used_count < pre_nv {
+            orig_verts = Some(out.verts[..orig_nv].to_vec());
             let mut inv_v = Vec::with_capacity(orig_nv.min(used_count));
             for (old_vi, &u) in used[..orig_nv].iter().enumerate() {
                 if u {
@@ -2733,7 +2763,7 @@ fn conform_touching_edges(mesh: &mut PolyMesh, fz: &Frozen) {
                 if hits.is_empty() {
                     continue;
                 }
-                hits.sort_by(|x, y| x.0.total_cmp(&y.0).then_with(|| x.1.cmp(&y.1)));
+                hits.sort_shared_by(|x, y| x.0.total_cmp(&y.0).then_with(|| x.1.cmp(&y.1)));
                 // Coincident hits (unwelded duplicates) would emit a zero-area triangle.
                 hits.dedup_by(|x, y| mesh.verts[x.1] == mesh.verts[y.1]);
                 let f = mesh.faces[fi].clone();
@@ -4578,7 +4608,7 @@ fn eliminate_t_junctions(mesh: &mut PolyMesh, seg_tol: f64, fz: &Frozen) {
                     }
                 }
                 if !hits.is_empty() {
-                    hits.sort_by(|x, y| x.0.total_cmp(&y.0).then_with(|| x.1.cmp(&y.1)));
+                    hits.sort_shared_by(|x, y| x.0.total_cmp(&y.0).then_with(|| x.1.cmp(&y.1)));
                     // Deduplicate hits that are too close together along the edge
                     let mut filtered: SmallVec<[(f64, usize); 4]> = SmallVec::new();
                     for &(t, bv) in &hits {
@@ -4698,7 +4728,7 @@ fn eliminate_t_junctions(mesh: &mut PolyMesh, seg_tol: f64, fz: &Frozen) {
                     interior_props.push((ek, fi, canon_hits));
                 }
             }
-            interior_props.sort_unstable_by_key(|&(ek, fi, _)| (ek, fi));
+            interior_props.sort_shared_by_key(|&(ek, fi, _)| (ek, fi));
             let mut k = 0;
             while k < interior_props.len() {
                 let ek = interior_props[k].0;
@@ -4765,7 +4795,7 @@ fn repair_seam_micro_edges(mesh: &mut PolyMesh, fz: &Frozen) {
             return;
         }
         // Sort by X for O(B log B) spatial sweep instead of O(B^2) pairwise checks
-        blist.sort_unstable_by(|&a, &b| {
+        blist.sort_shared_by(|&a, &b| {
             mesh.verts[a]
                 .x
                 .total_cmp(&mesh.verts[b].x)
@@ -5131,6 +5161,156 @@ pub struct CornerSample {
     pub indices: [usize; 3],
     /// Barycentric weights corresponding to `indices`.
     pub weights: [f64; 3],
+}
+
+impl CornerSample {
+    /// Interpolate a face-local per-corner attribute layer using this sample's barycentric
+    /// weights (#901). Exact corner hits (`weights == [1,0,0]` / `[0,1,0]` / `[0,0,1]`) return
+    /// the input attribute verbatim, preserving exact float bits (including `-0.0`).
+    pub fn interpolate<const N: usize>(&self, attrs: &[[f32; N]]) -> Option<[f32; N]> {
+        for &w in &self.weights {
+            if !w.is_finite() {
+                return None;
+            }
+        }
+        for &idx in &self.indices {
+            if idx >= attrs.len() {
+                return None;
+            }
+        }
+        for k in 0..3 {
+            if self.weights[k] == 1.0
+                && self.weights[(k + 1) % 3] == 0.0
+                && self.weights[(k + 2) % 3] == 0.0
+            {
+                let v = attrs[self.indices[k]];
+                if v.iter().all(|c| c.is_finite()) {
+                    return Some(v);
+                }
+                return None;
+            }
+        }
+        let mut out = [0.0f32; N];
+        for j in 0..N {
+            let mut sum = 0.0f64;
+            for k in 0..3 {
+                let c = attrs[self.indices[k]][j];
+                if !c.is_finite() {
+                    return None;
+                }
+                sum += f64::from(c) * self.weights[k];
+            }
+            let val = sum as f32;
+            if !val.is_finite() {
+                return None;
+            }
+            out[j] = val;
+        }
+        Some(out)
+    }
+
+    /// Interpolate and unit-normalize face-local authored corner normals (#901).
+    ///
+    /// Exact corner hits preserve input bit patterns (assuming unit input normals); cancelling
+    /// or zero-length weighted sums and missing corner indices return `None`.
+    pub fn interpolate_normal(&self, normals: &[[f32; 3]]) -> Option<[f32; 3]> {
+        for &w in &self.weights {
+            if !w.is_finite() {
+                return None;
+            }
+        }
+        for &idx in &self.indices {
+            if idx >= normals.len() {
+                return None;
+            }
+        }
+        for k in 0..3 {
+            if self.weights[k] == 1.0
+                && self.weights[(k + 1) % 3] == 0.0
+                && self.weights[(k + 2) % 3] == 0.0
+            {
+                let v = normals[self.indices[k]];
+                if !v.iter().all(|c| c.is_finite()) {
+                    return None;
+                }
+                let len = (f64::from(v[0]).powi(2)
+                    + f64::from(v[1]).powi(2)
+                    + f64::from(v[2]).powi(2))
+                .sqrt();
+                if !len.is_finite() || len <= 1e-12 {
+                    return None;
+                }
+                return Some(v);
+            }
+        }
+        let mut sum = [0.0f64; 3];
+        for k in 0..3 {
+            let n = normals[self.indices[k]];
+            for j in 0..3 {
+                if !n[j].is_finite() {
+                    return None;
+                }
+                sum[j] += f64::from(n[j]) * self.weights[k];
+            }
+        }
+        let len = (sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2]).sqrt();
+        if !len.is_finite() || len <= 1e-12 {
+            return None;
+        }
+        let out = [
+            (sum[0] / len) as f32,
+            (sum[1] / len) as f32,
+            (sum[2] / len) as f32,
+        ];
+        if out.iter().all(|c| c.is_finite()) {
+            Some(out)
+        } else {
+            None
+        }
+    }
+}
+
+/// Union all connected face components of a multi-shell mesh into one solid (#760).
+///
+/// Returns `mesh.clone()` directly when the mesh already has 0 or 1 connected component.
+pub fn union_components(mesh: &PolyMesh, op_id: u32) -> Result<PolyMesh, String> {
+    let groups = connected_face_groups(mesh);
+    if groups.len() <= 1 {
+        return Ok(mesh.clone());
+    }
+    let mut parts: Vec<PolyMesh> = Vec::with_capacity(groups.len());
+    for g in groups {
+        let mut sub = PolyMesh::new();
+        sub.materials = mesh.materials.clone();
+        sub.smooth_angle_deg = mesh.smooth_angle_deg;
+        sub.weighted_normals = mesh.weighted_normals;
+        sub.surfaces = mesh.surfaces.clone();
+        let mut vmap: Vec<Option<usize>> = vec![None; mesh.verts.len()];
+        for fi in g {
+            let f = &mesh.faces[fi];
+            let mut nf = f.clone();
+            for v_slot in &mut nf.verts {
+                let old_v = *v_slot;
+                let new_v = match vmap[old_v] {
+                    Some(nv) => nv,
+                    None => {
+                        let nv = sub.add_vert(mesh.verts[old_v]);
+                        vmap[old_v] = Some(nv);
+                        nv
+                    }
+                };
+                *v_slot = new_v;
+            }
+            sub.faces.push(nf);
+        }
+        sub.ensure_outward_winding();
+        parts.push(sub);
+    }
+    let mut acc = parts.remove(0);
+    for (i, part) in parts.into_iter().enumerate() {
+        acc = boolean_op(&acc, &part, BoolOp::Union, None, op_id.wrapping_add(i as u32))?;
+    }
+    Ok(acc)
 }
 
 /// Boolean operation returning each output face's originating operand face and retaining
@@ -5661,6 +5841,54 @@ fn refine_analytic_cylinders_for_tool(a: &PolyMesh, b: &PolyMesh) -> Option<Poly
     let b_bb = b.aabb();
     let mut refinements: Vec<(u32, Vec3, Vec3, f64, usize)> = Vec::new();
 
+    // Axial extent, longest circumferential chord and face count of every outer cylinder, in one
+    // pass over the faces: a part with many holes has as many surfaces as it has holes.
+    #[derive(Clone, Copy)]
+    struct Extent {
+        t_min: f64,
+        t_max: f64,
+        max_chord: f64,
+        faces: usize,
+    }
+    let mut extents = vec![
+        Extent {
+            t_min: f64::INFINITY,
+            t_max: f64::NEG_INFINITY,
+            max_chord: 0.0,
+            faces: 0,
+        };
+        a.surfaces.len()
+    ];
+    for f in &a.faces {
+        let Some(sr) = f.surface.filter(|sr| sr.same_sense) else {
+            continue;
+        };
+        let Some(&crate::analytic::AnalyticSurface::Cylinder {
+            origin,
+            axis,
+            radius,
+            ..
+        }) = a.surfaces.get(sr.id as usize)
+        else {
+            continue;
+        };
+        let u = axis.normalized();
+        let ext = &mut extents[sr.id as usize];
+        ext.faces += 1;
+        let n = f.verts.len();
+        for i in 0..n {
+            let p0 = a.verts[f.verts[i]];
+            let p1 = a.verts[f.verts[(i + 1) % n]];
+            let t0 = (p0 - origin).dot(u);
+            let t1 = (p1 - origin).dot(u);
+            ext.t_min = ext.t_min.min(t0);
+            ext.t_max = ext.t_max.max(t0);
+            if (t1 - t0).abs() <= 1e-4 * radius {
+                ext.max_chord = ext.max_chord.max((p1 - p0).len());
+            }
+        }
+    }
+
     for (sid, surf) in a.surfaces.iter().enumerate() {
         let crate::analytic::AnalyticSurface::Cylinder {
             origin,
@@ -5675,32 +5903,13 @@ fn refine_analytic_cylinders_for_tool(a: &PolyMesh, b: &PolyMesh) -> Option<Poly
             continue;
         }
         let u = axis.normalized();
-        let mut t_min = f64::INFINITY;
-        let mut t_max = f64::NEG_INFINITY;
-        let mut max_chord = 0.0_f64;
-        let mut cyl_face_count = 0usize;
-        for f in &a.faces {
-            if f.surface != Some(SurfaceRef::new(sid as u32, true)) {
-                continue;
-            }
-            cyl_face_count += 1;
-            let n = f.verts.len();
-            for i in 0..n {
-                let p0 = a.verts[f.verts[i]];
-                let p1 = a.verts[f.verts[(i + 1) % n]];
-                let t0 = (p0 - origin).dot(u);
-                let t1 = (p1 - origin).dot(u);
-                t_min = t_min.min(t0);
-                t_max = t_max.max(t0);
-                if (t1 - t0).abs() <= 1e-4 * radius {
-                    let chord = (p1 - p0).len();
-                    if chord > max_chord {
-                        max_chord = chord;
-                    }
-                }
-            }
-        }
-        if cyl_face_count < 6 || !(t_max - t_min).is_finite() || t_max <= t_min + 1e-9 {
+        let Extent {
+            t_min,
+            t_max,
+            max_chord,
+            faces,
+        } = extents[sid];
+        if faces < 6 || !(t_max - t_min).is_finite() || t_max <= t_min + 1e-9 {
             continue;
         }
         // Quick AABB reject against the true cylinder envelope.
@@ -6063,13 +6272,10 @@ pub fn diagnose_boolean_pair(a: &PolyMesh, b: &PolyMesh, op: BoolOp) -> Option<S
     Some(format!("coplanar/grazing face at {}; {action}", hits.join(", ")))
 }
 
-/// Pinpoint offending boundary, non-manifold, or flipped-winding edges on a failed mesh with a centroid and fix hint.
-/// Only called on error paths (zero overhead on valid builds).
-pub fn diagnose_bad_edges(mesh: &PolyMesh) -> Option<String> {
-    if mesh.faces.is_empty() || mesh.verts.is_empty() {
-        return None;
-    }
-    let mut half_edges: Vec<(u32, u32, i8, bool)> = Vec::with_capacity(mesh.faces.len() * 3);
+/// Every half-edge as `(low vertex, high vertex, direction, imported face)`, grouped by edge.
+/// Only used to describe failures.
+fn sorted_half_edges(mesh: &PolyMesh) -> Vec<(u32, u32, i8, bool)> {
+    let mut half_edges = Vec::with_capacity(mesh.faces.len() * 3);
     for f in &mesh.faces {
         let n = f.verts.len();
         let imported = f.has_tag("imported");
@@ -6086,10 +6292,20 @@ pub fn diagnose_bad_edges(mesh: &PolyMesh) -> Option<String> {
             }
         }
     }
+    half_edges.sort_unstable_by_key(|&(u, v, _, _)| (u, v));
+    half_edges
+}
+
+/// Pinpoint offending boundary, non-manifold, or flipped-winding edges on a failed mesh with a centroid and fix hint.
+/// Only called on error paths (zero overhead on valid builds).
+pub fn diagnose_bad_edges(mesh: &PolyMesh) -> Option<String> {
+    if mesh.faces.is_empty() || mesh.verts.is_empty() {
+        return None;
+    }
+    let half_edges = sorted_half_edges(mesh);
     if half_edges.is_empty() {
         return None;
     }
-    half_edges.sort_unstable_by_key(|&(u, v, _, _)| (u, v));
 
     let mut sum = Vec3::ZERO;
     let mut bad_bb = Aabb::empty();
@@ -6922,30 +7138,14 @@ fn extract_boolean_failure_hint(
     let mut centroid: Option<Vec3> = None;
     let mut plane: Option<(char, f64)> = None;
     if let Some(mesh) = failed_res {
-        let mut half_edges: Vec<(u32, u32, i8)> = Vec::with_capacity(mesh.faces.len() * 3);
-        for f in &mesh.faces {
-            let n = f.verts.len();
-            for i in 0..n {
-                let u = f.verts[i];
-                let v = f.verts[(i + 1) % n];
-                if u == v || u >= mesh.verts.len() || v >= mesh.verts.len() {
-                    continue;
-                }
-                if u < v {
-                    half_edges.push((u as u32, v as u32, 1));
-                } else {
-                    half_edges.push((v as u32, u as u32, -1));
-                }
-            }
-        }
-        half_edges.sort_unstable_by_key(|&(u, v, _)| (u, v));
+        let half_edges = sorted_half_edges(mesh);
         let mut sum = Vec3::ZERO;
         let mut bad_bb = Aabb::empty();
         let mut bad_count = 0usize;
         let mut i = 0;
         let m = half_edges.len();
         while i < m {
-            let (u, v, _) = half_edges[i];
+            let (u, v, _, _) = half_edges[i];
             let mut j = i + 1;
             let mut dir_sum: i32 = half_edges[i].2 as i32;
             while j < m && half_edges[j].0 == u && half_edges[j].1 == v {
@@ -7092,13 +7292,17 @@ pub fn tool_nudge_warning(events: &[ToolNudge]) -> Option<String> {
         };
         if let Some((ax, coord)) = ev.coplanar_plane {
             message.push_str(&format!(
-                " [coplanar at {ax}={coord:.3}; fix: {action} {ax}={coord:.3} by +{delta:.3}]"
+                " [coplanar at {ax}={coord:.3}; fix: {action} {ax}={coord:.3} by +{delta:.3}, offset the cutter by a small epsilon, or split it]"
             ));
         } else if ev.failure_centroid.is_some() {
             message.push_str(&format!(
-                " [fix: {action} grazing seam by +{delta:.3} or offset seam slightly]"
+                " [fix: {action} grazing seam by +{delta:.3}, offset the cutter by a small epsilon, or split it]"
             ));
         }
+    } else if events.iter().any(|e| e.kind.perturbs_result()) {
+        message.push_str(
+            " [fix: offset the cutter by a small epsilon, extend the cutter past the body, or split it]",
+        );
     }
     Some(message)
 }
@@ -7275,8 +7479,8 @@ fn boolean_batch_owned_certified_inner(
     }
     // Partition tools into bounded, spatially compact pairwise-disjoint batches (keeps 4-hole
     // clusters tight for LocalPatch & root-AABB rejection instead of spanning opposite plate edges).
-    const MAX_BATCH_TOOLS: usize = 4;
-    const MAX_BATCH_FACES: usize = 256;
+    const MAX_BATCH_TOOLS: usize = 32;
+    const MAX_BATCH_FACES: usize = 2048;
     let target_bounds = acc.aabb();
     let target_scale = target_bounds.size().len().max(1e-6);
     let disj_eps = (1e-4_f64).min(1e-4 * target_scale);

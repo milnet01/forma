@@ -17,3 +17,55 @@ pub fn render(scene: &Scene, all: bool, path: &Path, png: &Path) -> Result<(), S
     let image = render_camera_png_bytes(&mesh, &camera).map_err(SceneError::OpFailed)?;
     fs::write(png, image).map_err(|e| SceneError::OpFailed(format!("write {}: {e}", png.display())))
 }
+
+/// Render `frames` equally spaced turntable orbit PNGs (`frame_0000.png` ..) into `out_dir` (#140).
+pub fn render_turntable(
+    scene: &Scene,
+    all: bool,
+    frames: usize,
+    size: usize,
+    out_dir: &Path,
+) -> Result<usize, SceneError> {
+    if frames == 0 || frames > 3600 {
+        return Err(SceneError::OpFailed(format!(
+            "--turntable frames must be in 1..=3600 (got {frames})"
+        )));
+    }
+    let mesh = if all {
+        scene.merged_scene_mesh()?
+    } else {
+        scene.merged_mesh(None)?
+    };
+    let bb = mesh.aabb();
+    if !bb.is_valid() {
+        return Err(SceneError::OpFailed("turntable: scene has empty bounding box".into()));
+    }
+    let center = bb.center();
+    let radius = (bb.size().len() * 0.5).max(1e-3);
+    let dist = radius * 2.8;
+    let elev = 24.0_f64.to_radians();
+    let r_xy = dist * elev.cos();
+    let dz = dist * elev.sin();
+    let dim = size.clamp(64, 2048);
+
+    fs::create_dir_all(out_dir)
+        .map_err(|e| SceneError::OpFailed(format!("create {}: {e}", out_dir.display())))?;
+    for i in 0..frames {
+        let az = std::f64::consts::TAU * (i as f64) / (frames as f64);
+        let (s, c) = az.sin_cos();
+        let cam = Camera {
+            eye: [center.x + r_xy * c, center.y + r_xy * s, center.z + dz],
+            target: [center.x, center.y, center.z],
+            up: [0.0, 0.0, 1.0],
+            width: dim,
+            height: dim,
+            ortho_height: None,
+            fov_y_degrees: Some(35.0),
+        };
+        let png = render_camera_png_bytes(&mesh, &cam).map_err(SceneError::OpFailed)?;
+        let frame_path = out_dir.join(format!("frame_{i:04}.png"));
+        fs::write(&frame_path, png)
+            .map_err(|e| SceneError::OpFailed(format!("write {}: {e}", frame_path.display())))?;
+    }
+    Ok(frames)
+}

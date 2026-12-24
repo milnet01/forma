@@ -24,8 +24,37 @@ use sculta_core::{PolyMesh, Scene, Unit};
 use serde::Serialize;
 use smallvec::SmallVec;
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::io::Read;
+use std::path::Path;
 use std::rc::Rc;
+
+/// Maximum STEP input payload accepted by [`inspect_step_bytes`] and [`import_step_bytes`] (128 MiB).
+/// STEP text is far larger than a mesh of the same part, so the mesh limit does not suit it.
+pub const MAX_STEP_BYTES: usize = 128 * 1024 * 1024;
+/// Maximum STEP Part 21 entities accepted in a single document.
+pub const MAX_STEP_ENTITIES: usize = 2_000_000;
+/// Read a STEP file from disk while enforcing [`MAX_STEP_BYTES`] before buffering it in memory.
+pub fn read_step_file_bounded(path: &Path) -> Result<Vec<u8>> {
+    if let Ok(meta) = std::fs::metadata(path) {
+        if meta.len() > MAX_STEP_BYTES as u64 {
+            return Err(CadError::StepParse(format!(
+                "STEP file '{}' exceeds max size ({MAX_STEP_BYTES} bytes)",
+                path.display()
+            )));
+        }
+    }
+    let file = std::fs::File::open(path)?;
+    let mut bytes = Vec::new();
+    file.take(MAX_STEP_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_STEP_BYTES {
+        return Err(CadError::StepParse(format!(
+            "STEP file '{}' exceeds max size ({MAX_STEP_BYTES} bytes)",
+            path.display()
+        )));
+    }
+    Ok(bytes)
+}
 
 /// RGB color extracted from STEP AP214 `COLOUR_RGB` / `STYLED_ITEM`.
 #[derive(Debug, Clone, Serialize)]
@@ -295,6 +324,11 @@ struct RawEntity {
 
 /// Inspect an ISO 10303-21 STEP file without tessellating geometry.
 pub fn inspect_step_bytes(bytes: &[u8]) -> Result<StepDocumentSummary> {
+    if bytes.len() > MAX_STEP_BYTES {
+        return Err(CadError::StepParse(format!(
+            "STEP input exceeds max size ({MAX_STEP_BYTES} bytes)"
+        )));
+    }
     let text = std::str::from_utf8(bytes)
         .map_err(|e| CadError::StepParse(format!("STEP input is not valid UTF-8: {e}")))?;
     let doc = ParsedStep::parse(text)?;
@@ -304,6 +338,11 @@ pub fn inspect_step_bytes(bytes: &[u8]) -> Result<StepDocumentSummary> {
 /// Import an ISO 10303-21 STEP file into a [`sculta_core::Scene`] with named parts, AP214 colors,
 /// declared model units, and preserved [`AnalyticSurface`] tags.
 pub fn import_step_bytes(bytes: &[u8]) -> Result<StepImportedScene> {
+    if bytes.len() > MAX_STEP_BYTES {
+        return Err(CadError::StepParse(format!(
+            "STEP input exceeds max size ({MAX_STEP_BYTES} bytes)"
+        )));
+    }
     let text = std::str::from_utf8(bytes)
         .map_err(|e| CadError::StepParse(format!("STEP input is not valid UTF-8: {e}")))?;
     let doc = ParsedStep::parse(text)?;
@@ -465,6 +504,11 @@ impl ParsedStep {
                 continue;
             };
             let rhs = rhs.trim();
+            if !entities.contains_key(&id) && entities.len() >= MAX_STEP_ENTITIES {
+                return Err(CadError::StepParse(format!(
+                    "STEP input exceeds max entity budget ({MAX_STEP_ENTITIES})"
+                )));
+            }
             if rhs.starts_with('(') {
                 entities.insert(
                     id,
@@ -749,8 +793,13 @@ impl ParsedStep {
                 continue;
             }
             let mut face_ids = Vec::new();
+            let mut seen_solid_faces: HashSet<usize> = HashSet::new();
             for (shell_id, _) in shells {
-                face_ids.extend(self.shell_faces(shell_id));
+                for fid in self.shell_faces(shell_id) {
+                    if seen_solid_faces.insert(fid) {
+                        face_ids.push(fid);
+                    }
+                }
             }
             let mut surfs: BTreeMap<String, usize> = BTreeMap::new();
             let mut curves: BTreeMap<String, usize> = BTreeMap::new();
@@ -1120,12 +1169,16 @@ impl ParsedStep {
         }
 
         let mut fi_counter = 0u32;
+        let mut seen_shell_faces: HashSet<(usize, bool)> = HashSet::new();
         for &(shell_id, shell_orient) in shells {
             let face_ids = self.shell_faces(shell_id);
             if face_ids.is_empty() {
                 *skipped_faces.entry("CLOSED_SHELL".to_string()).or_insert(0) += 1;
             }
             for &fid in &face_ids {
+                if !seen_shell_faces.insert((fid, shell_orient)) {
+                    continue;
+                }
                 fi_counter += 1;
                 let Some((bounds, surf_id, same_sense)) = self.parse_advanced_face(fid) else {
                     let kind = self
@@ -1449,10 +1502,10 @@ impl ParsedStep {
             return Vec::new();
         };
         let parts = split_top_level(&ent.args);
-        let mut faces = parts.get(1).map(|s| parse_ref_list(s)).unwrap_or_default();
-        let mut seen = BTreeSet::new();
-        faces.retain(|&fid| seen.insert(fid));
-        faces
+        parts
+            .get(1)
+            .map(|s| parse_unique_ref_list(s))
+            .unwrap_or_default()
     }
 
     fn parse_advanced_face(&self, fid: usize) -> Option<ParsedAdvancedFace> {
@@ -1464,7 +1517,7 @@ impl ParsedStep {
         if parts.len() < 4 {
             return None;
         }
-        let bound_refs = parse_ref_list(parts[1]);
+        let bound_refs = parse_unique_ref_list(parts[1]);
         let mut bounds = Vec::with_capacity(bound_refs.len());
         for bid in bound_refs {
             let is_outer = self
@@ -1494,7 +1547,10 @@ impl ParsedStep {
             return Vec::new();
         }
         let lparts = split_top_level(&lent.args);
-        let oe_refs = lparts.get(1).map(|s| parse_ref_list(s)).unwrap_or_default();
+        let oe_refs = lparts
+            .get(1)
+            .map(|s| parse_unique_ref_list(s))
+            .unwrap_or_default();
         let mut edges = Vec::with_capacity(oe_refs.len());
         for oe_id in oe_refs {
             if let Some(oent) = self.entity(oe_id) {
@@ -4490,6 +4546,24 @@ fn parse_ref_list(s: &str) -> Vec<usize> {
         .and_then(|x| x.strip_suffix(')'))
         .unwrap_or(s);
     inner.split(',').filter_map(parse_ref).collect()
+}
+
+/// Stream-deduplicate a STEP `#id` reference list while preserving first-seen order,
+/// preventing repeated references from amplifying work or memory (#911).
+fn parse_unique_ref_list(s: &str) -> Vec<usize> {
+    let inner = s
+        .trim()
+        .strip_prefix('(')
+        .and_then(|x| x.strip_suffix(')'))
+        .unwrap_or(s);
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for id in inner.split(',').filter_map(parse_ref) {
+        if seen.insert(id) {
+            out.push(id);
+        }
+    }
+    out
 }
 
 /// Split a STEP Part 21 `COMPLEX` entity body `( REC1(...) REC2(...) ... )` into a map of

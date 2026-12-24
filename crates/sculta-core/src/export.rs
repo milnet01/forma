@@ -2714,6 +2714,8 @@ fn extract_shell_submesh(mesh: &PolyMesh, face_indices: &[usize]) -> PolyMesh {
     sub.surfaces = mesh.surfaces.clone();
     sub.smooth_angle_deg = mesh.smooth_angle_deg;
     sub.weighted_normals = mesh.weighted_normals;
+    let has_spans = !mesh.smooth_spans().is_empty();
+    let mut sub_spans: Vec<crate::mesh::SmoothSpan> = Vec::new();
     let mut vmap = std::collections::HashMap::new();
     for &fi in face_indices {
         let f = &mesh.faces[fi];
@@ -2727,6 +2729,37 @@ fn extract_shell_submesh(mesh: &PolyMesh, face_indices: &[usize]) -> PolyMesh {
             *vi = mapped;
         }
         sub.faces.push(nf);
+        if has_spans {
+            let (ang, wt) = mesh.face_smooth_policy(fi);
+            if let Some(last) = sub_spans.last_mut() {
+                if crate::mesh::SmoothSpan::same_policy(
+                    (last.smooth_angle_deg, last.weighted_normals),
+                    (ang, wt),
+                ) {
+                    last.face_end = sub.faces.len();
+                } else {
+                    sub_spans.push(crate::mesh::SmoothSpan {
+                        face_end: sub.faces.len(),
+                        smooth_angle_deg: ang,
+                        weighted_normals: wt,
+                    });
+                }
+            } else {
+                sub_spans.push(crate::mesh::SmoothSpan {
+                    face_end: sub.faces.len(),
+                    smooth_angle_deg: ang,
+                    weighted_normals: wt,
+                });
+            }
+        }
+    }
+    if sub_spans.len() == 1 {
+        sub.smooth_angle_deg = sub_spans[0].smooth_angle_deg;
+        sub.weighted_normals = sub_spans[0].weighted_normals;
+    } else if sub_spans.len() > 1 {
+        sub.smooth_angle_deg = sub_spans[0].smooth_angle_deg;
+        sub.weighted_normals = sub_spans[0].weighted_normals;
+        sub.set_smooth_spans(sub_spans);
     }
     sub
 }
@@ -2740,6 +2773,33 @@ fn append_step_solids(
     if mesh.verts.is_empty() || mesh.faces.is_empty() {
         return Ok(Vec::new());
     }
+    // Collapse sub-STEP-precision micro-edges on a temporary copy before lifting or emitting
+    // planar facets so OpenCASCADE and STEP importers never encounter zero-area faces (#358).
+    let char_len = mesh.aabb().size().len().max(1e-6);
+    let min_edge_tol = (char_len * 1e-7).clamp(1e-7, 1e-5);
+    let min_edge_sq = min_edge_tol * min_edge_tol;
+    let has_micro_feature = mesh.faces.iter().enumerate().any(|(fi, f)| {
+        let n = f.verts.len();
+        let short_edge = (0..n).any(|i| {
+            let a = f.verts[i];
+            let b = f.verts[(i + 1) % n];
+            a != b && (mesh.verts[b] - mesh.verts[a]).len_sq() < min_edge_sq
+        });
+        short_edge || mesh.face_area(fi) < min_edge_sq
+    });
+    let cleaned_copy;
+    let mesh = if has_micro_feature {
+        let mut c = mesh.clone();
+        c.weld_and_clean(min_edge_tol);
+        if crate::MeshInvariants::compute(&c).is_valid_solid() && !c.faces.is_empty() {
+            cleaned_copy = c;
+            &cleaned_copy
+        } else {
+            mesh
+        }
+    } else {
+        mesh
+    };
     let shells: Vec<_> = crate::boolean::connected_face_groups(mesh)
         .into_iter()
         .map(|faces| StepShell::new(mesh, faces))
@@ -3571,6 +3631,12 @@ pub fn export_mesh_bytes_with_unit(
         "wrl" => write_wrl_bytes(mesh, true),
         "vox" => write_vox_bytes(mesh, 32),
         "dxf" => write_dxf_mesh_bytes(&[("mesh", mesh)]),
+        "pdf" => crate::render::render_blueprint_pdf_bytes_with_options(
+            mesh,
+            "sculta_part",
+            unit,
+            &crate::render::BlueprintOptions::default(),
+        ),
         "step" | "stp" => write_step_bytes_with_unit(mesh, unit),
         other => Err(unsupported_export_extension(
             "export",
@@ -3896,6 +3962,7 @@ const MESH_FILE_FORMATS: &[&str] = &[
     "wrl",
     "vox",
     "dxf",
+    "pdf",
     "step",
     "stp",
     #[cfg(not(target_arch = "wasm32"))]
@@ -3904,7 +3971,7 @@ const MESH_FILE_FORMATS: &[&str] = &[
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) const SCENE_FILE_FORMATS: &[&str] = &[
     "glb", "gltf", "blend", "obj", "3mf", "stl", "ply", "off", "usda", "usdz", "dae", "amf", "x3d",
-    "wrl", "vox", "dxf", "step", "stp", "png", "svg",
+    "wrl", "vox", "dxf", "pdf", "step", "stp", "png", "svg",
 ];
 
 /// Check a native mesh or scene file extension without opening the output path.

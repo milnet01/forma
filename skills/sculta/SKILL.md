@@ -9,7 +9,7 @@ Pure-Rust headless 3D modeling engine (~1.7 MB native / ~0.8 MB WASM). Evaluates
 
 ## 1. Interface & On-Demand Reference
 
-- **MCP (preferred):** `sculta-mcp` or `npx -y -p sculta-3d sculta-mcp` (`eval`, `inspect`, `tx`, `export`; optional `--log <path>` / `SCULTA_MCP_LOG` JSONL journal). `tools/list` already embeds the compact `Sculta-Pipe` reference. Load advanced topics only when needed: `inspect({ topic: "deform"|"curves"|"uv"|"remesh"|"scene"|"stdlib"|"limits" })`.
+- **MCP (preferred):** `sculta-mcp --root <project-dir>` or `npx -y -p sculta-3d sculta-mcp --root <project-dir>` (`eval`, `inspect`, `tx`, `export`; optional `--log <path>` / `SCULTA_MCP_LOG` JSONL journal; `--root` / `SCULTA_MCP_ROOT` confines file I/O). `tools/list` already embeds the compact `Sculta-Pipe` reference. Load advanced topics only when needed: `inspect({ topic: "deform"|"curves"|"uv"|"remesh"|"scene"|"stdlib"|"limits" })` or MCP `resources/read` (`sculta://spec/...`).
 - **CLI:** `sculta spec`, `sculta spec --topic <name>`, `sculta spec --gbnf`, `sculta lint --json <file>`, `sculta ledger <session.jsonl>`, `sculta convert <in> -o <out>`, or single-shot:
   ```bash
   sculta eval --strict --critique --scene --out scene.glb --render preview.png --draw blueprint.svg < script.sculta
@@ -27,9 +27,9 @@ Pure-Rust headless 3D modeling engine (~1.7 MB native / ~0.8 MB WASM). Evaluates
 
 - **Statements / eval:** `4,096` (`1,024` on `sculta-server`)
 - **Faces / part or prototype:** `200,000` (`subsurf` levels ≤ 4, `icosphere` subdiv 0..5)
-- **Lists / `range()` / `at=[...]` / boolean batches:** `512` items/call (`tools * placements <= 512`), `8,192` total comprehension steps/eval, `1,000,000` values held at once
+- **`range()`:** `2,048` items. **List joins / `at=[...]` / boolean batches:** `512` items/call (`tools * placements <= 512`), `32,768` total comprehension steps/eval, `1,000,000` values held at once
 - **Patterns:** `array()` / `radial()` max `256` copies (`64` overlapping CSG unions) — use `inst(proto, at=[...])` for large repeated counts
-- **Macros & nesting:** `16` call depth, `2,048` calls/eval, `128` parser levels (~63 nested parens/brackets), `16 MiB` string joins
+- **Macros & nesting:** `16` call depth, `8,192` calls/eval, `128` parser levels (~63 nested parens/brackets), `16 MiB` string joins
 
 Run `sculta spec --topic limits` or `inspect({ topic: "limits" })` for full segment/import caps, and see `docs/reference/language-and-formats.md` for complete reference details.
 

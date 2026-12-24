@@ -2,37 +2,16 @@
 
 ## Reporting a Vulnerability
 
-Please report security vulnerabilities privately through GitHub's private vulnerability reporting:
+Please **do not** open a public GitHub issue for security vulnerabilities.
 
-- **Report privately:** <https://github.com/wrong-nebula/sculta/security/advisories/new>
+Instead, report vulnerabilities privately through GitHub's Private Vulnerability Reporting:
+1. Open the repository's **Security** tab on GitHub (`https://github.com/wrong-nebula/sculta/security/advisories/new`).
+2. Describe the affected component (`sculta` CLI, `sculta-mcp`, `sculta-server`, `sculta-cad`, `sculta-print`, or the `sculta-3d` npm/WASM package), reproduction steps, and potential impact.
 
-Do **not** open a public GitHub issue for security vulnerabilities.
+We will acknowledge reports and coordinate a fix before public disclosure.
 
-### What to Include
+## Hardening Defaults for Agents & Servers
 
-- Affected Sculta version or commit SHA (and whether native CLI, MCP server, HTTP server, or `sculta-3d` npm/WASM)
-- Minimal reproduction steps (script, input mesh/file, or command)
-- Observed impact and expected behavior
-- Optional suggested fix or mitigation
-
-### Scope
-
-Security reports are in scope for:
-
-- Core workspace crates (`sculta-core`, `sculta-lang`, `sculta-cli`, `sculta-mcp`, `sculta-wasm`, `sculta-server`) and optional crates (`sculta-cad`, `sculta-print`)
-- The `sculta-3d` npm package and bundled `wasm/sculta.wasm`
-- Release binaries, installer scripts (`scripts/install.sh`, `scripts/install.ps1`), and offline sandbox bundles
-
-Examples of security-relevant findings include `--root` filesystem escapes, crafted-input panics or memory-safety bugs, unbounded attacker-controlled allocations (DoS) in parsers/importers or `sculta-server`, and integrity or supply-chain issues.
-
----
-
-## Official Distribution Channels
-
-The **only** official sources for Sculta binaries, packages, and source code are:
-
-- **GitHub repository & Releases:** <https://github.com/wrong-nebula/sculta> and <https://github.com/wrong-nebula/sculta/releases> (with published SHA-256 checksums)
-- **npm package:** [`sculta-3d`](https://www.npmjs.com/package/sculta-3d)
-
-> [!WARNING]
-> Websites outside `github.com/wrong-nebula/sculta` and `npmjs.com/package/sculta-3d` that advertise Sculta downloads — including **`sculta.cc`** — are **not affiliated** with the Sculta project. Do not download or run executables from third-party sites. Always verify release archives against the SHA-256 checksums published on GitHub Releases (the official `scripts/install.sh` and `scripts/install.ps1` installers do this automatically).
+- **MCP file-access confinement:** Start `sculta-mcp` (native or `npx -y -p sculta-3d sculta-mcp`), `sculta-cad --mcp`, and `sculta-print --mcp` with `--root <project-dir>` (repeatable) or `SCULTA_MCP_ROOT=<dir>` whenever an agent may process untrusted inputs.
+- **CLI filesystem sandboxing:** Pass `--no-fs` (or `--fs-root <dir>`) when evaluating untrusted scripts via `sculta eval`.
+- **Release verification:** Static release archives ship with `.sha256` checksums, and npm releases are published with `--provenance` attestations from GitHub Actions.

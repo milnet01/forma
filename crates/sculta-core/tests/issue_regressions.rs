@@ -939,14 +939,14 @@ fn inset_that_cannot_fit_or_is_not_positive_is_an_error() {
 fn text3d_names_unsupported_characters() {
     use sculta_core::primitives::make_text_3d;
     assert!(make_text_3d("Acao 12-3.4_5:6", 0.5, 0.1, 1).is_ok());
-    let err = make_text_3d("A\u{e7}\u{e3}o \u{f1} \u{20ac}", 0.5, 0.1, 1).unwrap_err();
+    // Latin-1 accented letters and common ASCII punctuation are supported (#760).
+    assert!(make_text_3d("A\u{e7}\u{e3}o \u{f1} A!B", 0.5, 0.1, 1).is_ok());
+    // Truly unsupported symbols/scripts (e.g. currency, Cyrillic, CJK) are named in the error.
+    let err = make_text_3d("A \u{20ac} \u{0416} \u{4e2d}", 0.5, 0.1, 1).unwrap_err();
     assert!(err.starts_with("text3d: unsupported character"), "{err}");
-    for c in ["\u{e7}", "\u{e3}", "\u{f1}", "\u{20ac}"] {
+    for c in ["\u{20ac}", "\u{0416}", "\u{4e2d}"] {
         assert!(err.contains(c), "error must list {c}: {err}");
     }
-    assert!(make_text_3d("A!B", 0.5, 0.1, 1)
-        .unwrap_err()
-        .contains("'!'"));
     assert!(make_text_3d("AB", f64::NAN, 0.1, 1).is_err());
     assert!(make_text_3d("AB", 0.5, f64::INFINITY, 1).is_err());
 }

@@ -4,6 +4,7 @@
 //! Zero external crates; populates `Face::uvs` directly for non-overlapping `[0, 1]^2`
 //! game-engine / baking-ready `TEXCOORD_0` export in glTF 2.0.
 
+use crate::sorting::SharedSort as _;
 use crate::analytic::{ortho_ref_dir, AnalyticSurface};
 use crate::math::Vec3;
 use crate::mesh::{edge_key, EdgeAdjacency, PolyMesh};
@@ -135,7 +136,7 @@ fn segment_charts(
 
     // Seed flood-fill from largest-area faces first so major surfaces claim coherent charts
     let mut seed_order: Vec<usize> = (0..nf).filter(|&fi| !is_claimed(fi)).collect();
-    seed_order.sort_by(|&a, &b| face_a[b].total_cmp(&face_a[a]).then_with(|| a.cmp(&b)));
+    seed_order.sort_shared_by(|&a, &b| face_a[b].total_cmp(&face_a[a]).then_with(|| a.cmp(&b)));
 
     let mut face_chart = vec![usize::MAX; nf];
     let mut raw_charts: Vec<Vec<usize>> = Vec::new();
@@ -499,7 +500,7 @@ fn solve_chart_lscm(mesh: &PolyMesh, faces: &[usize]) -> Chart {
             init_uv[pin0] = p0_uv;
             init_uv[pin1] = p1_uv;
 
-            let mut triplets: Vec<(u32, u32, f64)> = Vec::with_capacity(tris.len() * 32 + nf_dof);
+            let mut triplets: Vec<(u32, u32, f64)> = Vec::with_capacity(tris.len() * 72 + nf_dof);
             let mut atb = vec![0.0f64; nf_dof];
 
             for &[i0, i1, i2] in &tris {
@@ -559,30 +560,54 @@ fn solve_chart_lscm(mesh: &PolyMesh, faces: &[usize]) -> Chart {
             for r in 0..nf_dof {
                 triplets.push((r as u32, r as u32, 1e-9));
             }
-            // Stable sort preserves exact triangle accumulation order for every `(row, col)` entry.
-            triplets.sort_by_key(|&(r, c, _)| ((r as u64) << 32) | (c as u64));
+            // Bucket by row, keeping triangle order inside each row, then accumulate columns through
+            // a dense scratch: every `(row, col)` sum adds its terms in exact triangle order.
+            let mut fill = vec![0usize; nf_dof + 1];
+            for &(r, _, _) in &triplets {
+                fill[r as usize + 1] += 1;
+            }
+            for r in 0..nf_dof {
+                fill[r + 1] += fill[r];
+            }
+            let row_start = fill.clone();
+            let mut by_row: Vec<(u32, f64)> = vec![(0, 0.0); triplets.len()];
+            for &(r, c, v) in &triplets {
+                let slot = &mut fill[r as usize];
+                by_row[*slot] = (c, v);
+                *slot += 1;
+            }
+            drop(triplets);
 
             let mut inv_diag = vec![1.0f64; nf_dof];
             let mut row_ptr = vec![0usize; nf_dof + 1];
             let mut col_idx = Vec::with_capacity(nf_dof * 8);
             let mut row_val = Vec::with_capacity(nf_dof * 8);
-            let mut ti = 0usize;
-            while ti < triplets.len() {
-                let (r, c, mut sum) = triplets[ti];
-                ti += 1;
-                while ti < triplets.len() && triplets[ti].0 == r && triplets[ti].1 == c {
-                    sum += triplets[ti].2;
-                    ti += 1;
-                }
-                if r == c {
-                    inv_diag[r as usize] = 1.0 / sum;
-                }
-                col_idx.push(c as usize);
-                row_val.push(sum);
-                row_ptr[r as usize + 1] += 1;
-            }
+            // `acc[c]` is valid for the current row only when `acc_row[c] == r`.
+            let mut acc = vec![0.0f64; nf_dof];
+            let mut acc_row = vec![u32::MAX; nf_dof];
+            let mut row_cols: Vec<u32> = Vec::with_capacity(64);
             for r in 0..nf_dof {
-                row_ptr[r + 1] += row_ptr[r];
+                row_cols.clear();
+                for &(c, v) in &by_row[row_start[r]..row_start[r + 1]] {
+                    let ci = c as usize;
+                    if acc_row[ci] == r as u32 {
+                        acc[ci] += v;
+                    } else {
+                        acc_row[ci] = r as u32;
+                        acc[ci] = v;
+                        row_cols.push(c);
+                    }
+                }
+                row_cols.sort_unstable();
+                for &c in &row_cols {
+                    let sum = acc[c as usize];
+                    if c as usize == r {
+                        inv_diag[r] = 1.0 / sum;
+                    }
+                    col_idx.push(c);
+                    row_val.push(sum);
+                }
+                row_ptr[r + 1] = col_idx.len();
             }
             let mut x = vec![0.0f64; nf_dof];
             for (fi, &vi) in free_verts.iter().enumerate() {
@@ -591,12 +616,12 @@ fn solve_chart_lscm(mesh: &PolyMesh, faces: &[usize]) -> Chart {
             }
             let mut ap = vec![0.0f64; nf_dof];
             let matvec_into = |v: &[f64], y: &mut [f64]| {
-                for r in 0..nf_dof {
+                for (out, w) in y.iter_mut().zip(row_ptr.windows(2)) {
                     let mut s = 0.0;
-                    for idx in row_ptr[r]..row_ptr[r + 1] {
-                        s += row_val[idx] * v[col_idx[idx]];
+                    for (&a, &c) in row_val[w[0]..w[1]].iter().zip(&col_idx[w[0]..w[1]]) {
+                        s += a * v[c as usize];
                     }
-                    y[r] = s;
+                    *out = s;
                 }
             };
 
@@ -700,7 +725,7 @@ fn orient_and_normalize_chart(
     bad_tris: usize,
 ) -> Chart {
     let mut pts: Vec<[f64; 2]> = uvs.clone();
-    pts.sort_by(|a, b| a[0].total_cmp(&b[0]).then_with(|| a[1].total_cmp(&b[1])));
+    pts.sort_shared_by(|a, b| a[0].total_cmp(&b[0]).then_with(|| a[1].total_cmp(&b[1])));
     pts.dedup_by(|a, b| (a[0] - b[0]).abs() < 1e-11 && (a[1] - b[1]).abs() < 1e-11);
     let cross2 = |o: [f64; 2], a: [f64; 2], b: [f64; 2]| -> f64 {
         (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
@@ -1962,7 +1987,7 @@ fn try_unwrap_quad_grid_component(
 
     if corners.len() == 4 {
         // Case A: Open `R x C` curved quad sheet
-        corners.sort_by_key(|&h| (he_orig(h), he_dest(h)));
+        corners.sort_shared_by_key(|&h| (he_orig(h), he_dest(h)));
         let h00 = corners[0];
         let mut row0 = Vec::new();
         let mut cur = Some(h00);
@@ -2486,22 +2511,22 @@ fn try_pack_single(
 fn try_pack_maxrects(sizes: &[(f64, f64)], bin: f64, pad: f64, policy: &UvPolicy) -> Option<Vec<(f64, f64, bool)>> {
     let n = sizes.len();
     let mut ord_max: Vec<usize> = (0..n).collect();
-    ord_max.sort_by(|&a, &b| {
+    ord_max.sort_shared_by(|&a, &b| {
         sizes[b].0.max(sizes[b].1).total_cmp(&sizes[a].0.max(sizes[a].1))
             .then_with(|| (sizes[b].0 * sizes[b].1).total_cmp(&(sizes[a].0 * sizes[a].1)))
     });
     let mut ord_area: Vec<usize> = (0..n).collect();
-    ord_area.sort_by(|&a, &b| (sizes[b].0 * sizes[b].1).total_cmp(&(sizes[a].0 * sizes[a].1)));
+    ord_area.sort_shared_by(|&a, &b| (sizes[b].0 * sizes[b].1).total_cmp(&(sizes[a].0 * sizes[a].1)));
     let mut ord_perim: Vec<usize> = (0..n).collect();
-    ord_perim.sort_by(|&a, &b| (sizes[b].0 + sizes[b].1).total_cmp(&(sizes[a].0 + sizes[a].1)));
+    ord_perim.sort_shared_by(|&a, &b| (sizes[b].0 + sizes[b].1).total_cmp(&(sizes[a].0 + sizes[a].1)));
 
     let mut ord_diff: Vec<usize> = (0..n).collect();
-    ord_diff.sort_by(|&a, &b| {
+    ord_diff.sort_shared_by(|&a, &b| {
         (sizes[b].0 - sizes[b].1).abs().total_cmp(&(sizes[a].0 - sizes[a].1).abs())
             .then_with(|| (sizes[b].0 * sizes[b].1).total_cmp(&(sizes[a].0 * sizes[a].1)))
     });
     let mut ord_min: Vec<usize> = (0..n).collect();
-    ord_min.sort_by(|&a, &b| {
+    ord_min.sort_shared_by(|&a, &b| {
         sizes[b]
             .0
             .min(sizes[b].1)
@@ -2514,7 +2539,7 @@ fn try_pack_maxrects(sizes: &[(f64, f64)], bin: f64, pad: f64, policy: &UvPolicy
             })
     });
     let mut ord_ratio: Vec<usize> = (0..n).collect();
-    ord_ratio.sort_by(|&a, &b| {
+    ord_ratio.sort_shared_by(|&a, &b| {
         let ra = sizes[a].0.max(sizes[a].1) / sizes[a].0.min(sizes[a].1).max(1e-6);
         let rb = sizes[b].0.max(sizes[b].1) / sizes[b].0.min(sizes[b].1).max(1e-6);
         rb.total_cmp(&ra).then_with(|| (sizes[b].0 * sizes[b].1).total_cmp(&(sizes[a].0 * sizes[a].1)))
@@ -2970,7 +2995,7 @@ fn unwrap_lscm_inner(
             let mut best_children: Option<(f64, Vec<Vec<usize>>)> = None;
             let split_pad_weight: f64 = 0.0050;
             let mut cands = generate_cut_candidates(&ch, &prep.face_a, ch_bb, area3, fill, depth, min_child_faces);
-            cands.sort_by_key(|a| std::cmp::Reverse(a.score));
+            cands.sort_shared_by_key(|a| std::cmp::Reverse(a.score));
 
             let eval_limit = if oracle_out.is_some() { cands.len() } else { cands.len().min(3) };
             let mut oracle_cands = if oracle_out.is_some() {
@@ -3279,4 +3304,261 @@ fn unwrap_lscm_inner(
         inverted_tris,
         texel_cv,
     })
+}
+
+/// Partition mesh faces into UV islands for an existing per-corner UV layer and explicit seam flags (#905).
+///
+/// `uv` and `cut` are flat per-corner slices (length equal to the sum of `face.verts.len()` over
+/// `mesh.faces`). Each `cut[corner]` marks the outgoing half-edge from that corner as an explicit
+/// seam. Two faces sharing an opposite half-edge belong to the same island only when neither side
+/// marks the shared edge as `cut` and both shared endpoints have identical finite `f32` UV samples.
+///
+/// Rejects mismatched slice lengths, non-finite UVs, degenerate polygons, out-of-range vertex
+/// indices, and duplicate directed half-edges (such as a reversed face sharing the same directed edge).
+pub fn indexed_islands(
+    mesh: &PolyMesh,
+    uv: &[[f32; 2]],
+    cut: &[bool],
+) -> Result<Vec<Vec<usize>>, String> {
+    let nf = mesh.faces.len();
+    let nv = mesh.verts.len();
+    let total_corners: usize = mesh.faces.iter().map(|f| f.verts.len()).sum();
+    if uv.len() != total_corners {
+        return Err(format!(
+            "indexed_islands: expected {total_corners} UV corners, got {}",
+            uv.len()
+        ));
+    }
+    if cut.len() != total_corners {
+        return Err(format!(
+            "indexed_islands: expected {total_corners} cut flags, got {}",
+            cut.len()
+        ));
+    }
+    for (ci, &[u, v]) in uv.iter().enumerate() {
+        if !u.is_finite() || !v.is_finite() {
+            return Err(format!("indexed_islands: non-finite UV at corner {ci}"));
+        }
+    }
+
+    // Map directed half-edge (a, b) -> (face_idx, uv_a, uv_b, cut_flag).
+    type IslandHalfEdge = (usize, [f32; 2], [f32; 2], bool);
+    let mut half_edges: HashMap<(usize, usize), IslandHalfEdge> =
+        HashMap::with_capacity(total_corners);
+    let mut corner_offset = 0usize;
+    for (fi, f) in mesh.faces.iter().enumerate() {
+        let n = f.verts.len();
+        if n < 3 {
+            return Err(format!(
+                "indexed_islands: face {fi} has fewer than 3 vertices"
+            ));
+        }
+        for i in 0..n {
+            let a = f.verts[i];
+            let b = f.verts[(i + 1) % n];
+            if a >= nv || b >= nv {
+                return Err(format!(
+                    "indexed_islands: vertex index out of range on face {fi}"
+                ));
+            }
+            if a == b {
+                return Err(format!("indexed_islands: degenerate edge on face {fi}"));
+            }
+            // Reject duplicate vertices within a single simple polygon.
+            if f.verts[i + 1..].contains(&a) {
+                return Err(format!(
+                    "indexed_islands: repeated vertex {a} in face {fi}"
+                ));
+            }
+            let ca = corner_offset + i;
+            let cb = corner_offset + (i + 1) % n;
+            if half_edges.insert((a, b), (fi, uv[ca], uv[cb], cut[ca])).is_some() {
+                return Err(format!(
+                    "indexed_islands: duplicate directed edge ({a}, {b})"
+                ));
+            }
+        }
+        corner_offset += n;
+    }
+
+    let mut face_nbrs: Vec<Vec<usize>> = vec![Vec::new(); nf];
+    for (&(a, b), &(f1, uv1_a, uv1_b, cut1)) in &half_edges {
+        if a > b {
+            continue;
+        }
+        if let Some(&(f2, uv2_b, uv2_a, cut2)) = half_edges.get(&(b, a)) {
+            if f1 != f2 && !cut1 && !cut2 && uv1_a == uv2_a && uv1_b == uv2_b {
+                face_nbrs[f1].push(f2);
+                face_nbrs[f2].push(f1);
+            }
+        }
+    }
+    for nbrs in &mut face_nbrs {
+        nbrs.sort_unstable();
+        nbrs.dedup();
+    }
+
+    let mut seen = vec![false; nf];
+    let mut islands = Vec::new();
+    let mut q = VecDeque::new();
+    for start in 0..nf {
+        if seen[start] {
+            continue;
+        }
+        seen[start] = true;
+        q.push_back(start);
+        let mut comp = Vec::new();
+        while let Some(fi) = q.pop_front() {
+            comp.push(fi);
+            for &nb in &face_nbrs[fi] {
+                if !seen[nb] {
+                    seen[nb] = true;
+                    q.push_back(nb);
+                }
+            }
+        }
+        comp.sort_unstable();
+        islands.push(comp);
+    }
+    Ok(islands)
+}
+
+/// Apply world-scale box / triplanar UV projection (#67).
+/// Projects each face onto its dominant world axis plane (`XY`, `YZ`, or `XZ`) scaled by `scale`
+/// (`scale=1.0` => 1 UV unit per model unit; Z stays vertical on side walls so horizontal courses align).
+pub fn box_uv_project(mesh: &mut PolyMesh, scale: f64) -> Result<(), String> {
+    box_uv_project_rect(mesh, scale, None)
+}
+
+/// Like [`box_uv_project`], optionally remapping each face's projected UVs into a `[u0, v0, u1, v1]`
+/// texture-atlas sub-rectangle (#167).
+pub fn box_uv_project_rect(
+    mesh: &mut PolyMesh,
+    scale: f64,
+    atlas_rect: Option<[f64; 4]>,
+) -> Result<(), String> {
+    box_uv_project_ex(mesh, scale, None, atlas_rect)
+}
+
+/// Box-project UVs with optional grain `axis` (`'x' | 'y' | 'z'`) and optional atlas sub-rectangle
+/// `rect=(u0, v0, u1, v1)` (#167).
+///
+/// When `axis` is provided together with `rect`, faces running along the grain axis map cross-grain
+/// U into `[u0, u1]` while keeping V in world units (`coord * scale`) so tiling strips inside a
+/// texture atlas (e.g. wood boards) never stretch along their length.
+pub fn box_uv_project_ex(
+    mesh: &mut PolyMesh,
+    scale: f64,
+    axis: Option<char>,
+    atlas_rect: Option<[f64; 4]>,
+) -> Result<(), String> {
+    if !scale.is_finite() || scale <= 0.0 {
+        return Err(format!("box_uv: scale must be finite and > 0 (got {scale})"));
+    }
+    if let Some(ax) = axis {
+        if !matches!(ax.to_ascii_lowercase(), 'x' | 'y' | 'z') {
+            return Err(format!("box_uv: axis must be x, y, or z (got '{ax}')"));
+        }
+    }
+    if let Some([u0, v0, u1, v1]) = atlas_rect {
+        if ![u0, v0, u1, v1].iter().all(|v| v.is_finite()) || u1 <= u0 || v1 <= v0 {
+            return Err("box_uv: rect=(u0, v0, u1, v1) must be finite with u1 > u0 and v1 > v0".into());
+        }
+    }
+    if mesh.faces.is_empty() {
+        return Err("box_uv: empty mesh".into());
+    }
+    let grain = axis.map(|c| c.to_ascii_lowercase());
+    let verts = &mesh.verts;
+    for f in &mut mesh.faces {
+        let n = f.verts.len();
+        if n < 3 {
+            continue;
+        }
+        // Compute face normal via Newell's method for robust non-triangular planar polygons.
+        let mut norm = Vec3::ZERO;
+        for i in 0..n {
+            let a = verts[f.verts[i]];
+            let b = verts[f.verts[(i + 1) % n]];
+            norm.x += (a.y - b.y) * (a.z + b.z);
+            norm.y += (a.z - b.z) * (a.x + b.x);
+            norm.z += (a.x - b.x) * (a.y + b.y);
+        }
+        let ax = norm.x.abs();
+        let ay = norm.y.abs();
+        let az = norm.z.abs();
+        let mut raw_uvs: Vec<(f64, f64)> = Vec::with_capacity(n);
+        let mut is_grain_face = false;
+        if let Some(g) = grain {
+            let dom_along_grain = match g {
+                'x' => ax >= ay && ax >= az,
+                'y' => ay >= ax && ay >= az,
+                _ => az >= ax && az >= ay,
+            };
+            if !dom_along_grain {
+                is_grain_face = true;
+                for &vi in &f.verts {
+                    let p = verts[vi];
+                    let (u_c, v_c) = match g {
+                        'x' => (if az >= ay { p.y } else { p.z }, p.x),
+                        'y' => (if az >= ax { p.x } else { p.z }, p.y),
+                        _ => (if ax >= ay { p.y } else { p.x }, p.z),
+                    };
+                    raw_uvs.push((u_c * scale, v_c * scale));
+                }
+            }
+        }
+        if raw_uvs.is_empty() {
+            for &vi in &f.verts {
+                let p = verts[vi];
+                let (u, v) = if az >= ax && az >= ay {
+                    if norm.z >= 0.0 {
+                        (p.x * scale, p.y * scale)
+                    } else {
+                        (-p.x * scale, p.y * scale)
+                    }
+                } else if ax >= ay {
+                    if norm.x >= 0.0 {
+                        (p.y * scale, p.z * scale)
+                    } else {
+                        (-p.y * scale, p.z * scale)
+                    }
+                } else if norm.y >= 0.0 {
+                    (-p.x * scale, p.z * scale)
+                } else {
+                    (p.x * scale, p.z * scale)
+                };
+                raw_uvs.push((u, v));
+            }
+        }
+        let mut uvs = Vec::with_capacity(n);
+        if let Some([u0, v0, u1, v1]) = atlas_rect {
+            let (mut min_u, mut max_u) = (f64::INFINITY, f64::NEG_INFINITY);
+            let (mut min_v, mut max_v) = (f64::INFINITY, f64::NEG_INFINITY);
+            for &(u, v) in &raw_uvs {
+                min_u = min_u.min(u);
+                max_u = max_u.max(u);
+                min_v = min_v.min(v);
+                max_v = max_v.max(v);
+            }
+            let du = (max_u - min_u).max(1e-9);
+            let dv = (max_v - min_v).max(1e-9);
+            for (u, v) in raw_uvs {
+                let nu = u0 + ((u - min_u) / du) * (u1 - u0);
+                let nv = if is_grain_face {
+                    // Preserve world-scale tiling along the grain axis!
+                    v0 + v
+                } else {
+                    v0 + ((v - min_v) / dv) * (v1 - v0)
+                };
+                uvs.push([nu as f32, nv as f32]);
+            }
+        } else {
+            for (u, v) in raw_uvs {
+                uvs.push([u as f32, v as f32]);
+            }
+        }
+        f.uvs = uvs;
+    }
+    Ok(())
 }

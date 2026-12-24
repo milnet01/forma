@@ -18,6 +18,151 @@ const VERSION = JSON.parse(
   readFileSync(new URL("../package.json", import.meta.url), "utf-8")
 ).version;
 
+const SPEC_RESOURCE_TOPICS = [
+  ["deform", "Deform, solidify, noise displacement, and smooth SDF booleans"],
+  ["curves", "2D sketches, 2D booleans, bezier/NURBS paths, and sweeps"],
+  ["uv", "Smooth normals, MikkTSpace/radial tangents, LSCM UVs, and vcolor"],
+  ["normals", "Smooth normals, tangents, UVs, and vertex color baking"],
+  ["remesh", "Voxel remesh, topology repair, plane bisect, and asset load"],
+  ["scene", "Multi-part hierarchy, assertions, lint intents, and instancing"],
+];
+
+function buildPromptsList() {
+  return [
+    {
+      name: "print-ready-part",
+      description:
+        "Design and verify a watertight 3D-printable part in mm with wall-thickness, lint, and .3mf/.png output.",
+      arguments: [
+        { name: "part", description: "Optional part description or name", required: false },
+      ],
+    },
+    {
+      name: "visual-review",
+      description:
+        "Inspect geometry invariants/features and render multi-angle quad, iso, and cutaway section previews.",
+      arguments: [{ name: "part", description: "Optional target part name", required: false }],
+    },
+    {
+      name: "assembly-check",
+      description:
+        "Verify a multi-part assembly with clearance/grounded/connected assertions, full lint, and scene export.",
+      arguments: [
+        { name: "parts", description: "Optional comma-separated part names", required: false },
+      ],
+    },
+  ];
+}
+
+function getPrompt(name, args) {
+  const target = (key, fallback) => {
+    const v = args && typeof args[key] === "string" ? args[key].trim() : "";
+    return v.length > 0 ? v : fallback;
+  };
+  if (name === "print-ready-part") {
+    const part = target("part", "the target part");
+    return {
+      ok: true,
+      result: {
+        description: "Build and verify a 3D-printable part in millimetres",
+        messages: [
+          {
+            role: "user",
+            content: {
+              type: "text",
+              text: `Design ${part} in Sculta-Pipe using units("mm"). Enforce strict=true, verify WT=ok NM=0 B=0 and wall thickness via inspect(part=..., lint=true), and export both a studio preview PNG and a .3mf file in one eval(out=[...]) call.`,
+            },
+          },
+        ],
+      },
+    };
+  }
+  if (name === "visual-review") {
+    const part = target("part", "the current scene");
+    return {
+      ok: true,
+      result: {
+        description: "Render diagnostic views and inspect invariants/features",
+        messages: [
+          {
+            role: "user",
+            content: {
+              type: "text",
+              text: `Inspect ${part} with inspect(lint=true), render a quad shaded preview and a section cutaway (mode="section") via export(paths=[...]), and verify dimensions, features, and visual symmetry before final export.`,
+            },
+          },
+        ],
+      },
+    };
+  }
+  if (name === "assembly-check") {
+    const parts = target("parts", "all named parts");
+    return {
+      ok: true,
+      result: {
+        description: "Audit multi-part assembly contacts, clearances, and scene export",
+        messages: [
+          {
+            role: "user",
+            content: {
+              type: "text",
+              text: `Verify ${parts} as a multi-part assembly: check grounded(), connected(), and clearance() assertions, run inspect(lint=true) to confirm zero unintended PART_INTERSECTION or GRAZING_GAP findings, and export/render with scene=true.`,
+            },
+          },
+        ],
+      },
+    };
+  }
+  return {
+    ok: false,
+    message: `unknown prompt '${name}' (valid: print-ready-part, visual-review, assembly-check)`,
+  };
+}
+
+function buildResourcesList() {
+  return [
+    {
+      uri: "sculta://spec",
+      name: "Sculta-Pipe compact specification",
+      description: "Compact zero-shot Sculta-Pipe language reference",
+      mimeType: "text/plain",
+    },
+    ...SPEC_RESOURCE_TOPICS.map(([topic, description]) => ({
+      uri: `sculta://spec/${topic}`,
+      name: `Sculta-Pipe topic: ${topic}`,
+      description,
+      mimeType: "text/plain",
+    })),
+  ];
+}
+
+function readResource(uri, specPipe, engine) {
+  if (uri === "sculta://spec") {
+    return {
+      ok: true,
+      result: {
+        contents: [{ uri, mimeType: "text/plain", text: specPipe }],
+      },
+    };
+  }
+  if (typeof uri === "string" && uri.startsWith("sculta://spec/")) {
+    const topic = uri.slice("sculta://spec/".length);
+    if (SPEC_RESOURCE_TOPICS.some(([t]) => t === topic)) {
+      return {
+        ok: true,
+        result: {
+          contents: [{ uri, mimeType: "text/plain", text: engine.specTopic(topic) }],
+        },
+      };
+    }
+  }
+  const valid = ["sculta://spec", ...SPEC_RESOURCE_TOPICS.map(([t]) => `sculta://spec/${t}`)];
+  return {
+    ok: false,
+    message: `unknown resource URI '${uri}' (valid: ${valid.join(", ")})`,
+  };
+}
+
 function buildToolsSchema(specPipe) {
   return [
     {
@@ -732,7 +877,7 @@ async function runServer() {
         id,
         result: {
           protocolVersion: "2024-11-05",
-          capabilities: { tools: {} },
+          capabilities: { tools: {}, prompts: {}, resources: {} },
           serverInfo: { name: "sculta-mcp", version: VERSION },
         },
       });
@@ -740,6 +885,26 @@ async function runServer() {
       send({ jsonrpc: "2.0", id, result: {} });
     } else if (method === "tools/list") {
       send({ jsonrpc: "2.0", id, result: { tools } });
+    } else if (method === "prompts/list") {
+      send({ jsonrpc: "2.0", id, result: { prompts: buildPromptsList() } });
+    } else if (method === "prompts/get") {
+      const name = typeof req.params?.name === "string" ? req.params.name : "";
+      const got = getPrompt(name, req.params?.arguments ?? {});
+      if (got.ok) {
+        send({ jsonrpc: "2.0", id, result: got.result });
+      } else {
+        send({ jsonrpc: "2.0", id, error: { code: -32602, message: got.message } });
+      }
+    } else if (method === "resources/list") {
+      send({ jsonrpc: "2.0", id, result: { resources: buildResourcesList() } });
+    } else if (method === "resources/read") {
+      const uri = typeof req.params?.uri === "string" ? req.params.uri : "";
+      const read = readResource(uri, specPipe, engine);
+      if (read.ok) {
+        send({ jsonrpc: "2.0", id, result: read.result });
+      } else {
+        send({ jsonrpc: "2.0", id, error: { code: -32602, message: read.message } });
+      }
     } else if (method === "tools/call") {
       const name = req.params?.name ?? "";
       const args = req.params?.arguments ?? {};

@@ -401,15 +401,29 @@ pub extern "C" fn sculta_session_sync_status(id: u32) -> u32 {
 /// Run deterministic Layer A craftsmanship lint + pairwise contact graph; returns JSON report with `text`.
 #[no_mangle]
 pub extern "C" fn sculta_session_lint(id: u32, include_raw_box: u32) -> u32 {
+    sculta_session_lint_profile(id, include_raw_box, 0)
+}
+
+/// Like [`sculta_session_lint`], with lint profile code (`0` = general, `1` = mechanical, `2` = print) (#859).
+#[no_mangle]
+pub extern "C" fn sculta_session_lint_profile(id: u32, include_raw_box: u32, profile: u32) -> u32 {
     STATE.with(|st| {
         let mut s = st.borrow_mut();
         let Some(scene) = s.sessions.get(&id) else {
             return s.set_err(format!("invalid session id {id}"));
         };
-        let opts = sculta_core::LintOptions {
-            include_raw_box: include_raw_box != 0,
-            ..Default::default()
+        let lint_profile = match profile {
+            0 => sculta_core::LintProfile::General,
+            1 => sculta_core::LintProfile::Mechanical,
+            2 => sculta_core::LintProfile::Print,
+            other => {
+                return s.set_err(format!(
+                    "unknown lint profile code {other} (expected 0=general, 1=mechanical, 2=print)"
+                ));
+            }
         };
+        let mut opts = sculta_core::LintOptions::for_profile(lint_profile);
+        opts.include_raw_box = include_raw_box != 0;
         let rep = scene.lint(opts);
         let payload = json!({
             "clean": rep.clean,

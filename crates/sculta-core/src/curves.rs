@@ -3,6 +3,7 @@
 //! - 2D polygon extrusion with arbitrary inner holes (mutual-visibility bridge + ear-clipping)
 //! - Variable-scale & twist 3D rail sweep (`make_sweep_advanced`)
 
+use crate::sorting::SharedSort as _;
 use crate::analytic::{AnalyticSurface, SurfaceRef};
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
@@ -584,7 +585,7 @@ pub(crate) fn triangulate_polygon_with_holes_2d(
             Some((hi, start, p.0))
         })
         .collect();
-    hole_order.sort_by(|a, b| b.2.total_cmp(&a.2));
+    hole_order.sort_shared_by(|a, b| b.2.total_cmp(&a.2));
 
     let all_holes: Vec<&[(f64, f64)]> = holes.iter().map(|(p, _)| p.as_slice()).collect();
     let mut pending: Vec<usize> = hole_order.iter().map(|h| h.0).collect();
@@ -1136,7 +1137,7 @@ fn extrude_oriented(
             Some((hi, best_j, p.0))
         })
         .collect();
-    hole_order.sort_by(|a, b| b.2.total_cmp(&a.2));
+    hole_order.sort_shared_by(|a, b| b.2.total_cmp(&a.2));
 
     let mut stitched_pts: Vec<(f64, f64)> = outer.to_vec();
     let mut stitched_top: Vec<usize> = top_loops[0].clone();
@@ -1814,6 +1815,125 @@ pub fn make_tube_tapered(
         cap,
         op_id,
     )
+}
+
+/// Evaluate a centripetal Catmull-Rom spline (`alpha = 0.5`) through `pts` (#340, #247).
+/// Passes directly through every input control point without cusp overshoot.
+pub fn eval_catmull_rom_3d(pts: &[Vec3], segs_per_span: usize, closed: bool) -> Result<Vec<Vec3>, String> {
+    if pts.len() < 2 {
+        return Err("spline requires at least 2 points".into());
+    }
+    if pts.len() > 256 {
+        return Err("spline exceeds 256 control points".into());
+    }
+    if pts.iter().any(|p| !p.is_finite()) {
+        return Err("spline control points must be finite".into());
+    }
+    if pts.len() == 2 {
+        let s = segs_per_span.clamp(2, 64);
+        return Ok((0..=s)
+            .map(|i| {
+                let t = i as f64 / s as f64;
+                pts[0] * (1.0 - t) + pts[1] * t
+            })
+            .collect());
+    }
+    let s = segs_per_span.clamp(2, 64);
+    let n = pts.len();
+    let spans = if closed { n } else { n - 1 };
+    let mut out = Vec::with_capacity(spans * s + 1);
+
+    let knot_dt = |a: Vec3, b: Vec3| -> f64 { (b - a).len().sqrt().max(1e-6) };
+    let cr_eval = |p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, u: f64| -> Vec3 {
+        let t0 = 0.0;
+        let t1 = t0 + knot_dt(p0, p1);
+        let t2 = t1 + knot_dt(p1, p2);
+        let t3 = t2 + knot_dt(p2, p3);
+        let t = t1 + u * (t2 - t1);
+        let a1 = p0 * ((t1 - t) / (t1 - t0)) + p1 * ((t - t0) / (t1 - t0));
+        let a2 = p1 * ((t2 - t) / (t2 - t1)) + p2 * ((t - t1) / (t2 - t1));
+        let a3 = p2 * ((t3 - t) / (t3 - t2)) + p3 * ((t - t2) / (t3 - t2));
+        let b1 = a1 * ((t2 - t) / (t2 - t0)) + a2 * ((t - t0) / (t2 - t0));
+        let b2 = a2 * ((t3 - t) / (t3 - t1)) + a3 * ((t - t1) / (t3 - t1));
+        b1 * ((t2 - t) / (t2 - t1)) + b2 * ((t - t1) / (t2 - t1))
+    };
+
+    for i in 0..spans {
+        let (p0, p1, p2, p3) = if closed {
+            (
+                pts[(i + n - 1) % n],
+                pts[i],
+                pts[(i + 1) % n],
+                pts[(i + 2) % n],
+            )
+        } else {
+            let p1 = pts[i];
+            let p2 = pts[i + 1];
+            let p0 = if i == 0 { p1 * 2.0 - p2 } else { pts[i - 1] };
+            let p3 = if i + 2 < n { pts[i + 2] } else { p2 * 2.0 - p1 };
+            (p0, p1, p2, p3)
+        };
+        let end = if !closed && i + 1 == spans { s } else { s - 1 };
+        for k in 0..=end {
+            let u = k as f64 / s as f64;
+            out.push(cr_eval(p0, p1, p2, p3, u));
+        }
+    }
+    Ok(out)
+}
+
+/// 2D superellipse profile `(|x|/a)^n + (|y|/b)^n = 1` (#780).
+pub fn make_superellipse_2d(a: f64, b: f64, exp_n: f64, segs: usize) -> Result<Vec<(f64, f64)>, String> {
+    if !a.is_finite() || a <= 1e-9 || !b.is_finite() || b <= 1e-9 {
+        return Err(format!("superellipse: semi-axes must be finite and > 0 (got a={a}, b={b})"));
+    }
+    if !exp_n.is_finite() || exp_n <= 0.1 || exp_n > 64.0 {
+        return Err(format!("superellipse: exponent n must be in (0.1, 64] (got {exp_n})"));
+    }
+    let segs = segs.clamp(8, 256);
+    let p = 2.0 / exp_n;
+    let mut pts = Vec::with_capacity(segs);
+    for i in 0..segs {
+        let t = std::f64::consts::TAU * (i as f64) / (segs as f64);
+        let (s, c) = t.sin_cos();
+        let x = a * c.signum() * c.abs().powf(p);
+        let y = b * s.signum() * s.abs().powf(p);
+        pts.push((x, y));
+    }
+    Ok(pts)
+}
+
+/// 2D almond/lens profile of total length `a` along X and total width `b` along Y (#780).
+pub fn make_lens_2d(a: f64, b: f64, segs: usize) -> Result<Vec<(f64, f64)>, String> {
+    if !a.is_finite() || a <= 1e-9 || !b.is_finite() || b <= 1e-9 {
+        return Err(format!("lens: length a and width b must be finite and > 0 (got a={a}, b={b})"));
+    }
+    let half_l = a * 0.5;
+    let half_w = b * 0.5;
+    let half_segs = (segs / 2).clamp(4, 128);
+    // Circular arc passing through (-half_l, 0), (0, +half_w), (+half_l, 0):
+    // radius R = (half_l^2 + half_w^2) / (2 * half_w), center at (0, half_w - R).
+    let r = (half_l * half_l + half_w * half_w) / (2.0 * half_w);
+    let cy = half_w - r;
+    let theta_max = (half_l / r).clamp(-1.0, 1.0).asin();
+    let mut pts = Vec::with_capacity(half_segs * 2);
+    // Bottom arc from (-half_l, 0) to (+half_l, 0) (CCW)
+    for i in 0..half_segs {
+        let u = (i as f64) / (half_segs as f64);
+        let ang = -theta_max + 2.0 * theta_max * u;
+        let x = r * ang.sin();
+        let y = -(r * ang.cos() + cy);
+        pts.push((x, y));
+    }
+    // Top arc from (+half_l, 0) back to (-half_l, 0) (CCW)
+    for i in 0..half_segs {
+        let u = (i as f64) / (half_segs as f64);
+        let ang = theta_max - 2.0 * theta_max * u;
+        let x = r * ang.sin();
+        let y = r * ang.cos() + cy;
+        pts.push((x, y));
+    }
+    Ok(pts)
 }
 
 #[cfg(test)]

@@ -28,9 +28,9 @@ step_clippy() {
 }
 
 step_test() {
-    cargo test --locked --profile ci \
+    cargo test --locked --no-fail-fast --profile ci \
         -p sculta-core -p sculta-lang -p sculta-cli -p sculta-mcp -p sculta-server -p sculta-print \
-        -p sculta-texture -p sculta-cad \
+        -p sculta-texture -p sculta-cad -p sculta-sheet -p sculta-fem \
         -- --skip test_10000_fuzzed_modeling_operations_zero_crashes_zero_nans
 }
 
@@ -43,7 +43,7 @@ step_wasm() {
     wasm_saved=$(mktemp target/sculta.wasm.XXXXXX)
     cp -p wasm/sculta.wasm "$wasm_saved"
     trap 'mv -f "$wasm_saved" wasm/sculta.wasm' EXIT
-    { npm run build:wasm && npm test; } || rc=$?
+    { npm run build:wasm && npm test && python3 scripts/check_budgets.py --wasm wasm/sculta.wasm; } || rc=$?
     mv -f "$wasm_saved" wasm/sculta.wasm
     trap - EXIT
     return "$rc"
@@ -54,7 +54,8 @@ step_paths() {
 }
 
 step_occt() {
-    cargo build --locked --release -p sculta-cli
+    cargo build --locked --release -p sculta-cli -p sculta-mcp
+    python3 scripts/check_budgets.py --native target/release/sculta --mcp target/release/sculta-mcp
     uv run --python 3.12 --with cadquery-ocp python bench/verify_occt_step.py --suite
 }
 

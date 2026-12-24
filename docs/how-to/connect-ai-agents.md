@@ -15,7 +15,7 @@ Add the following entry to your MCP client configuration (`.mcp.json` for Claude
   "mcpServers": {
     "sculta": {
       "command": "npx",
-      "args": ["-y", "-p", "sculta-3d", "sculta-mcp"]
+      "args": ["-y", "-p", "sculta-3d", "sculta-mcp", "--root", "/path/to/project"]
     }
   }
 }
@@ -29,7 +29,8 @@ If you built the native workspace (`cargo build --release`), point the client at
 {
   "mcpServers": {
     "sculta": {
-      "command": "/absolute/path/to/sculta/target/release/sculta-mcp"
+      "command": "/absolute/path/to/sculta/target/release/sculta-mcp",
+      "args": ["--root", "/path/to/project"]
     }
   }
 }

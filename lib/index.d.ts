@@ -203,7 +203,7 @@ export class ScultaSession {
   /** Return revision & render/export staleness status. */
   syncStatus(): ScultaSyncStatus;
   /** Run deterministic Layer A geometric craftsmanship lint & assembly contact graph. */
-  lint(opts?: { includeRawBox?: boolean }): ScultaLintReport;
+  lint(opts?: { includeRawBox?: boolean; profile?: "general" | "mechanical" | "print" }): ScultaLintReport;
   /** Copy-on-write snapshot control: `checkpoint`, `rollback`, `undo`, or `reset`. */
   tx(action: "checkpoint" | "rollback" | "undo" | "reset", tag?: string): string;
   /** Export a part to `.glb`, `.step`, `.3mf`, `.stl`, `.obj`, `.svg`, or `.png` bytes. */

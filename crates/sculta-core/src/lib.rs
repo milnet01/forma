@@ -15,6 +15,7 @@ mod bevel_pro;
 pub mod boolean;
 pub mod boundary;
 pub mod box_grid;
+pub mod bridge;
 #[doc(hidden)]
 pub mod bvh4;
 mod cdt;
@@ -22,21 +23,27 @@ pub(crate) mod codecs;
 pub mod convert;
 pub mod curves;
 pub mod deform;
+pub mod edge_split;
 pub mod export;
 pub mod export_opts;
+mod fasthash;
 pub mod features;
 pub mod flat;
 pub mod font;
 pub(crate) mod formats;
 pub mod fs_roots;
 pub mod import;
+pub mod influence;
 pub mod instancing;
 pub mod invariants;
 pub mod math;
 pub mod mesh;
 mod nonzero;
+#[doc(hidden)]
+pub mod op_cache;
 pub mod ops;
 pub mod primitives;
+pub mod quad_ring;
 pub mod remesh;
 pub mod render;
 pub mod repair;
@@ -45,6 +52,7 @@ pub mod scene;
 pub mod sdf_blend;
 pub mod selector;
 pub(crate) mod simd;
+mod sorting;
 pub mod sketch2d;
 pub mod spatial;
 pub mod step_brep;
@@ -71,7 +79,9 @@ pub use ops::{grid_on_faces, FaceGridOptions};
 pub use render::{BlueprintOptions, FitCalloutSpec, PreviewOptions, RenderMode};
 pub use repair::{repair_mesh, RepairOptions, RepairReport};
 pub use roots::Roots;
-pub use scene::{Observation, Scene, SceneError, SectionObservation};
+pub use scene::{
+    Observation, Scene, SceneCamera, SceneError, SceneLight, SceneLightKind, SectionObservation,
+};
 pub use sdf_blend::{smooth_boolean, SmoothBoolOp};
 pub use selector::{EdgeSelector, FaceSelector};
 pub use sketch2d::{

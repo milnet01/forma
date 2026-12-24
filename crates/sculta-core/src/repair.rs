@@ -14,6 +14,7 @@ use crate::curves::{
     cross2d, ear_clip_2d, poly_area_2d, pt_in_poly_2d, pt_in_tri_2d,
     triangulate_polygon_with_holes_2d, HoleLoop2d, BRIDGE_SEARCH_BUDGET,
 };
+use crate::sorting::SharedSort as _;
 use crate::invariants::MeshInvariants;
 use crate::math::{Aabb, Vec3};
 use crate::mesh::{Face, PolyMesh};
@@ -337,7 +338,7 @@ pub fn repair_mesh(mesh: &PolyMesh, opts: &RepairOptions) -> (PolyMesh, RepairRe
                     }
                 }
                 if !splits.is_empty() {
-                    splits.sort_by(|x, y| x.0.total_cmp(&y.0));
+                    splits.sort_shared_by(|x, y| x.0.total_cmp(&y.0));
                     for (t, bv) in splits {
                         if updated.last().map(|c| c.vert) != Some(bv) {
                             updated.push(FaceCorner { vert: bv, from: i, t });
@@ -393,7 +394,7 @@ pub fn repair_mesh(mesh: &PolyMesh, opts: &RepairOptions) -> (PolyMesh, RepairRe
                     })
                     .count()
             };
-            live.sort_by(|&a, &b| {
+            live.sort_shared_by(|&a, &b| {
                 let fa = free_edge_count(a);
                 let fb = free_edge_count(b);
                 fa.cmp(&fb).then_with(|| {

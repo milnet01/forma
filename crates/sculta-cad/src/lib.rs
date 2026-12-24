@@ -3,11 +3,15 @@
 
 pub mod cnc_dfm;
 pub mod fits;
+pub mod joints;
 pub mod mcp;
 pub mod nurbs;
 pub mod params;
+pub mod sketch_solver;
 pub mod spatial;
 pub mod step_import;
+pub mod trimmed_solid;
+pub mod workplane;
 
 pub use cnc_dfm::{
     analyze_3axis_accessibility, audit_cnc_mesh, audit_cnc_scene, AccessibilityReport, ApproachDir,
@@ -17,18 +21,30 @@ pub use fits::{
     compute_iso_fit, list_metric_fasteners, lookup_metric_fastener, FitClass, IsoFitResult,
     MetricFastenerSpec, ToleranceBand,
 };
+pub use joints::{
+    evaluate_joint_motion, place_by_joint, JointFrame, JointKind, JointMotionReport, JointSpec,
+};
 pub use nurbs::{NurbsSurface, NurbsTessOptions};
 pub use params::{
     apply_param_overrides, diff_params, eval_with_params, eval_with_params_with_roots,
     extract_params, ParamDelta, ParamEvalResult, ParamSchema, ParamSpec,
+};
+pub use sketch_solver::{
+    solve_sketch, EntityRef, SketchConstraint, SketchEntity, SketchSolveResult, SketchSpec,
+    SketchStatus,
 };
 pub use spatial::{
     probe_mesh_surface, probe_scene_surface, verify_anchors, AnchorCheckResult, AnchorStatus,
     NamedAnchor, ProbedSurfaceKind, SurfaceProbeResult,
 };
 pub use step_import::{
-    import_step_bytes, inspect_step_bytes, StepAssemblyNode, StepColor, StepDocumentSummary,
-    StepImportedScene, StepSolidSummary,
+    import_step_bytes, inspect_step_bytes, read_step_file_bounded, StepAssemblyNode, StepColor,
+    StepDocumentSummary, StepImportedScene, StepSolidSummary, MAX_STEP_BYTES, MAX_STEP_ENTITIES,
+};
+pub use trimmed_solid::{AnalyticAudit, AnalyticFaceSummary, AnalyticSolid};
+pub use workplane::{
+    resolve_face_reference, verify_workplane_references, FaceReference, ReferenceResolution,
+    ReferenceStatus, Workplane,
 };
 
 use sculta_core::import::import_mesh_bytes;
@@ -86,8 +102,7 @@ pub fn load_cad_path_with_roots(path: &Path, roots: &[PathBuf]) -> Result<Loaded
         .unwrap_or("")
         .to_ascii_lowercase();
     let bytes = match ext.as_str() {
-        // STEP text is far larger than a mesh of the same part, so the mesh cap does not suit it.
-        "step" | "stp" => std::fs::read(path)?,
+        "step" | "stp" => read_step_file_bounded(path)?,
         _ => sculta_core::import::read_import_file(path)?,
     };
     load_cad_bytes_with_roots(&bytes, &ext, roots)
@@ -187,7 +202,7 @@ pub fn load_cad_conversion(
         });
     match ext.as_str() {
         "step" | "stp" => {
-            let bytes = std::fs::read(input)?;
+            let bytes = read_step_file_bounded(input)?;
             let imported = import_step_bytes(&bytes)?;
             let defects = imported.defect_summary();
             let mut loaded =

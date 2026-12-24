@@ -76,7 +76,24 @@ try {
     assert.equal(r.code, 0, `list-of-mesh form failed:\n${code}\n---\n${r.out}`);
   }
 
-  console.log(`OK npm docs examples: sculta-3d@${pkgVersion}, ${recipes.length} SKILL.md recipes, ${listForms.length} list-of-mesh forms`);
+  // 5. Issue #859: site/example Pipe aliases (`bevel(..., select=...)`, `thread(major=..., length=...)`,
+  //    `cut(..., rot=...)`) and `sculta lint --profile print` must all work on the packed npm CLI.
+  const issue859Forms = [
+    'units("mm")\nbody = box(90,60,32) | bevel(4, select="vertical")\n',
+    'units("mm")\nshank = thread(major=10, pitch=1.5, length=24)\n',
+    'units("mm")\nbody = box(90,60,32) | shell(3) | cut(cyl(6, 12), at=[(0, -30, 14)], rot=(90, 0, 0))\n',
+  ];
+  for (const code of issue859Forms) {
+    const r = sculta(pkgDir, ["eval", "--strict", "-"], code);
+    assert.equal(r.code, 0, `issue #859 example failed:\n${code}\n---\n${r.out}`);
+    assert.ok(r.out.startsWith("OK"), `issue #859 example:\n${r.out}`);
+  }
+  const lintPrint = sculta(pkgDir, ["lint", "--profile", "print", "-"], 'units("mm")\np = box(40,40,10)\n');
+  assert.equal(lintPrint.code, 0, `lint --profile print failed:\n${lintPrint.out}`);
+  const lintBadProfile = sculta(pkgDir, ["lint", "--profile", "nope", "-"], 'p = box(1,1,1)\n');
+  assert.equal(lintBadProfile.code, 2, `expected exit 2 on bad --profile, got ${lintBadProfile.code}`);
+
+  console.log(`OK npm docs examples: sculta-3d@${pkgVersion}, ${recipes.length} SKILL.md recipes, ${listForms.length} list-of-mesh forms, ${issue859Forms.length} #859 forms + --profile`);
 } finally {
   rmSync(tmp, { recursive: true, force: true });
 }

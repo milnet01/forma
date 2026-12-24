@@ -306,3 +306,59 @@ fn a_curve_bend_cut_more_coarsely_than_asked_warns() {
     assert!(warnings(16).is_empty(), "{:?}", warnings(16));
     assert!(warnings(64).iter().any(|w| w.contains("subdivs=64 clamped to 16")), "{:?}", warnings(64));
 }
+
+#[test]
+fn issue_859_bevel_select_thread_major_length_and_cut_rot() {
+    let mut s = Scene::new();
+    s.strict_manifold = true;
+    let obs = eval_script_typed(
+        &mut s,
+        Dialect::Pipe,
+        r#"
+units("mm")
+b_kw = box(90, 60, 32) | bevel(4, select="vertical")
+b_pos = box(90, 60, 32) | bevel("vertical", 4)
+bolt = thread(major=10, pitch=1.5, length=24)
+base = box(90, 60, 32) | shell(3)
+enclosure = base | cut(cyl(6, 12), at=[(0, -30, 14)], rot=(90, 0, 0))
+"#,
+    )
+    .expect("eval issue 859 aliases");
+    assert!(obs.ok, "obs not ok: {obs:?}");
+
+    let v_kw = MeshInvariants::compute(s.get_part("b_kw").expect("b_kw")).volume;
+    let v_pos = MeshInvariants::compute(s.get_part("b_pos").expect("b_pos")).volume;
+    assert!(
+        (v_kw - v_pos).abs() < 1e-6,
+        "bevel(4, select=\"vertical\") vol {v_kw} != bevel(\"vertical\", 4) vol {v_pos}"
+    );
+
+    let bolt = s.get_part("bolt").expect("bolt");
+    let bolt_inv = MeshInvariants::compute(bolt);
+    assert!(
+        bolt_inv.watertight && bolt_inv.non_manifold_edges == 0 && bolt_inv.boundary_edges == 0,
+        "bolt invariants: {bolt_inv:?}"
+    );
+    let bolt_bb = bolt.aabb();
+    let bolt_sz = bolt_bb.max - bolt_bb.min;
+    assert!(
+        (bolt_sz.x - 10.0).abs() < 0.25
+            && (bolt_sz.y - 10.0).abs() < 0.25
+            && (bolt_sz.z - 24.0).abs() < 0.1,
+        "bolt size {bolt_sz:?} should match major=10, length=24"
+    );
+
+    let base_vol = MeshInvariants::compute(s.get_part("base").expect("base")).volume;
+    let enc = s.get_part("enclosure").expect("enclosure");
+    let enc_inv = MeshInvariants::compute(enc);
+    assert!(
+        enc_inv.watertight && enc_inv.non_manifold_edges == 0 && enc_inv.boundary_edges == 0,
+        "enclosure invariants: {enc_inv:?}"
+    );
+    assert!(
+        enc_inv.volume < base_vol - 50.0,
+        "rotated cut should punch through front wall: enc={} vs base={}",
+        enc_inv.volume,
+        base_vol
+    );
+}
