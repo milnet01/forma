@@ -697,6 +697,83 @@ def Xform "Root" {
     assert!(approx_eq(inv2.volume, 1.0 / 6.0, 1e-5));
 }
 
+/// A USDA layer, Z up and in metres, holding `prims`.
+fn usda(prims: &str) -> Vec<u8> {
+    format!("#usda 1.0\n(\n    upAxis = \"Z\"\n    metersPerUnit = 1\n)\n{prims}").into_bytes()
+}
+
+/// The statements of a tetrahedron with corners at the origin, (2,0,0), (0,1,0) and (0,0,1).
+const USD_TET: &str = "point3f[] points = [(0,0,0), (2,0,0), (0,1,0), (0,0,1)]
+    int[] faceVertexCounts = [3, 3, 3, 3]
+    int[] faceVertexIndices = [0, 2, 1, 0, 1, 3, 1, 2, 3, 0, 3, 2]";
+
+#[test]
+fn usd_prim_metadata_may_hold_braces() {
+    let layer = usda(&format!(
+        "def Xform \"Root\" (\n    customData = {{ int a = 1 }}\n)\n{{\n  def Mesh \"C\" ( customData = {{ string s = \")\" }} ) {{\n    {USD_TET}\n  }}\n}}"
+    ));
+    let (_, _, parts) = read_usda_parts(&layer).expect("read");
+    assert_eq!((parts.len(), parts[0].0.as_str(), parts[0].1.faces.len()), (1, "C", 4));
+}
+
+#[test]
+fn usd_transforms_turn_and_undo() {
+    let far_corner = |ops: &str| {
+        let layer = usda(&format!("def Mesh \"T\" {{\n    {ops}\n    {USD_TET}\n}}"));
+        read_usda_parts(&layer).map(|(_, _, parts)| parts[0].1.verts[1])
+    };
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    let cases = [
+        // A quarter turn about z takes x to y.
+        (format!("quatf xformOp:orient = ({half}, 0, 0, {half})\n uniform token[] xformOpOrder = [\"xformOp:orient\"]"), [0.0, 2.0, 0.0]),
+        // About x first, which leaves the point, then about z.
+        ("float3 xformOp:rotateXZY = (90, 0, 90)\n uniform token[] xformOpOrder = [\"xformOp:rotateXZY\"]".into(), [0.0, 2.0, 0.0]),
+        // About z first, then about x: x to y, then y to z.
+        ("float3 xformOp:rotateZYX = (90, 0, 90)\n uniform token[] xformOpOrder = [\"xformOp:rotateZYX\"]".into(), [0.0, 0.0, 2.0]),
+        // A turn about the pivot (2, 0, 0) leaves the corner that stands there.
+        ("float3 xformOp:translate:pivot = (2, 0, 0)\n float xformOp:rotateZ = 90\n uniform token[] xformOpOrder = [\"xformOp:translate:pivot\", \"xformOp:rotateZ\", \"!invert!xformOp:translate:pivot\"]".into(), [2.0, 0.0, 0.0]),
+    ];
+    for (ops, expected) in &cases {
+        let got = far_corner(ops).expect(ops).to_array();
+        assert!(got.iter().zip(expected).all(|(a, b)| (a - b).abs() < 1e-9), "{ops}: {got:?}, expected {expected:?}");
+    }
+    let err = far_corner("uniform token[] xformOpOrder = [\"xformOp:shear\"]").unwrap_err();
+    assert!(err.contains("xformOp:shear"), "{err}");
+}
+
+#[test]
+fn usd_materials_come_back() {
+    let mut mesh = make_box(2.0, 3.0, 4.0, 1);
+    mesh.materials = vec![Material {
+        name: "gold".into(),
+        color: [0.9, 0.7, 0.2, 0.5],
+        metallic: 1.0,
+        roughness: 0.25,
+        emissive: [0.1, 0.2, 0.3],
+        ..Default::default()
+    }];
+    let bytes = export_mesh_bytes_with_unit(&mesh, "usda", Unit::Meter).expect("export");
+    let (_, _, parts) = read_usda_parts(&bytes).expect("read back");
+    let (sent, got) = (&mesh.materials[0], &parts[0].1.materials[0]);
+    assert_eq!((got.metallic, got.roughness), (sent.metallic, sent.roughness));
+    let sent_values = sent.color.iter().chain(&sent.emissive);
+    for (a, b) in sent_values.zip(got.color.iter().chain(&got.emissive)) {
+        assert!((a - b).abs() < 1e-3, "{sent:?} came back as {got:?}");
+    }
+
+    // A material below the mesh in the file, taken from the parent, and one for a single face.
+    let shader = |rgb: &str| format!("def Shader \"S\" {{ uniform token info:id = \"UsdPreviewSurface\"\n color3f inputs:diffuseColor = {rgb} }}");
+    let layer = usda(&format!(
+        "def Xform \"R\" {{\n  rel material:binding = </M/Red>\n  def Mesh \"T\" {{\n    {USD_TET}\n    def GeomSubset \"s\" {{ int[] indices = [2]\n rel material:binding = </M/Blue> }}\n  }}\n}}\ndef Scope \"M\" {{\n  def Material \"Red\" {{ {} }}\n  def Material \"Blue\" {{ {} }}\n}}",
+        shader("(1, 0, 0)"),
+        shader("(0, 0, 1)")
+    ));
+    let (_, _, parts) = read_usda_parts(&layer).expect("read");
+    let mesh = &parts[0].1;
+    let names: Vec<&str> = mesh.faces.iter().map(|f| mesh.materials[f.mat_id as usize].name.as_str()).collect();
+    assert_eq!(names, ["Red", "Red", "Blue", "Red"]);
+}
+
 #[test]
 fn pure_rust_fbx_binary_v7400_and_ascii_import() {
     // 1. ASCII FBX tetrahedron

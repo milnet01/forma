@@ -316,9 +316,7 @@ fn extract_bracket_attr<'a>(body: &'a str, key: &str) -> Option<&'a str> {
                 let after_eq_trim = after_eq.trim_start();
                 if after_eq_trim.starts_with('[') {
                     let lb = body.len() - after_eq_trim.len();
-                    if let Some(rb) = find_matching_delim(body, lb, b'[', b']') {
-                        return Some(&body[lb + 1..rb]);
-                    }
+                    return find_matching_delim(body, lb, b'[', b']').map(|rb| &body[lb + 1..rb]);
                 }
             }
         }
@@ -341,9 +339,7 @@ fn extract_paren_attr<'a>(body: &'a str, key: &str) -> Option<&'a str> {
                 let val = after_eq.trim_start();
                 if val.starts_with('(') {
                     let lp = body.len() - val.len();
-                    if let Some(rp) = find_matching_delim(body, lp, b'(', b')') {
-                        return Some(&body[lp + 1..rp]);
-                    }
+                    return find_matching_delim(body, lp, b'(', b')').map(|rp| &body[lp + 1..rp]);
                 }
             }
         }
@@ -380,81 +376,113 @@ fn extract_scalar_attr(body: &str, key: &str) -> Option<f64> {
     None
 }
 
-fn eval_usd_xform_op(own_body: &str, op: &str) -> Option<[[f64; 4]; 4]> {
-    if op == "xformOp:transform" || op.starts_with("xformOp:transform:") {
-        let tx = extract_paren_attr(own_body, op)?;
-        let nums = parse_numbers(tx);
-        if nums.len() == 16 {
-            let mut mat = [[0.0f64; 4]; 4];
-            for r in 0..4 {
-                for c in 0..4 {
-                    mat[c][r] = nums[r * 4 + c];
+/// The matrix of one transform; `None` when the file gives it no value, which leaves it out.
+fn eval_usd_xform_op(own_body: &str, op: &str) -> Result<Option<[[f64; 4]; 4]>, String> {
+    let kind = op.strip_prefix("xformOp:").and_then(|k| k.split(':').next()).unwrap_or("");
+    let nums = || extract_paren_attr(own_body, op).map(parse_numbers).unwrap_or_default();
+    let turn = |axis: char, deg: f64| {
+        let axis = match axis {
+            'X' => Vec3::X,
+            'Y' => Vec3::Y,
+            _ => Vec3::Z,
+        };
+        mat4_from_axis_angle(axis, deg.to_radians())
+    };
+    Ok(match kind {
+        "transform" => {
+            let n = nums();
+            (n.len() == 16).then(|| {
+                let mut m = [[0.0f64; 4]; 4];
+                for r in 0..4 {
+                    for c in 0..4 {
+                        m[c][r] = n[r * 4 + c];
+                    }
                 }
-            }
-            return Some(mat);
+                m
+            })
         }
-    } else if op == "xformOp:translate" || op.starts_with("xformOp:translate:") {
-        let t = extract_paren_attr(own_body, op)?;
-        let nums = parse_numbers(t);
-        if nums.len() >= 3 {
-            let mut tr = mat4_identity();
-            tr[0][3] = nums[0];
-            tr[1][3] = nums[1];
-            tr[2][3] = nums[2];
-            return Some(tr);
+        "translate" => nums().first_chunk::<3>().map(|t| {
+            let mut m = mat4_identity();
+            (0..3).for_each(|k| m[k][3] = t[k]);
+            m
+        }),
+        "scale" => nums().first_chunk::<3>().map(|s| {
+            let mut m = mat4_identity();
+            (0..3).for_each(|k| m[k][k] = s[k]);
+            m
+        }),
+        "rotateX" | "rotateY" | "rotateZ" => {
+            extract_scalar_attr(own_body, op).map(|deg| turn(kind.chars().last().unwrap_or('Z'), deg))
         }
-    } else if op == "xformOp:rotateXYZ" || op.starts_with("xformOp:rotateXYZ:") {
-        let r = extract_paren_attr(own_body, op)?;
-        let nums = parse_numbers(r);
-        if nums.len() >= 3 {
-            let rx = mat4_from_axis_angle(Vec3::X, nums[0].to_radians());
-            let ry = mat4_from_axis_angle(Vec3::Y, nums[1].to_radians());
-            let rz = mat4_from_axis_angle(Vec3::Z, nums[2].to_radians());
-            return Some(mat4_mul(rz, mat4_mul(ry, rx)));
+        // The angles are always given as x, y, z; the name says which turn comes first.
+        "rotateXYZ" | "rotateXZY" | "rotateYXZ" | "rotateYZX" | "rotateZXY" | "rotateZYX" => {
+            nums().first_chunk::<3>().map(|deg| {
+                kind["rotate".len()..].chars().fold(mat4_identity(), |m, axis| {
+                    let k = usize::from(axis != 'X') + usize::from(axis == 'Z');
+                    mat4_mul(turn(axis, deg[k]), m)
+                })
+            })
         }
-    } else if op == "xformOp:rotateX" || op.starts_with("xformOp:rotateX:") {
-        let deg = extract_scalar_attr(own_body, op)?;
-        return Some(mat4_from_axis_angle(Vec3::X, deg.to_radians()));
-    } else if op == "xformOp:rotateY" || op.starts_with("xformOp:rotateY:") {
-        let deg = extract_scalar_attr(own_body, op)?;
-        return Some(mat4_from_axis_angle(Vec3::Y, deg.to_radians()));
-    } else if op == "xformOp:rotateZ" || op.starts_with("xformOp:rotateZ:") {
-        let deg = extract_scalar_attr(own_body, op)?;
-        return Some(mat4_from_axis_angle(Vec3::Z, deg.to_radians()));
-    } else if op == "xformOp:scale" || op.starts_with("xformOp:scale:") {
-        let s = extract_paren_attr(own_body, op)?;
-        let nums = parse_numbers(s);
-        if nums.len() >= 3 {
-            let mut sc = mat4_identity();
-            sc[0][0] = nums[0];
-            sc[1][1] = nums[1];
-            sc[2][2] = nums[2];
-            return Some(sc);
-        }
-    }
-    None
+        // A quaternion, its real part first.
+        "orient" => nums().first_chunk::<4>().map(|&[w, x, y, z]| {
+            let v = Vec3::new(x, y, z);
+            mat4_from_axis_angle(v, 2.0 * v.len().atan2(w))
+        }),
+        _ => return Err(format!("USDA transform '{op}' is not supported")),
+    })
 }
 
-fn parse_prim_local_xform(own_body: &str) -> [[f64; 4]; 4] {
+/// The inverse of a transform whose last row is 0 0 0 1; `None` when it flattens space.
+fn invert_affine(m: &[[f64; 4]; 4]) -> Option<[[f64; 4]; 4]> {
+    let det = mat4_det3(m);
+    if !(det.is_finite() && det != 0.0) {
+        return None;
+    }
+    let mut out = mat4_identity();
+    for (r, row) in out.iter_mut().enumerate().take(3) {
+        for (c, cell) in row.iter_mut().enumerate().take(3) {
+            let (a, b) = ((c + 1) % 3, (c + 2) % 3);
+            let (p, q) = ((r + 1) % 3, (r + 2) % 3);
+            *cell = (m[a][p] * m[b][q] - m[a][q] * m[b][p]) / det;
+        }
+    }
+    let moved = mat4_apply(&out, Vec3::new(m[0][3], m[1][3], m[2][3]));
+    (out[0][3], out[1][3], out[2][3]) = (-moved.x, -moved.y, -moved.z);
+    Some(out)
+}
+
+/// The most transforms on one prim. Each is looked up in the prim's text.
+const MAX_USD_XFORM_OPS: usize = 64;
+
+/// Where a prim stands in the scene, given where its parent does.
+fn prim_world_xform(own_body: &str, parent: [[f64; 4]; 4]) -> Result<[[f64; 4]; 4], String> {
+    let mut m = parent;
     if let Some(order_str) = extract_bracket_attr(own_body, "xformOpOrder") {
-        let mut m = mat4_identity();
-        let mut cursor = order_str;
-        while let Some(q1) = cursor.find('"') {
-            let rest = &cursor[q1 + 1..];
-            let Some(q2) = rest.find('"') else { break };
-            let op = rest[..q2].trim();
-            if let Some(op_mat) = eval_usd_xform_op(own_body, op) {
+        // Every second piece between quotes is a name.
+        for (n, op) in order_str.split('"').skip(1).step_by(2).map(str::trim).enumerate() {
+            if n >= MAX_USD_XFORM_OPS {
+                return Err(format!("USDA prim has more than {MAX_USD_XFORM_OPS} transforms"));
+            }
+            if op == "!resetXformStack!" {
+                m = mat4_identity();
+                continue;
+            }
+            let (inverse, op) = op.strip_prefix("!invert!").map_or((false, op), |op| (true, op));
+            if let Some(op_mat) = eval_usd_xform_op(own_body, op)? {
+                let op_mat = if inverse {
+                    invert_affine(&op_mat).ok_or_else(|| format!("USDA transform '{op}' has no inverse"))?
+                } else {
+                    op_mat
+                };
                 m = mat4_mul(m, op_mat);
             }
-            cursor = &rest[q2 + 1..];
         }
-        return m;
+        return Ok(m);
     }
 
-    if let Some(mat) = eval_usd_xform_op(own_body, "xformOp:transform") {
-        return mat;
+    if let Some(mat) = eval_usd_xform_op(own_body, "xformOp:transform")? {
+        return Ok(mat4_mul(m, mat));
     }
-    let mut m = mat4_identity();
     for op in [
         "xformOp:translate",
         "xformOp:rotateXYZ",
@@ -463,66 +491,136 @@ fn parse_prim_local_xform(own_body: &str) -> [[f64; 4]; 4] {
         "xformOp:rotateX",
         "xformOp:scale",
     ] {
-        if let Some(op_mat) = eval_usd_xform_op(own_body, op) {
+        if let Some(op_mat) = eval_usd_xform_op(own_body, op)? {
             m = mat4_mul(m, op_mat);
         }
     }
-    m
+    Ok(m)
 }
 
-/// Braces left unclosed in one block; finding that out costs a scan to the end each time.
-const MAX_USD_UNCLOSED_BRACES: usize = 64;
+/// The longest prim path kept, so that a long name with many children stays cheap.
+const MAX_USD_PATH: usize = 512;
 
-/// A block's own text, and the `(kind, name, body)` of each child prim.
-type UsdBlock<'a> = (String, Vec<(&'a str, &'a str, &'a str)>);
+/// The path of a child prim; empty when it is too long.
+fn child_path(parent: &str, name: &str) -> String {
+    if parent.len() + name.len() < MAX_USD_PATH {
+        format!("{parent}/{name}")
+    } else {
+        String::new()
+    }
+}
+
+/// The path of the material that a prim binds.
+fn bound_material(own_body: &str) -> Option<String> {
+    own_body.match_indices("material:binding").find_map(|(at, key)| {
+        let path = own_body[at + key.len()..].trim_start().strip_prefix('=')?.trim_start().strip_prefix('<')?;
+        let len = path.bytes().take(MAX_USD_PATH + 1).position(|b| b == b'>')?;
+        Some(path[..len].to_string())
+    })
+}
+
+/// What a `UsdPreviewSurface` shader sets. The colour is apart, as a texture may stand in for it.
+struct UsdMaterial {
+    material: Material,
+    has_color: bool,
+}
+
+fn read_usd_material(name: &str, body: &str) -> Result<Option<UsdMaterial>, String> {
+    let (_, shaders) = split_own_and_children(body)?;
+    for (kind, _, shader) in shaders {
+        if kind != "Shader" || !shader.contains("\"UsdPreviewSurface\"") {
+            continue;
+        }
+        let color = |key: &str| {
+            let nums = parse_numbers(extract_paren_attr(shader, key)?);
+            nums.first_chunk::<3>().map(|c| c.map(|v| v.max(0.0) as f32))
+        };
+        let number = |key: &str, default: f64| extract_scalar_attr(shader, key).unwrap_or(default) as f32;
+        let mut material = Material {
+            name: name.to_string(),
+            metallic: number("inputs:metallic", 0.0).clamp(0.0, 1.0),
+            roughness: number("inputs:roughness", 0.5).clamp(0.0, 1.0),
+            ior: number("inputs:ior", 1.5).clamp(1.0, 3.0),
+            ..Default::default()
+        };
+        let diffuse = color("inputs:diffuseColor");
+        if let Some([r, g, b]) = diffuse {
+            material.color = crate::export::linear_rgba_to_srgb([r, g, b, 1.0]);
+        }
+        material.color[3] = number("inputs:opacity", 1.0).clamp(0.0, 1.0);
+        if let Some(glow) = color("inputs:emissiveColor") {
+            let strength = glow.iter().copied().fold(1.0, f32::max);
+            let [r, g, b, _] =
+                crate::export::linear_rgba_to_srgb([glow[0] / strength, glow[1] / strength, glow[2] / strength, 1.0]);
+            material.emissive = [r, g, b];
+            material.emissive_strength = strength;
+        }
+        return Ok(Some(UsdMaterial { material, has_color: diffuse.is_some() }));
+    }
+    Ok(None)
+}
+
+/// Brackets left unclosed in one block; finding that out costs a scan to the end each time.
+const MAX_USD_UNCLOSED: usize = 64;
+
+/// A child prim: its kind, its name and what its braces hold.
+type UsdPrim<'a> = (&'a str, &'a str, &'a str);
+
+/// A block's own text, and its child prims.
+type UsdBlock<'a> = (String, Vec<UsdPrim<'a>>);
+
+/// The kind and name of the prim whose `def` or `over` starts `s`, and where its name ends.
+fn prim_header(s: &str) -> Option<(&str, &str, usize)> {
+    let after_kw = s[s.find(' ')?..].trim_start();
+    let kind_len = after_kw.find(|c: char| !(c.is_alphanumeric() || c == '_'))?;
+    let (kind, rest) = after_kw.split_at(kind_len);
+    let name = rest.trim_start().strip_prefix('"')?;
+    let len = name.find('"')?;
+    Some((kind, &name[..len], s.len() - name.len() + len + 1))
+}
 
 fn split_own_and_children(body: &str) -> Result<UsdBlock<'_>, String> {
     let mut own_text = String::new();
-    let mut children: Vec<(&str, &str, &str)> = Vec::new();
+    let mut children: Vec<UsdPrim> = Vec::new();
     let bytes = body.as_bytes();
     let mut i = 0usize;
-    // Kept between keywords so that no search is made twice.
-    let mut next_brace: Option<usize> = None;
-    let mut no_more_braces = false;
-    let mut unclosed_at: Option<usize> = None;
     let mut unclosed = 0usize;
+    let mut no_end = || {
+        unclosed += 1;
+        if unclosed > MAX_USD_UNCLOSED {
+            return Err(format!("USDA has more than {MAX_USD_UNCLOSED} unclosed brackets"));
+        }
+        Ok(())
+    };
+    let skip_space = |at: usize| at + (body.len() - at - body[at..].trim_start().len());
 
     while i < bytes.len() {
         let is_kw = (body[i..].starts_with("def ") || body[i..].starts_with("over "))
             && (i == 0 || bytes[i - 1].is_ascii_whitespace() || bytes[i - 1] == b';');
-        if is_kw && !no_more_braces {
-            if next_brace.is_none_or(|p| p < i) {
-                next_brace = body[i..].find('{').map(|rel| i + rel);
-                no_more_braces = next_brace.is_none();
+        if let Some((kind, name, end)) = is_kw.then(|| prim_header(&body[i..])).flatten() {
+            // The prim's metadata, in brackets, may hold braces of its own.
+            let mut at = skip_space(i + end);
+            let mut metadata_closed = true;
+            if bytes.get(at) == Some(&b'(') {
+                if let Some(close) = find_matching_delim(body, at, b'(', b')') {
+                    at = skip_space(close + 1);
+                } else {
+                    metadata_closed = false;
+                    no_end()?;
+                }
             }
-            if let Some(brace_pos) = next_brace.filter(|&p| unclosed_at != Some(p)) {
-                if let Some(close_pos) = find_matching_delim(body, brace_pos, b'{', b'}') {
-                    let header = body[i..brace_pos].trim();
-                    let child_body = &body[brace_pos + 1..close_pos];
-                    let mut kind = "";
-                    let mut name = "";
-                    if let Some(q1) = header.find('"') {
-                        if let Some(q2) = header[q1 + 1..].find('"') {
-                            name = &header[q1 + 1..q1 + 1 + q2];
-                        }
-                        let before_q = header[..q1].trim();
-                        let mut toks = before_q.split_whitespace();
-                        let _ = toks.next(); // def / over
-                        if let Some(t) = toks.next() {
-                            kind = t;
-                        }
-                    }
-                    children.push((kind, name, child_body));
-                    i = close_pos + 1;
+            if metadata_closed && bytes.get(at) == Some(&b'{') {
+                if let Some(close) = find_matching_delim(body, at, b'{', b'}') {
+                    children.push((kind, name, &body[at + 1..close]));
+                    i = close + 1;
                     continue;
                 }
-                unclosed_at = Some(brace_pos);
-                unclosed += 1;
-                if unclosed > MAX_USD_UNCLOSED_BRACES {
-                    return Err(format!(
-                        "USDA has more than {MAX_USD_UNCLOSED_BRACES} unclosed braces"
-                    ));
-                }
+                no_end()?;
+            } else if metadata_closed {
+                // No braces: not a prim. Read on after what was just searched.
+                own_text.push_str(&body[i..at]);
+                i = at;
+                continue;
             }
         }
         let ch = body[i..].chars().next().unwrap_or(' ');
@@ -537,30 +635,69 @@ struct UsdParseCtx {
     parts: Vec<(String, PolyMesh)>,
     used_names: UsedNames,
     total_faces: usize,
+    materials: HashMap<String, UsdMaterial>,
+    bindings: Vec<UsdBindings>,
 }
 
-fn parse_usda_block(
-    body: &str,
-    parent_xf: [[f64; 4]; 4],
+/// The materials that one part uses, by path. They may stand later in the file than the part.
+struct UsdBindings {
+    whole: Option<String>,
+    /// Faces of the part with a material of their own.
+    subsets: Vec<(String, Vec<usize>)>,
+}
+
+/// Where a block stands: its place in the scene, its path, and the material it gives its prims.
+struct UsdPlace {
+    xf: [[f64; 4]; 4],
+    path: String,
+    material: Option<String>,
+}
+
+impl UsdPlace {
+    fn child(&self, name: &str, own_body: &str) -> Result<Self, String> {
+        Ok(Self {
+            xf: prim_world_xform(own_body, self.xf)?,
+            path: child_path(&self.path, name),
+            material: bound_material(own_body).or_else(|| self.material.clone()),
+        })
+    }
+}
+
+fn parse_usda_block(body: &str, place: &UsdPlace, depth: usize, ctx: &mut UsdParseCtx) -> Result<(), String> {
+    let (_, children) = split_own_and_children(body)?;
+    parse_usda_prims(children, place, depth, ctx)
+}
+
+fn parse_usda_prims(
+    prims: Vec<UsdPrim>,
+    parent: &UsdPlace,
     depth: usize,
     ctx: &mut UsdParseCtx,
 ) -> Result<(), String> {
     if depth > 64 {
         return Err("USDA prim hierarchy exceeds max nesting depth".into());
     }
-    // Separate direct statements from child `def` / `over` blocks so parent attributes don't match children.
-    let (own_text, children) = split_own_and_children(body)?;
-
-    let local_xf = parse_prim_local_xform(&own_text);
-    let world_xf = mat4_mul(parent_xf, local_xf);
-
-    for (kind, name, child_body) in children {
+    for (kind, name, child_body) in prims {
+        if kind == "Material" {
+            if let Some(material) = read_usd_material(name, child_body)? {
+                let path = child_path(&parent.path, name);
+                if !path.is_empty() {
+                    ctx.materials.insert(path, material);
+                }
+            }
+            continue;
+        }
+        if kind == "Shader" {
+            continue;
+        }
+        // Direct statements apart from child prims, so that attributes are not taken from a child.
+        let (own_text, grandchildren) = split_own_and_children(child_body)?;
+        let place = parent.child(name, &own_text)?;
         if kind == "Mesh" {
-            let (mesh_own, _) = split_own_and_children(child_body)?;
-            let child_xf = mat4_mul(world_xf, parse_prim_local_xform(&mesh_own));
-            let pts_str = extract_bracket_attr(&mesh_own, "points");
-            let counts_str = extract_bracket_attr(&mesh_own, "faceVertexCounts");
-            let indices_str = extract_bracket_attr(&mesh_own, "faceVertexIndices");
+            let (mesh_own, child_xf) = (&own_text, place.xf);
+            let pts_str = extract_bracket_attr(mesh_own, "points");
+            let counts_str = extract_bracket_attr(mesh_own, "faceVertexCounts");
+            let indices_str = extract_bracket_attr(mesh_own, "faceVertexIndices");
             if let (Some(ps), Some(cs), Some(is)) = (pts_str, counts_str, indices_str) {
                 let pnums = parse_numbers(ps);
                 let cnums = parse_numbers(cs);
@@ -583,10 +720,10 @@ fn parse_usda_block(
                 }
 
                 let mut mesh = PolyMesh::new();
-                if let Some(dcol) = extract_bracket_attr(&mesh_own, "primvars:displayColor") {
+                if let Some(dcol) = extract_bracket_attr(mesh_own, "primvars:displayColor") {
                     let cvals = parse_numbers(dcol);
                     if cvals.len() >= 3 {
-                        let alpha = extract_bracket_attr(&mesh_own, "primvars:displayOpacity")
+                        let alpha = extract_bracket_attr(mesh_own, "primvars:displayOpacity")
                             .and_then(|s| parse_numbers(s).first().copied())
                             .map(|v| (v as f32).clamp(0.0, 1.0))
                             .unwrap_or(1.0);
@@ -608,8 +745,11 @@ fn parse_usda_block(
                 }
                 let mut weld: HashMap<(u64, u64, u64), usize> = HashMap::new();
                 let imported_tag = [crate::mesh::Tag::from("imported")];
+                // Which face of the part each face of the file became.
+                let mut face_at: Vec<Option<usize>> = Vec::with_capacity(cnums.len());
                 let mut cursor = 0usize;
                 for &cf in &cnums {
+                    face_at.push(None);
                     if cf < 3.0 {
                         cursor = cursor.saturating_add(cf.max(0.0) as usize);
                         continue;
@@ -646,7 +786,8 @@ fn parse_usda_block(
                         ring.reverse();
                     }
                     if ring.len() >= 3 {
-                        mesh.add_face_with_tags(ring, 0, None, &imported_tag);
+                        let fi = mesh.add_face_with_tags(ring, 0, None, &imported_tag);
+                        face_at[face_at.len() - 1] = Some(fi);
                         ctx.total_faces += 1;
                     }
                 }
@@ -654,25 +795,55 @@ fn parse_usda_block(
                     ensure_outward_winding_if_closed(&mut mesh);
                     let unique = push_unique_name(name, &mut ctx.used_names);
                     ctx.parts.push((unique, mesh));
-                }
-            }
-            // Recurse into any nested child prims, inheriting this Mesh's transform without re-applying it.
-            let (_, mesh_children) = split_own_and_children(child_body)?;
-            for (ckind, cname, cbody) in mesh_children {
-                if !matches!(ckind, "Material" | "Shader") {
-                    if ckind == "Mesh" {
-                        let wrapped = format!("def Mesh \"{cname}\" {{ {cbody} }}");
-                        parse_usda_block(&wrapped, child_xf, depth + 1, ctx)?;
-                    } else {
-                        parse_usda_block(cbody, child_xf, depth + 1, ctx)?;
+                    let mut subsets = Vec::new();
+                    for &(_, _, subset) in grandchildren.iter().filter(|(kind, _, _)| *kind == "GeomSubset") {
+                        if let (Some(path), Some(indices)) = (bound_material(subset), extract_bracket_attr(subset, "indices")) {
+                            let faces = parse_numbers(indices)
+                                .into_iter()
+                                .filter_map(|i| face_at.get(i as usize).copied().flatten())
+                                .collect();
+                            subsets.push((path, faces));
+                        }
                     }
+                    ctx.bindings.push(UsdBindings { whole: place.material.clone(), subsets });
                 }
             }
-        } else if !matches!(kind, "Material" | "Shader") {
-            parse_usda_block(child_body, world_xf, depth + 1, ctx)?;
         }
+        parse_usda_prims(grandchildren, &place, depth + 1, ctx)?;
     }
     Ok(())
+}
+
+/// Gives each part the materials it binds. One that the file lacks leaves the part as it is.
+fn bind_usd_materials(ctx: &mut UsdParseCtx) {
+    for ((_, mesh), bindings) in ctx.parts.iter_mut().zip(&ctx.bindings) {
+        let shown = mesh.materials.first().map(|m| m.color);
+        let find = |path: &String| {
+            ctx.materials.get(path).map(|found| {
+                let mut material = found.material.clone();
+                if let (false, Some([r, g, b, _])) = (found.has_color, shown) {
+                    material.color = [r, g, b, material.color[3]];
+                }
+                material
+            })
+        };
+        if let Some(material) = bindings.whole.as_ref().and_then(find) {
+            mesh.materials = vec![material];
+        }
+        let mut slots: HashMap<&String, u16> = HashMap::new();
+        for (path, faces) in &bindings.subsets {
+            let Some(material) = find(path) else { continue };
+            if mesh.materials.is_empty() {
+                mesh.materials.push(Material::default());
+            }
+            let Ok(next) = u16::try_from(mesh.materials.len()) else { break };
+            let slot = *slots.entry(path).or_insert(next);
+            if slot == next {
+                mesh.materials.push(material);
+            }
+            faces.iter().for_each(|&fi| mesh.faces[fi].mat_id = slot);
+        }
+    }
 }
 
 /// Import an OpenUSD ASCII (`.usda`) file as `(declared_unit, is_yup, Vec<(part_name, PolyMesh)>)`.
@@ -722,8 +893,12 @@ pub fn read_usda_parts(bytes: &[u8]) -> Result<(Unit, bool, super::NamedParts), 
         parts: Vec::new(),
         used_names: UsedNames::new(),
         total_faces: 0,
+        materials: HashMap::new(),
+        bindings: Vec::new(),
     };
-    parse_usda_block(&clean, mat4_identity(), 0, &mut ctx)?;
+    let root = UsdPlace { xf: mat4_identity(), path: String::new(), material: None };
+    parse_usda_block(&clean, &root, 0, &mut ctx)?;
+    bind_usd_materials(&mut ctx);
     if ctx.parts.is_empty() {
         return Err("USDA contained no valid Mesh prims".into());
     }
