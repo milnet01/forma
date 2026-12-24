@@ -718,9 +718,10 @@ fn usd_prim_metadata_may_hold_braces() {
 
 #[test]
 fn usd_transforms_turn_and_undo() {
+    // Corners are numbered as the faces reach them, so (2,0,0) is the third.
     let far_corner = |ops: &str| {
         let layer = usda(&format!("def Mesh \"T\" {{\n    {ops}\n    {USD_TET}\n}}"));
-        read_usda_parts(&layer).map(|(_, _, parts)| parts[0].1.verts[1])
+        read_usda_parts(&layer).map(|(_, _, parts)| parts[0].1.verts[2])
     };
     let half = std::f64::consts::FRAC_1_SQRT_2;
     let cases = [

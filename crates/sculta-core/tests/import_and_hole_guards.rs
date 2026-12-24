@@ -437,7 +437,7 @@ fn fbx_copies_of_one_geometry_are_limited() {
     let indices = vec!["-1"; 10_000].join(",");
     let mut models = String::new();
     let mut links = String::new();
-    for id in 2..203 {
+    for id in 2..403 {
         models.push_str(&format!("Model: {id}, \"Model::m\", \"Mesh\" {{\n}}\n"));
         links.push_str(&format!("C: \"OO\", 1, {id}\n"));
     }
@@ -468,7 +468,7 @@ fn polylists_and_braces_are_checked() {
     let err = import_error(dae.as_bytes(), "dae");
     assert!(err.contains("more than one <p>"), "{err}");
 
-    let usda = format!("#usda 1.0\n{}", "def {\n".repeat(100));
+    let usda = format!("#usda 1.0\n{}", "def Xform \"a\" {\n".repeat(100));
     let err = import_error(usda.as_bytes(), "usda");
-    assert!(err.contains("more than 64 unclosed braces"), "{err}");
+    assert!(err.contains("more than 64 unclosed brackets"), "{err}");
 }

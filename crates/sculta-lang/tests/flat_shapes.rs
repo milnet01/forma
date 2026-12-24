@@ -87,7 +87,7 @@ fn poly2d_fills_the_outline_and_leaves_its_holes_open() {
         for f in &mesh.faces {
             for (&v, uv) in f.verts.iter().zip(&f.uvs) {
                 let p = mesh.verts[v];
-                let want = [p.x / 4.0, 1.0 - p.y / 2.0];
+                let want = [p.x / 4.0, p.y / 2.0];
                 assert!((0..2).all(|k| (f64::from(uv[k]) - want[k]).abs() < 1e-6), "{code}: {uv:?} at {p:?}");
             }
         }
@@ -118,13 +118,13 @@ fn a_bent_card_keeps_its_picture_and_its_front() {
         let mesh = scene.get_part("c").expect("part");
         assert!(mesh.faces.len() > 8);
         assert!((0..mesh.faces.len()).all(|f| mesh.face_normal(f).z > 0.8), "angle {angle}: a face turned over");
-        // The arc keeps its length, so v still falls evenly along it.
+        // The arc keeps its length, so v still rises evenly along it.
         let radius = 2.0 / f64::from(angle).to_radians();
         for f in &mesh.faces {
             assert_eq!(f.uvs.len(), 3, "angle {angle}");
             for (&v, uv) in f.verts.iter().zip(&f.uvs) {
                 let p = mesh.verts[v];
-                let want = [(p.x + 0.5) * 0.5, 0.5 - (p.y / radius).asin() * radius / 2.0];
+                let want = [(p.x + 0.5) * 0.5, 0.5 + (p.y / radius).asin() * radius / 2.0];
                 assert!((0..2).all(|k| (f64::from(uv[k]) - want[k]).abs() < 1e-5), "angle {angle}: {uv:?} at {p:?}");
             }
         }

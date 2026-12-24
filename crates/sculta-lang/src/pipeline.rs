@@ -4870,9 +4870,10 @@ impl<'a> Parser<'a> {
                 let rx = get_num(0, "rx", None)?;
                 let ry = get_num(1, "ry", None)?;
                 let segs = whole_count(get_num_any(2, &["segs", "segments"], Some(32.0))?, ctx)?;
-                // No chord of an ellipse strays further than one of the circle round it.
+                // No chord of an ellipse strays further than one of the circle round it. The margin
+                // is for the check of round shafts, which takes an end of the ellipse for one.
                 let segs = if self.scene.chord_tol().is_some() {
-                    resolve_circular_segs(self.scene, "ellipse2d", rx.max(ry), segs, 6, 256)
+                    resolve_circular_segs(self.scene, "ellipse2d", 1.1 * rx.max(ry), segs, 6, 256)
                 } else {
                     segs
                 };

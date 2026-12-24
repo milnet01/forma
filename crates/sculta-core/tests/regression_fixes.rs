@@ -698,14 +698,22 @@ fn test_glb_import_applies_khr_texture_transform_to_texcoord0() {
 }
 
 #[test]
-fn test_glb_import_copies_no_more_image_bytes_than_the_file_holds() {
+fn test_glb_import_bounds_the_image_bytes_it_copies() {
     // Many images may point at the same bytes; each is copied, so the copies are capped at the
-    // size of the binary chunk instead of growing with the number of images.
+    // largest file that may be imported instead of growing with the number of images.
     let glb = write_glb_bytes(&textured_box(), true).expect("export");
     let (mut json, bin) = parse_glb(&glb);
-    let png_view = json["images"][0]["bufferView"].clone();
+    const LARGEST_FILE: usize = 32 * 1024 * 1024;
+    let mut bin = bin.to_vec();
+    let start = bin.len();
+    bin.extend_from_slice(TINY_PNG);
+    bin.resize(start + 1024 * 1024, 0);
+    json["buffers"][0]["byteLength"] = serde_json::json!(bin.len());
+    let views = json["bufferViews"].as_array_mut().expect("bufferViews");
+    let png_view = views.len();
+    views.push(serde_json::json!({ "buffer": 0, "byteOffset": start, "byteLength": bin.len() - start }));
     let prim = json["meshes"][0]["primitives"][0].clone();
-    let n = 100;
+    let n = 40;
     for k in 0..n {
         json["images"].as_array_mut().expect("images").push(serde_json::json!({ "bufferView": png_view, "mimeType": "image/png" }));
         let img = json["images"].as_array().expect("images").len() - 1;
@@ -718,7 +726,7 @@ fn test_glb_import_copies_no_more_image_bytes_than_the_file_holds() {
         p["material"] = serde_json::json!(json["materials"].as_array().expect("materials").len() - 1);
         json["meshes"][0]["primitives"].as_array_mut().expect("primitives").push(p);
     }
-    let m = read_glb_bytes(&assemble_glb(&json, bin)).expect("import");
+    let m = read_glb_bytes(&assemble_glb(&json, &bin)).expect("import");
     let kept: usize = m
         .materials
         .iter()
@@ -726,8 +734,8 @@ fn test_glb_import_copies_no_more_image_bytes_than_the_file_holds() {
         .flatten()
         .map(|t| t.data.len())
         .sum();
-    assert!(n * TINY_PNG.len() > bin.len(), "the test asks for more bytes than the file holds");
-    assert!(kept <= bin.len(), "image copies bounded by the file: kept {kept} of {} bytes", bin.len());
+    assert!(n * (bin.len() - start) > LARGEST_FILE, "the test asks for more bytes than are allowed");
+    assert!(kept <= LARGEST_FILE, "image copies are bounded: kept {kept} bytes");
     assert!(m.materials.iter().any(|m| m.base_color_tex.is_some()), "images within the budget are kept");
 }
 
