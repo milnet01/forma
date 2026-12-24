@@ -258,14 +258,14 @@ fn axis_conversion_between_yup_and_zup() {
     let box_zup = make_box(2.0, 4.0, 6.0, 1);
     let obj_zup = export_mesh_bytes_with_unit(&box_zup, "obj", Unit::Meter).expect("write obj");
 
-    // Export Z-up OBJ as Y-up OBJ: (x, y, z) -> (x, z, -y), so size becomes [2, 6, 4].
+    // Export Z-up OBJ as Y-up OBJ: (x, y, z) -> (x, z, -y), so the size in the file is [2, 6, 4].
     let mut to_yup = ConvertOptions::new();
     to_yup.to_up = UpAxis::YUp;
     let (obj_yup, rep_yup) =
         convert_bytes(&obj_zup, Format::Obj, Format::Obj, &to_yup).expect("obj z -> y");
     assert_eq!(rep_yup.source_up, "z");
     assert_eq!(rep_yup.target_up, "y");
-    let raw_yup = import_mesh_bytes(&obj_yup, "obj").expect("read raw yup obj");
+    let raw_yup = sculta_core::import::import_mesh_bytes_with_opts(&obj_yup, "obj", Some(false)).expect("read raw yup obj");
     let inv_yup = MeshInvariants::compute(&raw_yup);
     assert!(
         approx_eq(inv_yup.size[0], 2.0, 1e-4)
@@ -1162,4 +1162,88 @@ Connections:  {
         "FBX PreRotation size {:?} != [2, 1, 4]",
         fbx_inv.size
     );
+}
+
+/// A one-triangle `.gltf` in `dir` whose buffer and picture are side files named by `bin` and `image`.
+fn textured_gltf(dir: &std::path::Path, bin: &str, image: &str) -> std::path::PathBuf {
+    let json = format!(
+        r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{{"mesh":0}}],
+        "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}},"material":0}}]}}],
+        "materials":[{{"pbrMetallicRoughness":{{"baseColorTexture":{{"index":0}}}}}}],
+        "textures":[{{"source":0}}],"images":[{{"uri":"{image}"}}],
+        "buffers":[{{"uri":"{bin}","byteLength":36}}],"bufferViews":[{{"buffer":0,"byteLength":36}}],
+        "accessors":[{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}}]}}"#
+    );
+    let path = dir.join("model.gltf");
+    std::fs::write(&path, json).expect("write gltf");
+    path
+}
+
+#[test]
+fn a_gltf_keeps_a_side_picture_larger_than_its_geometry_and_reads_escaped_names() {
+    let dir = temp_dir("gltf_side_names");
+    let corners: Vec<u8> = [0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0].iter().flat_map(|v| v.to_le_bytes()).collect();
+    // Only the first bytes of a picture are looked at.
+    let mut picture = b"\x89PNG\r\n\x1a\n".to_vec();
+    picture.resize(20_000, 0);
+    for name in ["tri.bin", "my tri.bin", "100%.bin"] {
+        std::fs::write(dir.join(name), &corners).expect("write bin");
+    }
+    for name in ["skin.png", "my skin.png"] {
+        std::fs::write(dir.join(name), &picture).expect("write picture");
+    }
+    for (bin, image) in [("tri.bin", "skin.png"), ("my%20tri.bin", "my%20skin.png"), ("100%.bin", "skin.png")] {
+        let path = textured_gltf(&dir, bin, image);
+        let mesh = sculta_core::import::import_mesh(&path).unwrap_or_else(|e| panic!("{bin}: {e}"));
+        let kept = mesh.materials[0].base_color_tex.as_ref().unwrap_or_else(|| panic!("{image} was dropped"));
+        assert_eq!(kept.data.len(), picture.len());
+    }
+    let path = textured_gltf(&dir, "%2e%2e/tri.bin", "skin.png");
+    let err = sculta_core::import::import_mesh(&path).expect_err("an escaped path must not leave the folder");
+    assert!(err.contains("safe relative path"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_solid_cube_survives_vox_at_high_resolution() {
+    let cube = make_box(1.0, 1.0, 1.0, 1);
+    let bytes = sculta_core::export::write_vox_bytes(&cube, 128).expect("write vox");
+    let mesh = import_mesh_bytes(&bytes, "vox").expect("read back more than 100,000 voxels");
+    // 128 x 128 squares on each side, and none inside.
+    assert_eq!(mesh.faces.len(), 6 * 128 * 128);
+}
+
+#[test]
+fn svg_shapes_that_are_never_drawn_are_not_extruded() {
+    let size = |hidden: &str| {
+        let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg">{hidden}<circle cx="0" cy="0" r="5"/></svg>"#);
+        import_mesh_bytes(svg.as_bytes(), "svg").unwrap_or_else(|e| panic!("{hidden}: {e}")).aabb().size().x
+    };
+    let plate = r#"<rect x="-12" y="-12" width="24" height="24"/>"#;
+    for hidden in [
+        format!("<defs><clipPath id=\"a\">{plate}</clipPath></defs>"),
+        format!("<defs>{plate}</defs>"),
+        format!("<mask><g>{plate}</g></mask>"),
+        format!("<g display=\"none\">{plate}</g>"),
+        format!("<g style=\"opacity:1; display:none\">{plate}</g>"),
+        format!("<defs><circle id=\"b\" cx=\"0\" cy=\"0\" r=\"2\"/>{plate}</defs><use href=\"#b\"/>"),
+        "<defs/>".to_string(),
+    ] {
+        assert!(approx_eq(size(&hidden), 10.0, 0.1), "{hidden}: {}", size(&hidden));
+    }
+    let named = plate.replace("<rect", "<rect id=\"p\"");
+    for drawn in [format!("<g>{plate}</g>"), format!("<defs><g>{named}</g></defs><use xlink:href=\"#p\"/>")] {
+        assert!(approx_eq(size(&drawn), 24.0, 1e-6), "{drawn}");
+    }
+}
+
+#[test]
+fn a_y_up_obj_says_so_and_reloads_upright() {
+    let tall = export_mesh_bytes_with_unit(&make_box(1.0, 2.0, 6.0, 1), "stl", Unit::Meter).expect("stl");
+    let mut opts = ConvertOptions::new();
+    opts.to_up = UpAxis::YUp;
+    let (obj, _) = convert_bytes(&tall, Format::Stl, Format::Obj, &opts).expect("convert");
+    assert!(String::from_utf8_lossy(&obj).contains("# up: Y"));
+    let size = import_mesh_bytes(&obj, "obj").expect("reload").aabb().size();
+    assert!(approx_eq(size.z, 6.0, 1e-5), "{size:?}");
 }

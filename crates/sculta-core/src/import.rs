@@ -5,6 +5,7 @@
 
 use crate::math::{Aabb, Vec3};
 use crate::mesh::{Material, PolyMesh, Texture};
+use crate::units::Unit;
 use serde_json::Value;
 use smallvec::SmallVec;
 use std::collections::{HashMap, HashSet};
@@ -1341,6 +1342,7 @@ fn read_texture(
                 owned = resolve_gltf_uri_bytes(uri, base_dir, *budget).ok()?;
                 &owned
             };
+            *budget = budget.checked_sub(bytes.len())?;
             // glTF 2.0 "Images": the first bytes identify the format.
             let mime = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
                 "image/png"
@@ -1349,7 +1351,6 @@ fn read_texture(
             } else {
                 return None;
             };
-            *budget = budget.checked_sub(bytes.len())?;
             Some((mime, Arc::from(bytes)))
         })
         .clone()?;
@@ -1460,6 +1461,27 @@ fn buffer_slice<'a>(bv: &Value, buffers: &'a [&'a [u8]]) -> Result<&'a [u8], Str
         .ok_or_else(|| format!("glTF bufferView references missing buffer {idx}"))
 }
 
+/// Undoes the `%20` style escapes of a glTF URI. A `%` that starts no escape stays as it is.
+fn percent_decode(uri: &str) -> Result<String, String> {
+    let hex = |b: Option<&u8>| b.and_then(|&b| char::from(b).to_digit(16));
+    let bytes = uri.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match (bytes[i], hex(bytes.get(i + 1)), hex(bytes.get(i + 2))) {
+            (b'%', Some(hi), Some(lo)) => {
+                out.push((hi * 16 + lo) as u8);
+                i += 3;
+            }
+            (b, ..) => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).map_err(|_| format!("glTF external URI '{uri}' is not valid UTF-8"))
+}
+
 fn resolve_gltf_uri_bytes(
     uri: &str,
     base_dir: Option<&Path>,
@@ -1476,7 +1498,8 @@ fn resolve_gltf_uri_bytes(
             "glTF external URI '{uri}' cannot be loaded from raw bytes; embed as a data URI or load from a file path"
         ));
     };
-    let rel = Path::new(uri);
+    let decoded = percent_decode(uri)?;
+    let rel = Path::new(&decoded);
     if rel.is_absolute()
         || !rel.components().all(|c| {
             matches!(
@@ -1499,14 +1522,17 @@ fn resolve_gltf_uri_bytes(
     use std::io::Read;
     let file = std::fs::File::open(&full)
         .map_err(|e| format!("read glTF buffer '{}': {e}", full.display()))?;
+    let too_large = || format!("glTF external buffer '{uri}' exceeds max import size ({max_bytes} bytes)");
+    // Many images may name one file that is too large: do not read it each time.
+    if file.metadata().is_ok_and(|m| m.len() > max_bytes as u64) {
+        return Err(too_large());
+    }
     let mut out = Vec::new();
     file.take(max_bytes as u64 + 1)
         .read_to_end(&mut out)
         .map_err(|e| format!("read glTF buffer '{}': {e}", full.display()))?;
     if out.len() > max_bytes {
-        return Err(format!(
-            "glTF external buffer '{uri}' exceeds max import size ({max_bytes} bytes)"
-        ));
+        return Err(too_large());
     }
     Ok(out)
 }
@@ -1583,7 +1609,7 @@ fn read_glb_geometry_with_quads(
     let sources = GltfSources {
         buffers: &buffers,
         base_dir: None,
-        image_budget: bin.len(),
+        image_budget: MAX_IMPORT_BYTES,
         restore_quads,
     };
     read_gltf_document(
@@ -1625,11 +1651,10 @@ pub(crate) fn read_gltf_geometry(
         }
     }
     let refs: Vec<&[u8]> = owned_buffers.iter().map(Vec::as_slice).collect();
-    let total_bufs: usize = refs.iter().map(|b| b.len()).sum();
     let sources = GltfSources {
         buffers: &refs,
         base_dir,
-        image_budget: total_bufs.max(bytes.len()).min(MAX_IMPORT_BYTES),
+        image_budget: MAX_IMPORT_BYTES,
         restore_quads: true,
     };
     read_gltf_document(
@@ -2901,6 +2926,30 @@ pub fn import_mesh_bytes_with_opts(
             Err(error)
         }
     }
+}
+
+/// `import_mesh_bytes_with_opts`, with the unit the file declares, if its format holds one.
+/// The mesh is still in that unit.
+pub(crate) fn import_mesh_bytes_with_unit(
+    bytes: &[u8],
+    ext: &str,
+    yup: Option<bool>,
+) -> Result<(Option<Unit>, PolyMesh), String> {
+    let (unit, parts) = match ext.to_lowercase().as_str() {
+        "usda" => read_usda_parts(bytes).map(|(u, _, p)| (u, p)),
+        "usdz" => read_usdz_parts(bytes).map(|(u, _, p)| (u, p)),
+        "dae" => read_dae_parts(bytes).map(|(u, _, p)| (u, p)),
+        "fbx" => read_fbx_parts(bytes).map(|(u, _, p)| (u, p)),
+        "amf" => read_amf_parts(bytes),
+        "3mf" => read_3mf_parts(bytes),
+        _ => return Ok((None, import_mesh_bytes_with_opts(bytes, ext, yup)?)),
+    }?;
+    let mut parts = parts.into_iter().map(|(_, mesh)| mesh);
+    let mut merged = parts.next().ok_or_else(|| format!(".{ext} file contained no valid meshes"))?;
+    for part in parts {
+        merged.append_mesh(&part);
+    }
+    Ok((Some(unit), merged))
 }
 
 /// Import mesh bytes by any supported format extension (`.glb`, `.gltf`, `.obj`, `.stl`, `.3mf`,

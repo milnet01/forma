@@ -93,7 +93,7 @@ pub fn read_vox_parts(bytes: &[u8]) -> Result<Vec<(String, PolyMesh)>, String> {
                     bytes[content_start + 2],
                     bytes[content_start + 3],
                 ]) as usize;
-                if n > MAX_IMPORT_FACES / 2 || content_start + 4 + n * 4 > content_end {
+                if n > (content_sz - 4) / 4 {
                     return Err("VOX XYZI voxel count out of bounds".into());
                 }
                 let mut vox = Vec::with_capacity(n);
@@ -270,7 +270,8 @@ fn ray_tri_z_hit(px: f64, py: f64, a: Vec3, b: Vec3, c: Vec3) -> Option<f64> {
     let bu = u * inv;
     let bv = v * inv;
     let bw = w * inv;
-    if bu >= -1e-9 && bv >= -1e-9 && bw >= -1e-9 {
+    // No tolerance: two faces that share an edge must not both count a ray beside it.
+    if bu >= 0.0 && bv >= 0.0 && bw >= 0.0 {
         Some(bu * a.z + bv * b.z + bw * c.z)
     } else {
         None

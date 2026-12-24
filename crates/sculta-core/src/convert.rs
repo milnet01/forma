@@ -12,7 +12,7 @@
 use crate::export_opts::ExportSettings;
 use crate::import::{
     read_3mf_parts, read_amf_parts, read_dae_parts, read_dxf_extruded, read_fbx_parts,
-    read_glb_geometry, read_gltf_geometry, read_obj_bytes, read_obj_parts, read_off_bytes,
+    read_glb_geometry, read_gltf_geometry, read_obj_bytes_with_opts, read_obj_parts_with_opts, read_off_bytes,
     read_ply_bytes, read_stl_bytes, read_svg_extruded, read_usda_parts, read_usdz_parts,
     read_vox_parts, read_wrl_parts, read_x3d_parts, step_import_hint, GlbImportWarnings,
 };
@@ -824,17 +824,21 @@ fn load_scene_internal(
             )
         }
         Format::Obj => {
-            let mut items: Vec<(String, String, PolyMesh)> = if preserve {
-                read_obj_parts(input)
+            // The file may name its own up axis, which an explicit choice overrides.
+            let yup = match opts.from_up {
+                UpAxis::Auto => None,
+                axis => Some(axis == UpAxis::YUp),
+            };
+            let items: Vec<(String, String, PolyMesh)> = if preserve {
+                read_obj_parts_with_opts(input, yup)
                     .map_err(ConvertError::Import)?
                     .into_iter()
                     .map(|(n, m)| (n, String::new(), m))
                     .collect()
             } else {
-                let mesh = read_obj_bytes(input).map_err(ConvertError::Import)?;
+                let mesh = read_obj_bytes_with_opts(input, yup).map_err(ConvertError::Import)?;
                 vec![(default_part_name.to_string(), String::new(), mesh)]
             };
-            apply_axis_override_if_needed(&mut items, false, opts.from_up);
             (items, None)
         }
         Format::Stl => {
@@ -1192,7 +1196,10 @@ fn export_loaded_bytes(
                     .map_err(|e| ConvertError::Export(e.to_string()))
             }
         }
-        Format::Obj | Format::ThreeMf | Format::Off | Format::Amf | Format::Step => {
+        Format::Obj => scene
+            .export_scene_obj_bytes(export_yup)
+            .map_err(|e| ConvertError::Export(e.to_string())),
+        Format::ThreeMf | Format::Off | Format::Amf | Format::Step => {
             if export_yup {
                 let mut mapped = scene.map_world_meshes(|mesh| mesh.rotate_mat3(&ZUP_TO_YUP));
                 mapped.export_settings = scene.export_settings;

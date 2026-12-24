@@ -576,8 +576,7 @@ impl Scene {
             e.eq_ignore_ascii_case("glb")
         });
         let is_gltf = ext.is_some_and(|e| e.eq_ignore_ascii_case("gltf"));
-        let is_3mf = ext.is_some_and(|e| e.eq_ignore_ascii_case("3mf"));
-        let mut declared_unit: Option<Unit> = None;
+        let declared_unit: Option<Unit>;
         let mut mesh = if is_glb {
             declared_unit = Some(Unit::Meter);
             crate::import::read_glb_with_warnings(&self.glb_source(path_or_key)?, yup, warnings)?
@@ -591,7 +590,7 @@ impl Scene {
                     .map_err(|e| format!("read {}: {e}", resolved.display()))?;
                 crate::import::read_gltf_with_warnings(&bytes, resolved.parent(), yup, warnings)?
             }
-        } else if is_3mf {
+        } else {
             let bytes = if let Some(b) = self.assets.get(path_or_key) {
                 std::borrow::Cow::Borrowed(b.as_slice())
             } else {
@@ -600,23 +599,12 @@ impl Scene {
                     .map_err(|e| format!("read {}: {e}", resolved.display()))?;
                 std::borrow::Cow::Owned(data)
             };
-            let (u, parts) = crate::import::read_3mf_parts(&bytes)?;
-            declared_unit = Some(u);
-            let mut iter = parts.into_iter();
-            let (_, mut merged) = iter
-                .next()
-                .ok_or_else(|| "3MF archive contained no valid triangle meshes".to_string())?;
-            for (_, part) in iter {
-                merged.append_mesh(&part);
-            }
-            merged
-        } else if let Some(bytes) = self.assets.get(path_or_key) {
-            crate::import::import_mesh_bytes_with_opts(bytes, ext.unwrap_or("glb"), yup)?
-        } else {
-            crate::import::import_mesh_with_opts(&self.resolve_import_path(path_or_key)?, yup)?
+            let (unit, mesh) = crate::import::import_mesh_bytes_with_unit(&bytes, ext.unwrap_or(""), yup)?;
+            declared_unit = unit;
+            mesh
         };
-        // Formats with a declared physical unit (glTF/GLB = metres, 3MF = XML unit)
-        // scale into the active scene unit. Unitless formats (.obj/.stl/.ply/.off)
+        // Formats with a declared physical unit (glTF/GLB = metres, 3MF, USD, DAE, AMF and FBX = the
+        // file's own) scale into the active scene unit. Unitless formats (.obj/.stl/.ply/.off)
         // are read directly in model units, matching their export.
         if let Some(src_unit) = declared_unit {
             let scale = src_unit.meters_per_unit() / self.unit.meters_per_unit();
@@ -1660,33 +1648,7 @@ impl Scene {
                 let glb = self.export_scene_glb_bytes(true)?;
                 crate::export::glb_to_gltf_bytes(&glb).map_err(SceneError::OpFailed)
             }
-            "obj" => {
-                let meshes = self.collect_scene_meshes()?;
-                let smoothed: Vec<(String, std::borrow::Cow<'_, PolyMesh>)> = meshes
-                    .into_iter()
-                    .map(|(n, m)| {
-                        let (angle, weighted) =
-                            crate::export_opts::effective_smoothing(&m, &self.export_settings);
-                        let own = (
-                            m.smooth_angle_deg.filter(|a| *a > 0.0),
-                            m.weighted_normals,
-                        );
-                        if own == (angle, weighted) {
-                            (n, m)
-                        } else {
-                            let mut cloned = m.into_owned();
-                            cloned.smooth_angle_deg = angle;
-                            cloned.weighted_normals = weighted;
-                            (n, std::borrow::Cow::Owned(cloned))
-                        }
-                    })
-                    .collect();
-                let refs: Vec<(&str, &PolyMesh)> = smoothed
-                    .iter()
-                    .map(|(n, m)| (n.as_str(), m.as_ref()))
-                    .collect();
-                crate::export::write_scene_obj_bytes(&refs).map_err(SceneError::OpFailed)
-            }
+            "obj" => self.export_scene_obj_bytes(false),
             "3mf" => {
                 let meshes = self.collect_scene_meshes()?;
                 let refs: Vec<(&str, &PolyMesh)> = meshes
@@ -1809,6 +1771,35 @@ impl Scene {
                 ),
             )),
         }
+    }
+
+    /// Export the scene as `.obj` bytes, Z-up or (`yup`) turned to Y-up and labelled so.
+    pub(crate) fn export_scene_obj_bytes(&self, yup: bool) -> Result<Vec<u8>, SceneError> {
+        let meshes = self.collect_scene_meshes()?;
+        let smoothed: Vec<(String, std::borrow::Cow<'_, PolyMesh>)> = meshes
+            .into_iter()
+            .map(|(n, m)| {
+                let (angle, weighted) =
+                    crate::export_opts::effective_smoothing(&m, &self.export_settings);
+                let own = (
+                    m.smooth_angle_deg.filter(|a| *a > 0.0),
+                    m.weighted_normals,
+                );
+                if own == (angle, weighted) {
+                    (n, m)
+                } else {
+                    let mut cloned = m.into_owned();
+                    cloned.smooth_angle_deg = angle;
+                    cloned.weighted_normals = weighted;
+                    (n, std::borrow::Cow::Owned(cloned))
+                }
+            })
+            .collect();
+        let refs: Vec<(&str, &PolyMesh)> = smoothed
+            .iter()
+            .map(|(n, m)| (n.as_str(), m.as_ref()))
+            .collect();
+        crate::export::write_scene_obj_bytes_with_yup(&refs, yup).map_err(SceneError::OpFailed)
     }
 
     /// Export all named scene parts as a multi-part scene file

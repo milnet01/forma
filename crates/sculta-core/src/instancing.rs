@@ -5,7 +5,7 @@
 //!   `(V, F, connectivity, material, smooth, UV)` signature, then recovers exact
 //!   rigid + scale transforms (`Trs`) from "deep-transformed" copies via fast
 //!   pointer/translation paths and a deterministic 4-point canonical basis
-//!   (`L = B * A^-1`, verified across every vertex to `< 1e-4 * diag`).
+//!   (`L = B * A^-1`, verified across every vertex to within 32-bit rounding).
 //! - **Layer 3 (`int4` ScenePackPolicy):** A ~200-byte integer-only quantized
 //!   MLP (`12 -> 16 -> 4`, `~0.5 µs` CPU/WASM, bit-exact) that selects per-cluster
 //!   packaging (`Standalone`, `DataInstance`, `GpuInstance`, or
@@ -266,22 +266,11 @@ impl Trs {
             return mesh.clone();
         }
         let mut out = mesh.clone();
-        let l = self.linear_mat3();
-        let t = Vec3::new(
-            self.translation[0],
-            self.translation[1],
-            self.translation[2],
-        );
-        for v in &mut out.verts {
-            *v = v.mul_mat3(&l) + t;
-        }
-        let (r, s) = (self.rotation_mat3(), Vec3::new(self.scale[0], self.scale[1], self.scale[2]));
-        for n in out.faces.iter_mut().flat_map(|f| &mut f.normals) {
-            *n = n.scaled_normal(s).mul_mat3(&r);
-        }
-        if self.scale[0] * self.scale[1] * self.scale[2] < 0.0 {
-            out.flip_winding();
-        }
+        let [sx, sy, sz] = self.scale;
+        out.scale(Vec3::new(sx, sy, sz));
+        out.rotate_mat3(&self.rotation_mat3());
+        let [tx, ty, tz] = self.translation;
+        out.translate(Vec3::new(tx, ty, tz));
         out
     }
 }
@@ -571,7 +560,7 @@ enum MatchKind {
 }
 
 /// Recover an exact `Trs` mapping `proto` vertices onto `cand` vertices (`cand ≈ trs(proto)`).
-/// Runs in O(V) with strict full-mesh verification (`max_err <= 1e-4 * diag`).
+/// Runs in O(V) with strict full-mesh verification (within 32-bit rounding).
 fn solve_trs_between(
     proto: &PolyMesh,
     proto_frame: Option<([usize; 4], [[f64; 3]; 3], f64)>,
@@ -593,7 +582,10 @@ fn solve_trs_between(
         .unwrap_or_else(|| proto.aabb().size().len())
         .max(1e-6);
     let cand_diag = cand.aabb().size().len().max(1e-6);
-    let tol = 1e-4 * diag.max(cand_diag);
+    // Room for rounding only: a wider bore or a fit allowance must not match. Coordinates read from
+    // a GLB are 32-bit, so their rounding grows with the distance from the origin.
+    let far = proto.verts[0].len().max(cand.verts[0].len());
+    let tol = 1e-6 * diag.max(cand_diag) + 2e-7 * far;
     let tol_sq = tol * tol;
 
     // Fast path 1 & 2: pure translation (including identity)

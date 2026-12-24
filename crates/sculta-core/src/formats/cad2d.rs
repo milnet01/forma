@@ -5,11 +5,12 @@
 //! - 2D `.dxf` (`LINE`, `LWPOLYLINE`, `POLYLINE`, `CIRCLE`, `ARC`) → 3D watertight extrude
 //! - 2D `.svg` (`<rect>`, `<circle>`, `<ellipse>`, `<polygon>`, `<polyline>`, `<path>`) → 3D watertight extrude
 
-use super::{fmt_coord, scan_xml_events, XmlEvent, MAX_IMPORT_BYTES};
+use super::{fmt_coord, scan_xml_events, XmlEvent, XmlTag, MAX_IMPORT_BYTES};
 use crate::curves::{check_extrude2d_holes, make_extrude_2d_with_holes_budgeted, ExtrudeBudget};
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
 use crate::primitives::make_extrude_2d;
+use std::collections::HashSet;
 use std::f64::consts::PI;
 use std::fmt::Write;
 
@@ -1330,6 +1331,35 @@ fn parse_svg_path(d: &str, xf: SvgXf) -> Vec<Vec<(f64, f64)>> {
     loops
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum SvgDrawing {
+    Drawn,
+    /// Inside `<defs>` or `<symbol>`: drawn only through a `<use>` that names it.
+    OnlyIfUsed,
+    Never,
+}
+
+/// How an element with the given parent is drawn.
+fn svg_drawing(tag: &XmlTag, parent: SvgDrawing, used: &HashSet<String>) -> SvgDrawing {
+    let local = tag.local_name();
+    let hidden = tag.attr("display").is_some_and(|v| v.trim() == "none")
+        || tag.attr("style").is_some_and(|style| {
+            style
+                .split(';')
+                .filter_map(|rule| rule.split_once(':'))
+                .any(|(name, value)| name.trim() == "display" && value.trim().starts_with("none"))
+        });
+    if parent == SvgDrawing::Never || hidden || matches!(local, "clipPath" | "mask" | "pattern" | "marker") {
+        SvgDrawing::Never
+    } else if tag.attr("id").is_some_and(|id| used.contains(id.trim())) {
+        SvgDrawing::Drawn
+    } else if matches!(local, "defs" | "symbol") {
+        SvgDrawing::OnlyIfUsed
+    } else {
+        parent
+    }
+}
+
 /// Import 2D shapes from an `.svg` (`<rect>`, `<circle>`, `<ellipse>`, `<polygon>`, `<polyline>`, `<path>`,
 /// including `<g transform="...">` hierarchies and `A`/`S`/`T` path commands) and extrude them along Z
 /// by `depth` into a watertight 3D `PolyMesh`.
@@ -1339,12 +1369,35 @@ pub fn read_svg_extruded(bytes: &[u8], depth: f64) -> Result<PolyMesh, String> {
     }
     let xml = std::str::from_utf8(bytes).map_err(|e| format!("SVG invalid UTF-8: {e}"))?;
     let events = scan_xml_events(xml)?;
+    // `<use>` is not followed, so a definition that one names is drawn where it is defined.
+    let used: HashSet<String> = events
+        .iter()
+        .filter_map(|ev| match ev {
+            XmlEvent::Tag(tag) if tag.local_name() == "use" => tag.attr("href"),
+            _ => None,
+        })
+        .map(|target| target.trim().trim_start_matches('#').to_string())
+        .collect();
+    // How each open element is drawn, outermost first.
+    let mut open: Vec<SvgDrawing> = Vec::new();
 
     let mut xf_stack: Vec<SvgXf> = vec![SVG_XF_ID];
     let mut loops: Vec<Vec<(f64, f64)>> = Vec::new();
     for ev in events {
         let XmlEvent::Tag(tag) = ev else { continue };
         let local = tag.local_name();
+        let drawing = if tag.is_end {
+            open.pop().unwrap_or(SvgDrawing::Drawn)
+        } else {
+            let own = svg_drawing(&tag, open.last().copied().unwrap_or(SvgDrawing::Drawn), &used);
+            if !tag.is_self_closing {
+                open.push(own);
+            }
+            own
+        };
+        if drawing == SvgDrawing::Never {
+            continue;
+        }
         if tag.is_end {
             if matches!(local, "g" | "svg") && xf_stack.len() > 1 {
                 xf_stack.pop();
@@ -1364,6 +1417,7 @@ pub fn read_svg_extruded(bytes: &[u8], depth: f64) -> Result<PolyMesh, String> {
                     xf_stack.push(cur_xf);
                 }
             }
+            _ if drawing == SvgDrawing::OnlyIfUsed => {}
             "rect" => {
                 let x = tag
                     .attr("x")

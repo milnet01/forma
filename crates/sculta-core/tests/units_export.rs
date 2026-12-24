@@ -267,3 +267,16 @@ fn scene_unit_flows_through_export_and_snapshots() {
     let scene_glb = s.export_scene_glb_bytes(true).unwrap();
     assert!((glb_position_extent(&scene_glb)[0] - 0.1).abs() < 1e-6);
 }
+
+#[test]
+fn load_scales_every_format_that_declares_a_unit() {
+    for ext in ["usda", "usdz", "dae", "amf", "glb", "3mf"] {
+        let bytes = export_mesh_bytes_with_unit(&slab(), ext, Unit::Millimeter).expect("export in mm");
+        let mut scene = Scene::new();
+        scene.set_unit(Unit::Meter);
+        let key = format!("slab.{ext}");
+        scene.insert_asset(key.clone(), bytes);
+        let size = scene.load_asset_mesh(&key).unwrap_or_else(|e| panic!("{ext}: {e}")).aabb().size();
+        assert!((size.x - 0.1).abs() < 1e-6, "{ext}: {size:?}");
+    }
+}
