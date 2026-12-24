@@ -1431,7 +1431,7 @@ impl Scene {
             .map(|entry| crate::export_opts::prepare_part(&entry.mesh, &self.export_settings))
             .collect();
         // One mesh for all the copies of a prototype, so that they go on sharing it.
-        let mut copied: HashMap<*const PolyMesh, Arc<PolyMesh>> = HashMap::new();
+        let mut copied: BTreeMap<*const PolyMesh, Arc<PolyMesh>> = BTreeMap::new();
         for inst in self.instances.values().flatten() {
             copied
                 .entry(Arc::as_ptr(&inst.mesh))
