@@ -971,6 +971,13 @@ fn warn_if_outside_unit(scene: &mut Scene, ctx: &str, param: &str, values: &[f32
     warn_if_outside_range(scene, ctx, param, values, 0.0, 1.0, hint);
 }
 
+/// A misspelt face name selects nothing, and the part would come out plain without a word.
+fn warn_if_nothing_painted(scene: &mut Scene, ctx: &str, faces: Option<&str>, painted: usize) {
+    if let (Some(faces), 0) = (faces, painted) {
+        scene.push_warning(format!("{ctx}: faces=\"{faces}\" matched no faces, so nothing was painted"));
+    }
+}
+
 /// Maximum number of positional arguments each function accepts.
 fn max_call_positional(name: &str) -> Option<usize> {
     Some(match name {
@@ -7299,7 +7306,8 @@ impl<'a> Parser<'a> {
                             other_owner: None,
                         });
                 }
-                mesh.assign_material(mat, tag_filter);
+                let painted = mesh.assign_material(mat, tag_filter);
+                warn_if_nothing_painted(self.scene, &ctx, tag_filter, painted);
                 Ok(mesh)
             }
             "color" => {
@@ -7355,7 +7363,8 @@ impl<'a> Parser<'a> {
                     roughness: 0.5,
                     ..Default::default()
                 };
-                mesh.assign_material(mat, tag_filter);
+                let painted = mesh.assign_material(mat, tag_filter);
+                warn_if_nothing_painted(self.scene, &ctx, tag_filter, painted);
                 Ok(mesh)
             }
             "mirror" => {
@@ -7952,6 +7961,10 @@ impl<'a> Parser<'a> {
                 }
                 if let Some(mv) = kw.get("multiply") {
                     params.multiply = mv.as_bool(&ctx)?;
+                }
+                if let (Some(selector), Some(faces)) = (&params.selector, kw.get("faces")) {
+                    let painted = selector.select(&mesh).len();
+                    warn_if_nothing_painted(self.scene, &ctx, Some(faces.as_str(&ctx)?), painted);
                 }
                 sculta_core::ops::op_vcolor(&mesh, &params).map_err(|e| format!("{ctx}: {e}"))
             }

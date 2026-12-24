@@ -1904,31 +1904,32 @@ impl PolyMesh {
         idx
     }
 
-    /// Assign a PBR material to faces matching `selector`.
+    /// Assign a PBR material to faces matching `selector`, and say how many there are.
     pub fn assign_material_selector(
         &mut self,
         mat: Material,
         selector: &crate::selector::FaceSelector,
-    ) {
+    ) -> usize {
         let is_all = matches!(selector, crate::selector::FaceSelector::All);
         if !is_all && self.materials.is_empty() {
             self.materials.push(Material::default());
         }
         let selected = selector.select(self);
         let id = self.add_material(mat);
-        for fi in selected {
+        for &fi in &selected {
             self.faces[fi].mat_id = id;
         }
+        selected.len()
     }
 
     /// Assign a PBR material to all faces, or only faces matching `tag_filter`
     /// (parsed as a [`crate::selector::FaceSelector`] so semantic selectors like `"sides"`,
     /// `"all"`, `"top"`, `"z>0"`, as well as arbitrary face tags, all work uniformly).
-    pub fn assign_material(&mut self, mat: Material, tag_filter: Option<&str>) {
+    /// Returns the number of faces assigned.
+    pub fn assign_material(&mut self, mat: Material, tag_filter: Option<&str>) -> usize {
         if let Some(filter) = tag_filter {
             if let Ok(sel) = crate::selector::FaceSelector::parse_simple(filter) {
-                self.assign_material_selector(mat, &sel);
-                return;
+                return self.assign_material_selector(mat, &sel);
             }
         }
         // Ensure slot 0 exists if we're assigning a subset of faces so untagged faces keep default
@@ -1936,11 +1937,14 @@ impl PolyMesh {
             self.materials.push(Material::default());
         }
         let id = self.add_material(mat);
+        let mut assigned = 0;
         for f in &mut self.faces {
             if tag_filter.is_none_or(|t| f.has_tag(t)) {
                 f.mat_id = id;
+                assigned += 1;
             }
         }
+        assigned
     }
 
     pub fn alloc_lineage(&mut self) -> LineageId {

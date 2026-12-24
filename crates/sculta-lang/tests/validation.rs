@@ -1798,3 +1798,62 @@ fn a_time_limit_stops_both_dialects() {
         eval_script(&mut s, dialect, src).expect("within the limit");
     }
 }
+
+#[test]
+fn painting_faces_that_do_not_exist_is_reported() {
+    let warnings = |code: &str| eval_script(&mut Scene::new(), Dialect::Pipe, code).expect(code).warnings;
+    for op in ["mat(\"red\", color=(1,0,0), faces=\"topp\")", "color(1,0,0, faces=\"topp\")", "vcolor((1,0,0), faces=\"topp\")"] {
+        let w = warnings(&format!("p = box(1,1,1) | {op}"));
+        assert!(w.iter().any(|w| w.contains("faces=\"topp\" matched no faces")), "{op}: {w:?}");
+        let w = warnings(&format!("p = box(1,1,1) | {}", op.replace("topp", "top")));
+        assert!(!w.iter().any(|w| w.contains("matched no faces")), "{op}: {w:?}");
+    }
+}
+
+#[test]
+fn between_takes_a_slope() {
+    let faces = |edges: &str| {
+        let mut s = Scene::new();
+        eval_script(&mut s, Dialect::Pipe, &format!("p = box(2,2,1) | bevel({edges}, 0.05)")).expect(edges);
+        s.get_part("p").expect("part").faces.len()
+    };
+    // Only the top faces up, at 0 degrees; the sides stand at 90.
+    assert_eq!(faces("between(slope(0,10),sides)"), faces("top_rim"));
+}
+
+#[test]
+fn a_twisted_loop_spreads_its_twist() {
+    let ring = |twist: u32| {
+        format!(
+            "p = sweep([(-1,-1),(1,-1),(1,1),(-1,1)], [(10*cos(2*pi*i/24), 10*sin(2*pi*i/24), 0) for i in range(24)], closed=true, twist={twist})"
+        )
+    };
+    let volume = |twist: u32| {
+        let mut s = Scene::new();
+        eval_script(&mut s, Dialect::Pipe, &ring(twist)).expect("ring");
+        let inv = MeshInvariants::compute(s.get_part("p").expect("part"));
+        assert!(inv.watertight, "twist {twist}");
+        inv.volume
+    };
+    let plain = volume(0);
+    for twist in [90, 360] {
+        assert!((volume(twist) / plain - 1.0).abs() < 0.02, "twist {twist}: {} of {plain}", volume(twist));
+    }
+    let e = pipe_err(&ring(45));
+    assert!(e.contains("back onto itself"), "{e}");
+}
+
+#[test]
+fn nurbs_needs_a_weight_for_each_point() {
+    let e = pipe_err("p = tube(nurbs([(0,0,0),(5,5,0),(10,0,0)], weights=[1]), r=1)");
+    assert!(e.contains("one weight for each of its 3 control points (got 1)"), "{e}");
+}
+
+#[test]
+fn a_plate_may_have_many_holes() {
+    let mut s = Scene::new();
+    let code = "h = [circle2d(1, at=((i%10)*9-40, (i//10)*9-40)) for i in range(100)]\np = extrude2d(rect2d(100,100), 0, 1, holes=h)";
+    eval_script(&mut s, Dialect::Pipe, code).expect("a hundred holes");
+    let inv = MeshInvariants::compute(s.get_part("p").expect("part"));
+    assert!(inv.watertight && inv.genus == 100, "{inv:?}");
+}

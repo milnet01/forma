@@ -228,6 +228,16 @@ fn axis_tol(axis_span: f64, max_extent: f64) -> f64 {
     (axis_span * 1e-5).max(max_extent * 1e-9).max(1e-12)
 }
 
+/// Splits `a,b` at its first comma outside brackets, so `a` may be `slope(55,90)`.
+fn split_pair(s: &str) -> Option<(&str, &str)> {
+    let mut depth = 0i32;
+    let at = s.find(|c: char| {
+        depth += i32::from(c == '(') - i32::from(c == ')');
+        c == ',' && depth == 0
+    })?;
+    Some((&s[..at], &s[at + 1..]))
+}
+
 impl EdgeSelector {
     pub fn parse_simple(s: &str) -> Result<Self, String> {
         let s = s.trim();
@@ -251,7 +261,7 @@ impl EdgeSelector {
                         .map(|min_deg| Self::Sharp { min_deg })
                         .map_err(|e| e.to_string())
                 } else if let Some(rest) = s.strip_prefix("between:") {
-                    let (a_str, b_str) = rest.split_once(',').ok_or_else(|| {
+                    let (a_str, b_str) = split_pair(rest).ok_or_else(|| {
                         format!(
                             "between selector requires two face selectors 'between:a,b', got '{s}'"
                         )
@@ -263,8 +273,7 @@ impl EdgeSelector {
                 } else if let Some(inner) =
                     s.strip_prefix("between(").and_then(|r| r.strip_suffix(')'))
                 {
-                    let (a_str, b_str) = inner
-                        .split_once(',')
+                    let (a_str, b_str) = split_pair(inner)
                         .ok_or_else(|| format!("between selector requires two face selectors 'between(a,b)', got '{s}'"))?;
                     Ok(Self::Between(
                         FaceSelector::parse_simple(a_str)?,

@@ -282,30 +282,26 @@ fn render_and_draw_paths_with_the_wrong_extension_are_rejected() {
 }
 
 #[test]
-fn repeated_render_and_draw_paths_are_rejected_instead_of_dropped() {
+fn repeated_render_and_draw_paths_each_get_their_picture() {
     let dir = std::env::temp_dir().join(format!("sculta_repeat_out_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let p = |name: &str| dir.join(name).to_string_lossy().into_owned();
-    let (png, svg) = ((p("a.png"), p("b.png")), (p("a.svg"), p("b.svg")));
-    // Each picture goes to one file; eval's model --out repeats on purpose (issue 393).
-    // (command, the flag named in the error, first path, second path); -o is reported as --out.
-    let cases: Vec<(Vec<&str>, &str, &str, &str)> = vec![
-        (vec!["eval", "--render", &png.0, "--render", &png.1], "--render", &png.0, &png.1),
-        (vec!["eval", "--draw", &svg.0, "--draw", &svg.1], "--draw", &svg.0, &svg.1),
-        (vec!["render", "--out", &png.0, "-o", &png.1], "--out", &png.0, &png.1),
-        (vec!["render", "-o", &png.0, "--render", &png.1], "--render", &png.0, &png.1),
-        (vec!["draw", "--out", &svg.0, "-o", &svg.1], "--out", &svg.0, &svg.1),
-        (vec!["draw", "--out", &svg.0, "--draw", &svg.1], "--draw", &svg.0, &svg.1),
+    let (png, svg) = ([p("a.png"), p("b.png")], [p("a.svg"), p("b.svg")]);
+    let cases: Vec<(Vec<&str>, &[String; 2])> = vec![
+        (vec!["eval", "--render", &png[0], "--render", &png[1]], &png),
+        (vec!["eval", "--draw", &svg[0], "--draw", &svg[1]], &svg),
+        (vec!["render", "--out", &png[0], "-o", &png[1]], &png),
+        (vec!["render", "-o", &png[0], "--render", &png[1]], &png),
+        (vec!["draw", "--out", &svg[0], "-o", &svg[1]], &svg),
+        (vec!["draw", "--out", &svg[0], "--draw", &svg[1]], &svg),
     ];
-    for (args, flag, first, second) in cases {
+    for (args, written) in cases {
         let args: Vec<&str> = args.into_iter().chain(["-"]).collect();
         let (code, _, stderr) = run_sculta(&args, "a = box(1, 1, 1)\n");
-        assert_eq!(code, 2, "{args:?}: stderr={stderr}");
-        assert!(stderr.contains(&format!("{flag} given more than once")), "{args:?}: stderr={stderr}");
-        assert!(stderr.contains(first) && stderr.contains(second), "{args:?} must name both paths: {stderr}");
-    }
-    for f in ["a.png", "b.png", "a.svg", "b.svg"] {
-        assert!(!dir.join(f).exists(), "a refused command still wrote {f}");
+        assert_eq!(code, 0, "{args:?}: stderr={stderr}");
+        for path in written {
+            std::fs::remove_file(path).unwrap_or_else(|e| panic!("{args:?} did not write {path}: {e}"));
+        }
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
