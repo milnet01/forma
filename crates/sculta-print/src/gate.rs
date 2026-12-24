@@ -421,14 +421,29 @@ enum HoleEnd {
 /// Only a floor that starts at the wall's end counts, so geometry further away does not. It is
 /// followed inwards while it is one surface: a drill point adds to the depth, a smaller hole
 /// through the floor does not.
-fn floor_reach(bvh: &TriBvh, center: Vec3, out: Vec3, half_h: f64, radius: f64) -> HoleEnd {
+fn hole_end(bvh: &TriBvh, center: Vec3, out: Vec3, half_h: f64, radius: f64) -> HoleEnd {
     let (u, v) = perp_basis(out);
     let noise = 1e-3 * radius;
-    // Two holes drilled towards each other share one wall, with the material between them inside it.
+    let inside = noise.max(0.01 * half_h);
     // Just off the axis, a ray misses the shared corner of a fan of facets.
     let beside = center + ring_dir(u, v, 0, 8) * (0.05 * radius);
-    if bvh.raycast(beside, out, None).is_some_and(|hit| hit.t < half_h - noise.max(0.01 * half_h)) {
-        return HoleEnd::Floor(0.0);
+    let blocked = bvh.raycast(beside, out, None).is_some_and(|hit| hit.t < half_h - inside);
+    // Where the wall is in each direction, seen from the middle of the hole.
+    let mut rings: Vec<(Vec3, f64, f64)> = (0..8)
+        .map(|k| ring_dir(u, v, k, 8))
+        .filter_map(|dir| {
+            let wall = bvh.raycast(center, dir, None).filter(|h| h.t <= 1.1 * radius)?;
+            Some((dir, wall.t, 1.02 * wall.t))
+        })
+        .collect();
+    if rings.is_empty() {
+        // Two holes drilled towards each other share one wall, and the middle of it lies in the
+        // material between them.
+        if blocked {
+            return HoleEnd::Floor(0.0);
+        }
+        // A wider hole crosses this one at its middle. Stay clear of the corners of a coarse wall.
+        rings = (0..8).map(|k| (ring_dir(u, v, k, 8), 0.93 * radius, 1.02 * radius)).collect();
     }
     // How far past the wall's end the ray at `from` lands, and the slope of the face it meets.
     let probe = |from: Vec3| {
@@ -436,28 +451,30 @@ fn floor_reach(bvh: &TriBvh, center: Vec3, out: Vec3, half_h: f64, radius: f64) 
         let level = hit.normal.dot(out).abs().clamp(1e-3, 1.0);
         Some((hit.t - half_h, (1.0 - level * level).sqrt() / level))
     };
-    let (mut walls, mut closed, mut reach) = (0, 0, 0.0_f64);
-    for k in 0..8 {
-        let dir = ring_dir(u, v, k, 8);
-        let Some(wall) = bvh.raycast(center, dir, None).filter(|h| h.t <= 1.1 * radius) else { continue };
-        walls += 1;
-        let Some((mut past, mut slope)) = probe(center + dir * (0.98 * wall.t)) else { continue };
+    let walls = rings.len();
+    let (mut closed, mut reach) = (0, 0.0_f64);
+    // Whether the wall goes on behind the floor all the way round, past the low side of a slope.
+    let mut wall_behind = true;
+    for (dir, wall_t, side_t) in rings {
+        let Some((mut past, mut slope)) = probe(center + dir * (0.98 * wall_t)) else { continue };
         // A floor past the wall's end is joined to it by a chamfer or a curve, which stands in the
         // way sideways too. Between the hole and another part behind it there is a gap.
         let joined = past <= noise
             || bvh
                 .raycast(center + out * (half_h + 0.5 * past), dir, None)
-                .is_some_and(|side| side.t <= 1.02 * wall.t);
+                .is_some_and(|side| side.t <= side_t);
         if !joined || past > radius {
             continue;
         }
         closed += 1;
+        // The lowest of eight rays is up to a tenth of the radius from the lowest point.
+        wall_behind &= past < -(inside + 0.15 * radius * slope);
         reach = reach.max(past);
         let mut at = 0.98;
         for i in (0..=9).rev() {
             let (next_at, step) = (f64::from(i) * 0.1, at - f64::from(i) * 0.1);
             at = next_at;
-            let Some((next, next_slope)) = probe(center + dir * (at * wall.t)) else { break };
+            let Some((next, next_slope)) = probe(center + dir * (at * wall_t)) else { break };
             // Further than the slope allows is the wall of another hole, or a boss. Half as much
             // again leaves room for a curve, which steepens within a step.
             if (next - past).abs() > 1.5 * step * radius * slope.max(next_slope) + 0.02 * radius {
@@ -468,9 +485,9 @@ fn floor_reach(bvh: &TriBvh, center: Vec3, out: Vec3, half_h: f64, radius: f64) 
         }
     }
     // A quarter may miss, where another hole breaks into the floor's edge.
-    if walls > 0 && 4 * closed >= 3 * walls {
+    if 4 * closed >= 3 * walls && !wall_behind {
         HoleEnd::Floor(reach)
-    } else if 4 * closed >= walls.max(1) {
+    } else if blocked || 4 * closed >= walls {
         HoleEnd::Partly
     } else {
         HoleEnd::Open
@@ -560,7 +577,7 @@ fn probe_detected_bore(
 
     // 1. Through or blind, and the depth from the mouth to the deepest point of the floor.
     let half = 0.5 * est_height;
-    let ends = [ax, -ax].map(|out| floor_reach(bvh, center, out, half, est_radius));
+    let ends = [ax, -ax].map(|out| hole_end(bvh, center, out, half, est_radius));
     let through = ends == [HoleEnd::Open; 2];
     let covered = !ends.contains(&HoleEnd::Open) || ends.contains(&HoleEnd::Partly);
     let depth = est_height

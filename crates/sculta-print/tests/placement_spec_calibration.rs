@@ -631,8 +631,11 @@ fn a_hole_that_is_blocked_or_sealed_fails_both_kinds() {
     let hole = |d: u32, rest: &str| format!(r#"{{"id": "h", "center_mm": [5, 4], "diameter_mm": {d}{rest}}}"#);
     for (d, depth, script) in [
         // Two pockets drilled towards each other, with 1 mm left between them.
-        (6, 9.0, "part = box(40,30,10) | cut(cyl(3,5,at=(5,4,3))) | cut(cyl(3,5,at=(5,4,-3)))"),
-        // Half the exit covered by a plate.
+        (6, 10.0, "part = box(40,30,10) | cut(cyl(3,5,at=(5,4,3))) | cut(cyl(3,5,at=(5,4,-3)))"),
+        // The same with one pocket deeper than the other.
+        (6, 10.0, "part = box(40,30,10) | cut(cyl(3,8,at=(5,4,3))) | cut(cyl(3,2,at=(5,4,-4.5)))"),
+        // Half the exit covered by a plate, from either side.
+        (10, 10.0, "part = box(40,30,10) | cut(cyl(5,12,at=(5,4,0))) | add(box(15,30,2,at=(-2.5,0,-5.9)))"),
         (10, 10.0, "part = box(40,30,10) | cut(cyl(5,12,at=(5,4,0))) | add(box(15,30,2,at=(12.5,0,-5.9)))"),
         // No opening at all.
         (6, 6.0, "part = box(40,30,10) | cut(cyl(3,6,at=(5,4,0)))"),
@@ -643,5 +646,32 @@ fn a_hole_that_is_blocked_or_sealed_fails_both_kinds() {
         for rest in [String::new(), format!(r#", "kind": "blind", "depth_mm": {depth}"#)] {
             assert!(!check_bores(mesh, &hole(d, &rest)).passed, "{script} {rest}");
         }
+    }
+}
+
+#[test]
+fn a_wider_cross_hole_does_not_open_a_blind_hole() {
+    let mut scene = Scene::new();
+    let script = "part = box(40,30,30) | cut(cyl(3,20,at=(5,4,5))) | cut(cyl(4,60,axis=\"x\",at=(0,4,5)))";
+    eval_script(&mut scene, Dialect::Pipe, &format!("units(\"mm\")\n{script}")).expect(script);
+    let mesh = scene.get_part("part").expect(script);
+    let hole = |rest: &str| format!(r#"{{"id": "h", "center_mm": [5, 4], "diameter_mm": 6{rest}}}"#);
+    assert!(!check_bores(mesh, &hole(r#", "kind": "through""#)).passed);
+}
+
+#[test]
+fn ordinary_through_holes_pass() {
+    for script in [
+        // Countersunk at both ends.
+        "part = box(40,30,10) | cut(cyl(3,12,at=(5,4,0))) | cut(cone(5,3,2,at=(5,4,-4))) | cut(cone(3,5,2,at=(5,4,4)))",
+        // Crossed by a hole of the same size.
+        "part = box(40,30,30) | cut(cyl(3,40,at=(5,4,0))) | cut(cyl(3,60,axis=\"x\",at=(0,4,0)))",
+        // Into a wide cavity that is open at the side.
+        "part = box(40,30,30) | cut(cyl(3,40,at=(5,4,0))) | cut(box(60,20,8,at=(0,0,0)))",
+        // Few facets.
+        "part = box(40,30,10) | cut(cyl(3,12,at=(5,4,0),segs=16))",
+    ] {
+        let r = check_bores(&stl_part(script), r#"{"id": "h", "center_mm": [5, 4], "diameter_mm": 6, "diameter_tol_mm": 0.2, "kind": "through"}"#);
+        assert!(r.passed, "{script}: {:?}", r.features);
     }
 }
