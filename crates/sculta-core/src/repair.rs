@@ -16,7 +16,7 @@ use crate::curves::{
 };
 use crate::invariants::MeshInvariants;
 use crate::math::{Aabb, Vec3};
-use crate::mesh::PolyMesh;
+use crate::mesh::{Face, PolyMesh};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 use std::collections::{HashMap, HashSet};
@@ -111,17 +111,49 @@ fn canonical_face_key(ring: &[usize]) -> SmallVec<[usize; 4]> {
     k
 }
 
-fn clean_ring(ring: &[usize]) -> SmallVec<[usize; 4]> {
-    let mut out: SmallVec<[usize; 4]> = SmallVec::with_capacity(ring.len());
-    for &v in ring {
-        if out.last().copied() != Some(v) {
-            out.push(v);
+/// A corner of a repaired face: its vertex, and where its UV, colour and normal come from, `t` of
+/// the way from corner `from` of the old face to the next one.
+#[derive(Clone, Copy)]
+struct FaceCorner {
+    vert: usize,
+    from: usize,
+    t: f64,
+}
+
+type Corners = SmallVec<[FaceCorner; 4]>;
+
+/// Drops corners that repeat the vertex before them.
+fn clean_corners(corners: &mut Corners) {
+    corners.dedup_by_key(|c| c.vert);
+    while corners.len() >= 2 && corners[0].vert == corners[corners.len() - 1].vert {
+        corners.pop();
+    }
+}
+
+fn set_corners(f: &mut Face, corners: &[FaceCorner]) {
+    fn mix<const N: usize>(vals: &[[f32; N]], n: usize, corners: &[FaceCorner]) -> Vec<[f32; N]> {
+        if vals.len() != n {
+            return Vec::new();
         }
+        let at = |c: &FaceCorner| {
+            let (a, b) = (vals[c.from], vals[(c.from + 1) % n]);
+            std::array::from_fn(|k| a[k] + (b[k] - a[k]) * c.t as f32)
+        };
+        corners.iter().map(at).collect()
     }
-    while out.len() >= 2 && out.first() == out.last() {
-        out.pop();
-    }
-    out
+    let n = f.verts.len();
+    f.uvs = mix(&f.uvs, n, corners);
+    f.colors = mix(&f.colors, n, corners);
+    f.normals = if f.normals.len() == n {
+        let at = |c: &FaceCorner| {
+            let (a, b) = (f.normals[c.from], f.normals[(c.from + 1) % n]);
+            if c.t == 0.0 { a } else { (a + (b - a) * c.t).normalized() }
+        };
+        corners.iter().map(at).collect()
+    } else {
+        Vec::new()
+    };
+    f.verts = corners.iter().map(|c| c.vert).collect();
 }
 
 /// Heal a dirty, open, inconsistently wound, or cracked `PolyMesh` while preserving sharp edges.
@@ -200,16 +232,20 @@ pub fn repair_mesh(mesh: &PolyMesh, opts: &RepairOptions) -> (PolyMesh, RepairRe
     out.materials = mesh.materials.clone();
     out.smooth_angle_deg = mesh.smooth_angle_deg;
     out.weighted_normals = mesh.weighted_normals;
+    out.pivot = mesh.pivot;
+    out.render_meta = mesh.render_meta.clone();
+    out.surfaces = mesh.surfaces.clone();
+    out.open_surface = mesh.open_surface;
 
     let area_eps = (diag * diag * 1e-14).max(1e-18);
     let mut seen_faces: HashSet<SmallVec<[usize; 4]>> = HashSet::new();
 
     for f in &mesh.faces {
-        let mut mapped: SmallVec<[usize; 4]> = SmallVec::with_capacity(f.verts.len());
+        let mut corners = Corners::with_capacity(f.verts.len());
         let mut valid = true;
-        for &vi in &f.verts {
-            if let Some(nv) = v_remap.get(vi).copied().flatten() {
-                mapped.push(nv);
+        for (from, &vi) in f.verts.iter().enumerate() {
+            if let Some(vert) = v_remap.get(vi).copied().flatten() {
+                corners.push(FaceCorner { vert, from, t: 0.0 });
             } else {
                 valid = false;
                 break;
@@ -219,7 +255,8 @@ pub fn repair_mesh(mesh: &PolyMesh, opts: &RepairOptions) -> (PolyMesh, RepairRe
             rep.removed_degenerate_faces += 1;
             continue;
         }
-        let ring = clean_ring(&mapped);
+        clean_corners(&mut corners);
+        let ring: SmallVec<[usize; 4]> = corners.iter().map(|c| c.vert).collect();
         let unique_cnt = {
             let mut tmp = ring.clone();
             tmp.sort_unstable();
@@ -235,10 +272,15 @@ pub fn repair_mesh(mesh: &PolyMesh, opts: &RepairOptions) -> (PolyMesh, RepairRe
             rep.removed_duplicate_faces += 1;
             continue;
         }
-        let fi = out.add_face(ring, 0, None);
-        out.faces[fi].lineage = f.lineage;
-        out.faces[fi].tags = f.tags.clone();
-        out.faces[fi].mat_id = f.mat_id;
+        let fi = out.add_face(ring, f.op_id, None);
+        let mut kept = f.clone();
+        set_corners(&mut kept, &corners);
+        // A wide weld can pull a corner off the exact surface.
+        let on_surface = |c: &FaceCorner| (out.verts[c.vert] - mesh.verts[f.verts[c.from]]).len() <= diag * 1e-6;
+        if !corners.iter().all(on_surface) {
+            kept.surface = None;
+        }
+        out.faces[fi] = kept;
     }
 
     // Stage 3: T-junction splitting on open boundary edges.
@@ -263,12 +305,12 @@ pub fn repair_mesh(mesh: &PolyMesh, opts: &RepairOptions) -> (PolyMesh, RepairRe
     if !bnd_verts.is_empty() {
         for f in &mut out.faces {
             let n = f.verts.len();
-            let mut updated: SmallVec<[usize; 4]> = SmallVec::with_capacity(n);
+            let mut updated = Corners::with_capacity(n);
             let mut changed = false;
             for i in 0..n {
                 let a = f.verts[i];
                 let b = f.verts[(i + 1) % n];
-                updated.push(a);
+                updated.push(FaceCorner { vert: a, from: i, t: 0.0 });
                 if edge_counts.get(&undir_edge(a, b)).copied().unwrap_or(0) != 1 {
                     continue;
                 }
@@ -296,9 +338,9 @@ pub fn repair_mesh(mesh: &PolyMesh, opts: &RepairOptions) -> (PolyMesh, RepairRe
                 }
                 if !splits.is_empty() {
                     splits.sort_by(|x, y| x.0.total_cmp(&y.0));
-                    for (_, bv) in splits {
-                        if updated.last().copied() != Some(bv) {
-                            updated.push(bv);
+                    for (t, bv) in splits {
+                        if updated.last().map(|c| c.vert) != Some(bv) {
+                            updated.push(FaceCorner { vert: bv, from: i, t });
                             rep.split_t_junctions += 1;
                             changed = true;
                         }
@@ -306,7 +348,8 @@ pub fn repair_mesh(mesh: &PolyMesh, opts: &RepairOptions) -> (PolyMesh, RepairRe
                 }
             }
             if changed {
-                f.verts = clean_ring(&updated);
+                clean_corners(&mut updated);
+                set_corners(f, &updated);
             }
         }
     }
@@ -389,7 +432,7 @@ pub fn repair_mesh(mesh: &PolyMesh, opts: &RepairOptions) -> (PolyMesh, RepairRe
             }
         }
         for (fi, _) in flip.iter().enumerate().filter(|(_, flip)| **flip) {
-            out.faces[fi].verts.reverse();
+            out.faces[fi].flip();
         }
         let volume6 = |mesh: &PolyMesh, faces: &[usize]| -> f64 {
             faces
@@ -400,7 +443,7 @@ pub fn repair_mesh(mesh: &PolyMesh, opts: &RepairOptions) -> (PolyMesh, RepairRe
         };
         let mut turn = |mesh: &mut PolyMesh, faces: &[usize]| {
             for &fi in faces {
-                mesh.faces[fi].verts.reverse();
+                mesh.faces[fi].flip();
                 flip[fi] = !flip[fi];
             }
         };
@@ -1291,6 +1334,46 @@ mod tests {
             let mut budget = FillBudget { clip_steps, ..FillBudget::default() };
             let filled = fill_around_islands(&verts, &rings[0], &rings[1..], &HashSet::new(), &mut budget);
             assert_eq!(filled.len(), tris);
+        }
+    }
+
+    #[test]
+    fn repair_keeps_what_faces_carry() {
+        // One face of a cylinder's wall is wound backwards, and one end is split along an edge the
+        // wall does not share.
+        let mut m = crate::primitives::make_cylinder(2.0, 4.0, 16, 7);
+        for f in &mut m.faces {
+            let at = |&v: &usize| m.verts[v];
+            f.uvs = f.verts.iter().map(|v| [at(v).x as f32, at(v).z as f32]).collect();
+            f.colors = f.verts.iter().map(|v| [at(v).z as f32, 0.0, 0.0, 1.0]).collect();
+        }
+        let upright = |m: &PolyMesh, fi: usize| m.face_normal(fi).z.abs() < 0.5;
+        let wall = (0..m.faces.len()).find(|&fi| upright(&m, fi)).expect("a wall face");
+        assert!(m.faces[wall].surface.is_some());
+        m.faces[wall].flip();
+        let cap = (0..m.faces.len()).find(|&fi| !upright(&m, fi)).expect("an end face");
+        let (a, b) = (m.faces[cap].verts[0], m.faces[cap].verts[1]);
+        let mid = m.add_vert((m.verts[a] + m.verts[b]) * 0.5);
+        let end = &mut m.faces[cap];
+        end.verts.insert(1, mid);
+        let (uv, color) = (end.uvs[0], end.colors[0]);
+        let next = end.uvs[1];
+        end.uvs.insert(1, [(uv[0] + next[0]) * 0.5, uv[1]]);
+        end.colors.insert(1, color);
+
+        let (healed, rep) = repair_mesh(&m, &RepairOptions::default());
+        assert!(rep.watertight_after && rep.flipped_faces == 1 && rep.split_t_junctions == 1, "{rep:?}");
+        assert_eq!(healed.surfaces.len(), m.surfaces.len());
+        let walls = |m: &PolyMesh| m.faces.iter().filter(|f| f.surface.is_some_and(|s| s.same_sense)).count();
+        assert_eq!(walls(&healed), walls(&m) + 1, "every wall face keeps its exact surface, facing out");
+        for f in &healed.faces {
+            assert_eq!(f.op_id, 7);
+            assert_eq!((f.uvs.len(), f.colors.len()), (f.verts.len(), f.verts.len()));
+            for ((&v, uv), color) in f.verts.iter().zip(&f.uvs).zip(&f.colors) {
+                let p = healed.verts[v];
+                assert!((uv[0] - p.x as f32).abs() < 1e-5 && (uv[1] - p.z as f32).abs() < 1e-5, "{uv:?} at {p:?}");
+                assert!((color[0] - p.z as f32).abs() < 1e-5, "{color:?} at {p:?}");
+            }
         }
     }
 

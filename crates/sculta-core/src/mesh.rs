@@ -570,6 +570,19 @@ impl Face {
     pub fn has_tag(&self, tag: &str) -> bool {
         self.tags.iter().any(|t| t == tag)
     }
+
+    /// Turn the face to look the other way, with what its corners carry.
+    pub(crate) fn flip(&mut self) {
+        self.verts.reverse();
+        if self.uvs.len() == self.verts.len() {
+            self.uvs.reverse();
+        }
+        if self.colors.len() == self.verts.len() {
+            self.colors.reverse();
+        }
+        self.normals.reverse();
+        self.surface = self.surface.map(SurfaceRef::flipped);
+    }
 }
 
 /// Canonical undirected edge key (min_v, max_v).
@@ -2002,19 +2015,7 @@ impl PolyMesh {
     }
 
     pub fn flip_winding(&mut self) {
-        for f in &mut self.faces {
-            f.verts.reverse();
-            if f.uvs.len() == f.verts.len() {
-                f.uvs.reverse();
-            }
-            if f.colors.len() == f.verts.len() {
-                f.colors.reverse();
-            }
-            f.normals.reverse();
-            if let Some(sr) = f.surface {
-                f.surface = Some(sr.flipped());
-            }
-        }
+        self.faces.iter_mut().for_each(Face::flip);
     }
 
     pub fn signed_volume(&self) -> f64 {
