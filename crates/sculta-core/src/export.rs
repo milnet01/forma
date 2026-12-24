@@ -3712,6 +3712,24 @@ pub(crate) fn write_named_blend_with_unit(
     write_blend_from_glb_bytes(&glb_bytes, path)
 }
 
+/// Reads `pipe` to its end on a thread of its own, and keeps the last 64 KiB.
+#[cfg(not(target_arch = "wasm32"))]
+fn read_tail_on_thread(mut pipe: impl std::io::Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
+    const KEPT: usize = 64 * 1024;
+    std::thread::spawn(move || {
+        let mut tail = Vec::new();
+        let mut chunk = [0u8; 8192];
+        while let Ok(n @ 1..) = pipe.read(&mut chunk) {
+            tail.extend_from_slice(&chunk[..n]);
+            if tail.len() > 2 * KEPT {
+                tail.drain(..tail.len() - KEPT);
+            }
+        }
+        tail.drain(..tail.len().saturating_sub(KEPT));
+        tail
+    })
+}
+
 /// Run a fixed Python script inside headless local Blender (`BLENDER_BIN` or `blender` on
 /// `PATH`). The script reads `paths` from the arguments after `--`.
 #[cfg(not(target_arch = "wasm32"))]
@@ -3761,14 +3779,18 @@ fn run_blender_python(py: &str, paths: &[&Path], action_label: &str) -> Result<(
             .spawn()
         {
             Ok(mut child) => {
+                // Read while it runs: Blender stops when a pipe is full.
+                let printed = child.stdout.take().map(read_tail_on_thread);
+                let errors = child.stderr.take().map(read_tail_on_thread);
                 let start = std::time::Instant::now();
                 loop {
                     match child.try_wait() {
-                        Ok(Some(_)) => {
-                            let output = child.wait_with_output().map_err(|e| {
-                                format!("failed to read Blender bridge output ({bin}): {e}")
-                            })?;
-                            result = Some((bin.as_str(), output));
+                        Ok(Some(status)) => {
+                            let text = |reader: Option<std::thread::JoinHandle<Vec<u8>>>| {
+                                let bytes = reader.and_then(|r| r.join().ok()).unwrap_or_default();
+                                String::from_utf8_lossy(&bytes).trim().to_string()
+                            };
+                            result = Some((bin.as_str(), status, text(printed), text(errors)));
                             break;
                         }
                         Ok(None) => {
@@ -3800,7 +3822,7 @@ fn run_blender_python(py: &str, paths: &[&Path], action_label: &str) -> Result<(
         }
     }
 
-    let Some((bin, output)) = result else {
+    let Some((bin, status, stdout, stderr)) = result else {
         let tried = candidates.join(", ");
         let hint = if last_not_found {
             "install Blender or set BLENDER_BIN=/path/to/blender"
@@ -3812,14 +3834,8 @@ fn run_blender_python(py: &str, paths: &[&Path], action_label: &str) -> Result<(
         ));
     };
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let detail = if stderr.trim().is_empty() {
-            stdout.trim()
-        } else {
-            stderr.trim()
-        };
+    if !status.success() {
+        let detail = if stderr.is_empty() { stdout } else { stderr };
         return Err(format!("Blender {action_label} failed ({bin}): {detail}"));
     }
     Ok(())

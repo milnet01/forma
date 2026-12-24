@@ -498,7 +498,7 @@ pub fn offset_2d(
     }
 
     // Resolve any self-intersections (common on inward offsets) via planar arrangement winding filter!
-    let mut loops = resolve_self_intersections_2d(&cleaned, delta < 0.0, &poly, delta);
+    let mut loops = resolve_self_intersections_2d(&cleaned, delta < 0.0, &poly, delta)?;
     if loops.is_empty() {
         return Err("offset2d: offset collapsed polygon to empty".into());
     }
@@ -559,7 +559,7 @@ pub fn offset_region_2d(
             let grown = match offset_2d(&loops[order[start].1], if hole { -delta } else { delta }, join, segs) {
                 Ok(grown) => grown,
                 // A hole narrower than twice the offset closes.
-                Err(_) if hole => {
+                Err(e) if hole && !e.contains("too complex") => {
                     start += 1;
                     continue;
                 }
@@ -634,7 +634,7 @@ fn resolve_self_intersections_2d(
     inward: bool,
     orig_ccw: &[Pt2],
     delta: f64,
-) -> Vec<Vec<Pt2>> {
+) -> Result<Vec<Vec<Pt2>>, String> {
     // Fast path: if no segments cross and signed area is positive, return directly.
     let mut segs: Vec<(Pt2, Pt2)> = Vec::with_capacity(raw.len());
     for i in 0..raw.len() {
@@ -668,7 +668,7 @@ fn resolve_self_intersections_2d(
         true
     };
     if !has_crossing && signed_area_2d(raw) > 1e-10 && (!inward || loop_satisfies_inward(raw)) {
-        return vec![raw.to_vec()];
+        return Ok(vec![raw.to_vec()]);
     }
 
     // Use planar arrangement with exact topological winding number:
@@ -685,15 +685,11 @@ fn resolve_self_intersections_2d(
             point_in_loop_2d(p, orig_ccw) || winding_number_2d(p, raw) > 0
         }
     };
-    let loops = extract_arrangement_loops(&segs, classify);
+    let mut loops = extract_arrangement_loops(&segs, classify)?;
     if inward {
-        loops
-            .into_iter()
-            .filter(|lp| loop_satisfies_inward(lp))
-            .collect()
-    } else {
-        loops
+        loops.retain(|lp| loop_satisfies_inward(lp));
     }
+    Ok(loops)
 }
 
 // ===========================================================================
@@ -737,16 +733,29 @@ fn project_pt_on_seg_param(p: Pt2, a: Pt2, b: Pt2, eps: f64) -> Option<f64> {
     }
 }
 
+/// The most steps that finding or sorting the crossings of 2D edges may take: some seconds.
+const MAX_ARRANGEMENT_STEPS: usize = 4_000_000_000;
+
+/// The most places where 2D edges may meet.
+const MAX_ARRANGEMENT_SPLITS: usize = 1_000_000;
+
 /// Core planar-arrangement boundary extractor:
 /// Splits all input segments at pairwise crossings and T-junctions, deduplicates vertices/edges,
 /// keeps directed half-edges where `classify(left) == true && classify(right) == false`,
 /// and traces closed loops (CCW outer boundaries, CW inner holes).
-fn extract_arrangement_loops<F>(raw_segs: &[(Pt2, Pt2)], classify: F) -> Vec<Vec<Pt2>>
+///
+/// # Errors
+/// Returns an error if the segments, or the pieces they cut each other into, are too many.
+fn extract_arrangement_loops<F>(raw_segs: &[(Pt2, Pt2)], classify: F) -> Result<Vec<Vec<Pt2>>, String>
 where
     F: Fn(Pt2) -> bool,
 {
     if raw_segs.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
+    }
+    let too_many = || Err("2D shape is too complex: too many edges, or edges that cross".to_string());
+    if raw_segs.len().saturating_mul(raw_segs.len()) / 2 > MAX_ARRANGEMENT_STEPS {
+        return too_many();
     }
     let mut min_x = f64::INFINITY;
     let mut min_y = f64::INFINITY;
@@ -767,6 +776,7 @@ where
 
     let n = raw_segs.len();
     let mut splits: Vec<Vec<f64>> = vec![vec![0.0, 1.0]; n];
+    let mut meets = 0usize;
 
     // 1. Collect all pairwise intersection and collinear/T-junction split parameters.
     for i in 0..n {
@@ -783,6 +793,10 @@ where
                 || b0.1.min(b1.1) > a_max_y
             {
                 continue;
+            }
+            meets += 1;
+            if meets > MAX_ARRANGEMENT_SPLITS {
+                return too_many();
             }
             if let Some((t, u)) = seg_intersection_params(a0, a1, b0, b1) {
                 splits[i].push(t);
@@ -848,6 +862,9 @@ where
 
     // 3. Classify each atomic edge by probing left and right of its midpoint.
     //    Keep directed edge (u -> v) when left is INSIDE and right is OUTSIDE.
+    if undir_edges.len().saturating_mul(2 * n) > MAX_ARRANGEMENT_STEPS {
+        return too_many();
+    }
     let mut dir_edges: Vec<(usize, usize)> = Vec::new();
     for (u, v) in undir_edges.into_keys() {
         let pu = verts[u];
@@ -873,7 +890,7 @@ where
     }
 
     if dir_edges.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
 
     // 4. Trace closed boundary cycles using angularly ordered outgoing adjacency
@@ -953,7 +970,7 @@ where
             .cmp(&a_outer)
             .then_with(|| sb.abs().total_cmp(&sa.abs()))
     });
-    loops
+    Ok(loops)
 }
 
 /// Perform an exact 2D boolean operation (`Union`, `Difference`, `Intersection`) between two
@@ -995,7 +1012,7 @@ pub fn boolean_2d(
             BoolOp2d::Difference => ia && !ib,
             BoolOp2d::Intersection => ia && ib,
         }
-    });
+    })?;
     if loops.is_empty() {
         return Err(format!("boolean2d ({op:?}): result is empty"));
     }
@@ -1297,6 +1314,6 @@ pub fn clip_grid_on_region_2d(
         }
         u_bars.iter().any(|&uk| (p.0 - uk).abs() <= hw)
             || v_bars.iter().any(|&vj| (p.1 - vj).abs() <= hw)
-    });
+    })?;
     Ok(loops)
 }

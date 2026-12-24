@@ -15,9 +15,91 @@ const MAX_CURVE_SUBDIV_DEPTH: u8 = 5;
 const MAX_GLYPH_POINTS: usize = 2_048;
 const MAX_GLYPH_CONTOURS: usize = 128;
 const MAX_TEXT_POINTS: usize = 32_768;
+/// The most glyphs that one glyph may be put together from, however deep they nest.
+const MAX_GLYPH_PARTS: usize = 4_096;
 
 /// A glyph's closed outlines, in font units.
 type Contours = Vec<Vec<(f64, f64)>>;
+
+/// The tables that say which glyphs a glyph is put together from.
+struct GlyphParts<'a> {
+    glyf: &'a [u8],
+    loca: &'a [u8],
+    long_offsets: bool,
+}
+
+impl<'a> GlyphParts<'a> {
+    fn new(face: &ttf_parser::Face<'a>) -> Option<Self> {
+        let raw = face.raw_face();
+        // ttf-parser uses the last table of a name.
+        let table = |tag: &[u8; 4]| {
+            let tag = ttf_parser::Tag::from_bytes(tag);
+            let record = raw.table_records.into_iter().filter(|r| r.tag == tag).last()?;
+            let start = usize::try_from(record.offset).ok()?;
+            raw.data.get(start..start.checked_add(usize::try_from(record.length).ok()?)?)
+        };
+        let long_offsets = face.tables().head.index_to_location_format == ttf_parser::head::IndexToLocationFormat::Long;
+        Some(Self { glyf: table(b"glyf")?, loca: table(b"loca")?, long_offsets })
+    }
+
+    fn data(&self, glyph: u16) -> Option<&'a [u8]> {
+        let glyph = usize::from(glyph);
+        let offset = |i: usize| {
+            if self.long_offsets {
+                let b = self.loca.get(4 * i..4 * i + 4)?;
+                usize::try_from(u32::from_be_bytes(b.try_into().ok()?)).ok()
+            } else {
+                Some(2 * usize::from(u16_at(self.loca, 2 * i)?))
+            }
+        };
+        self.glyf.get(offset(glyph)?..offset(glyph + 1)?)
+    }
+
+    /// Whether `glyph` and all it is put together from, counted each time it is drawn, fit in `left`.
+    fn fit(&self, glyph: u16, depth: u8, left: &mut usize) -> bool {
+        /// ttf-parser draws nothing deeper than this.
+        const MAX_DEPTH: u8 = 32;
+        if depth >= MAX_DEPTH {
+            return true;
+        }
+        if *left == 0 {
+            return false;
+        }
+        *left -= 1;
+        let Some(data) = self.data(glyph) else { return true };
+        // A negative contour count marks a glyph made of others; the list follows its bounds.
+        if u16_at(data, 0).is_none_or(|n| n < 0x8000) {
+            return true;
+        }
+        let mut at = 10;
+        while let (Some(flags), Some(part)) = (u16_at(data, at), u16_at(data, at + 2)) {
+            if !self.fit(part, depth + 1, left) {
+                return false;
+            }
+            let has = |bit: u16| flags & bit != 0;
+            at += 4;
+            if has(0x0002) {
+                at += if has(0x0001) { 4 } else { 2 };
+            }
+            if has(0x0080) {
+                at += 8;
+            } else if has(0x0040) {
+                at += 4;
+            } else if has(0x0008) {
+                at += 2;
+            }
+            if !has(0x0020) {
+                break;
+            }
+        }
+        true
+    }
+}
+
+fn u16_at(data: &[u8], at: usize) -> Option<u16> {
+    let b = data.get(at..at.checked_add(2)?)?;
+    Some(u16::from_be_bytes([b[0], b[1]]))
+}
 
 struct GlyphOutlineCollector {
     contours: Vec<Vec<(f64, f64)>>,
@@ -688,6 +770,7 @@ pub fn make_text_3d_with_font(
     let mut text_points = 0usize;
     let scripts = text_scripts(&chars);
     let mut kerning = Kerning::new(&face);
+    let parts = GlyphParts::new(&face);
     // Untangling is done once per glyph and shares one budget across the text.
     let mut untangled_by_glyph: std::collections::HashMap<ttf_parser::GlyphId, Option<Contours>> =
         std::collections::HashMap::new();
@@ -714,6 +797,11 @@ pub fn make_text_3d_with_font(
 
         if let Some(gid) = gid_opt {
             if !ch.is_whitespace() {
+                if parts.as_ref().is_some_and(|p| !p.fit(gid.0, 0, &mut { MAX_GLYPH_PARTS })) {
+                    return Err(format!(
+                        "text3d: glyph '{ch}' is too complex (put together from over {MAX_GLYPH_PARTS} others)"
+                    ));
+                }
                 let mut collector = GlyphOutlineCollector::new(tol);
                 if face.outline_glyph(gid, &mut collector).is_some() {
                     collector.finish_current();
@@ -920,6 +1008,32 @@ fn join_if_overlapping(a: &PolyMesh, b: &PolyMesh, op_id: u32) -> Option<PolyMes
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_glyph_made_of_too_many_others_is_counted_out() {
+        // Glyph 0 is empty; each later one draws the one before it twice.
+        let twice = |part: u16| {
+            let mut data = vec![0u8; 10];
+            data[0] = 0xFF;
+            for flags in [0x0022u16, 0x0002] {
+                data.extend_from_slice(&flags.to_be_bytes());
+                data.extend_from_slice(&part.to_be_bytes());
+                data.extend_from_slice(&[1, 1]);
+            }
+            data
+        };
+        let glyphs: Vec<Vec<u8>> = (0..31).map(|g| if g == 0 { vec![0u8; 10] } else { twice(g - 1) }).collect();
+        let ends = |g: usize| glyphs[..g].iter().map(Vec::len).sum::<usize>();
+        let loca: Vec<u8> = (0..=31).flat_map(|g| ((ends(g) / 2) as u16).to_be_bytes()).collect();
+        let glyf = glyphs.concat();
+        let parts = GlyphParts { glyf: &glyf, loca: &loca, long_offsets: false };
+        let drawn = |glyph: u16| {
+            let mut left = MAX_GLYPH_PARTS;
+            parts.fit(glyph, 0, &mut left).then_some(MAX_GLYPH_PARTS - left)
+        };
+        assert_eq!((drawn(0), drawn(1), drawn(3)), (Some(1), Some(3), Some(15)));
+        assert_eq!(drawn(30), None);
+    }
 
     fn script(ch: char) -> Option<[u8; 4]> {
         ot_script(ch).map(|t| t.to_bytes())

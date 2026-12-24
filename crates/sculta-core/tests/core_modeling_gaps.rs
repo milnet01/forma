@@ -310,6 +310,29 @@ fn test_swing_and_slide_clearance_and_connectivity() {
 // =========================================================================
 
 #[test]
+fn a_2d_boolean_with_too_many_crossings_is_refused() {
+    use sculta_core::sketch2d::{boolean_2d, BoolOp2d};
+    let comb = |teeth: usize, turned: bool| {
+        let mut pts = vec![(0.0, -1.0)];
+        for t in 0..teeth {
+            let x = t as f64;
+            pts.extend([(x, 0.0), (x + 0.5, 0.0), (x + 0.5, teeth as f64), (x + 0.9, teeth as f64), (x + 0.9, 0.0)]);
+        }
+        pts.extend([(teeth as f64, 0.0), (teeth as f64, -1.0)]);
+        if turned {
+            pts.iter_mut().for_each(|p| *p = (p.1, p.0));
+        }
+        vec![pts]
+    };
+    let cut = |teeth| boolean_2d(&comb(teeth, false), &comb(teeth, true), BoolOp2d::Difference);
+    assert!(cut(20).is_ok());
+    let start = std::time::Instant::now();
+    let err = cut(2_000).expect_err("millions of crossings");
+    assert!(err.contains("too complex"), "{err}");
+    assert!(start.elapsed().as_secs() < 60, "took {:?}", start.elapsed());
+}
+
+#[test]
 fn a_smooth_boolean_says_when_a_thin_wall_would_vanish() {
     let peg = |z: f64| {
         let mut m = make_cylinder(1.0, 2.5, 24, 2);

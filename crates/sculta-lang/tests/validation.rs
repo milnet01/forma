@@ -1614,7 +1614,7 @@ d = plate | bevel(between(top, sides), 0.02)
 #[test]
 fn a_rim_bevel_leaves_the_rim_of_a_blind_pocket() {
     let mut s = Scene::new();
-    let obs = eval_script_typed(
+    let obs = eval_script(
         &mut s,
         Dialect::Pipe,
         "block = box(4,4,1) | cut(cyl(0.5,1), at=(0,0,0.5))

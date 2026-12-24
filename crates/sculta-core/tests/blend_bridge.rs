@@ -16,7 +16,7 @@ while [ $# -gt 0 ] && [ "$1" != "--" ]; do shift; done
 printf 'DIR %s\n' "$(dirname "$2")" >> "$log"
 printf 'DIRMODE %s\n' "$(stat -c %a "$(dirname "$2")")" >> "$log"
 printf 'FILEMODE %s\n' "$(stat -c %a "$2")" >> "$log"
-case "$3" in *fail.blend) exit 1 ;; esac
+case "$3" in *fail.blend) exit 1 ;; *chatty.blend) head -c 300000 /dev/zero | tr '\0' x; head -c 300000 /dev/zero | tr '\0' x >&2 ;; esac
 cp "$2" "$3"
 "#;
 
@@ -94,6 +94,11 @@ fn blend_bridge_uses_private_temp_file_and_path_arguments() {
         !std::path::Path::new(failed_dir).exists(),
         "temp folder left behind after a failed run: {failed_dir}"
     );
+
+    // More messages than a pipe holds do not stop it.
+    let chatty = work.join("chatty.blend");
+    write_blend_from_glb_bytes(glb, &chatty).expect("a run that prints a lot");
+    assert_eq!(fs::read(&chatty).unwrap(), glb);
 
     // .fbx export and .blend import go the same way.
     let fbx = work.join("out dir").join("we\"ird')(.fbx");
