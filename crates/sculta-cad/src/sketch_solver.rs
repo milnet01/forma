@@ -483,8 +483,9 @@ fn solve_linear_system(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>
             if f == 0.0 {
                 continue;
             }
-            for k in col..n {
-                a[row][k] -= f * a[col][k];
+            let (above, below) = a.split_at_mut(row);
+            for (v, p) in below[0].iter_mut().zip(&above[col]).skip(col) {
+                *v -= f * p;
             }
             b[row] -= f * b[col];
         }
@@ -526,10 +527,11 @@ fn matrix_rank(mut mat: Vec<Vec<f64>>, tol: f64) -> usize {
         }
         mat.swap(rank, piv);
         let diag = mat[rank][col];
-        for r in (rank + 1)..m {
-            let f = mat[r][col] / diag;
-            for k in col..n {
-                mat[r][k] -= f * mat[rank][k];
+        let (above, below) = mat.split_at_mut(rank + 1);
+        for row in below {
+            let f = row[col] / diag;
+            for (v, p) in row.iter_mut().zip(&above[rank]).skip(col) {
+                *v -= f * p;
             }
         }
         rank += 1;
@@ -659,10 +661,11 @@ pub fn solve_sketch(spec: &SketchSpec) -> crate::Result<SketchSolveResult> {
                 }
             }
             for j in 0..n {
-                for k in 0..j {
-                    jtj[j][k] = jtj[k][j];
+                let (above, rest) = jtj.split_at_mut(j);
+                for (v, row) in rest[0].iter_mut().zip(above.iter()) {
+                    *v = row[j];
                 }
-                jtj[j][j] += lambda * (1.0 + jtj[j][j]);
+                rest[0][j] += lambda * (1.0 + rest[0][j]);
             }
             let cur_cost: f64 = res.iter().map(|v| v * v).sum();
             if let Some(dx) = solve_linear_system(jtj, jtr) {

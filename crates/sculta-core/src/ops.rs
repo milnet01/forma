@@ -6514,7 +6514,12 @@ pub fn conform_profile_onto_mesh(
         poly.reverse();
     }
     let idx_list: Vec<usize> = (0..poly.len()).collect();
-    let tris = crate::curves::triangulate_polygon_with_holes_2d(&poly, &idx_list, &[]);
+    let tris = crate::curves::triangulate_polygon_with_holes_2d(
+        &poly,
+        &idx_list,
+        &[],
+        &mut { crate::curves::BRIDGE_SEARCH_BUDGET },
+    );
     if tris.is_empty() {
         return Err("conform: failed to triangulate 2D profile".into());
     }

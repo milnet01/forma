@@ -569,7 +569,7 @@ impl Val {
                 (values, depth + 1)
             }
             Val::Str(s) | Val::BareAxis(s) => (1 + s.len() / 32, 0),
-            Val::Num(_) | Val::Bool(_) | Val::Mesh(_) => (1, 0),
+            Val::Num(_) | Val::Bool(_) | Val::Mesh(_) | Val::Lambda(_) => (1, 0),
         }
     }
     fn contains_mesh(&self) -> bool {
@@ -7923,9 +7923,7 @@ impl<'a> Parser<'a> {
                             ));
                         }
                         let stop_pos = pair[0].as_num(&ctx)?;
-                        let col = pair[1].as_rgba(&ctx)?;
-                        warn_if_outside_unit(self.scene, &ctx, "ramp", &col[..3]);
-                        warn_if_outside_unit(self.scene, &ctx, "alpha", &col[3..]);
+                        let col = rgba_arg(&pair[1], "ramp", 4)?;
                         stops.push((stop_pos, col));
                     }
                     params.ramp = Some(stops);

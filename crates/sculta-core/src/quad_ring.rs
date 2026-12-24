@@ -309,14 +309,10 @@ pub fn cut_quad_ring(
         }
     }
 
-    let mut edges = Vec::with_capacity(n_ring * k);
-    for j in 0..k {
-        for pos in 0..n_ring {
-            let u = edge_samples[pos][j];
-            let v = edge_samples[(pos + 1) % n_ring][j];
-            edges.push([u, v]);
-        }
-    }
+    let edges = (0..k)
+        .flat_map(|j| (0..n_ring).map(move |pos| (pos, j)))
+        .map(|(pos, j)| [edge_samples[pos][j], edge_samples[(pos + 1) % n_ring][j]])
+        .collect();
 
     out.clear_certs();
     Ok(QuadRingCut {

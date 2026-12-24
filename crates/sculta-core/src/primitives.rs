@@ -2994,10 +2994,11 @@ pub fn make_gear_helical_with_bore_segs(
         _ => Vec::new(),
     };
 
-    for [a, b, c] in crate::curves::triangulate_polygon_with_holes_2d(&profile, &out_rings[0], &bot_holes) {
+    let mut bridge_steps = crate::curves::BRIDGE_SEARCH_BUDGET;
+    for [a, b, c] in crate::curves::triangulate_polygon_with_holes_2d(&profile, &out_rings[0], &bot_holes, &mut bridge_steps) {
         m.add_face(smallvec![a, c, b], op_id, Some("bottom"));
     }
-    for [a, b, c] in crate::curves::triangulate_polygon_with_holes_2d(&profile, &out_rings[steps], &top_holes) {
+    for [a, b, c] in crate::curves::triangulate_polygon_with_holes_2d(&profile, &out_rings[steps], &top_holes, &mut bridge_steps) {
         m.add_face(smallvec![a, b, c], op_id, Some("top"));
     }
     m.ensure_outward_winding();

@@ -706,7 +706,7 @@ fn test_glb_import_bounds_the_image_bytes_it_copies() {
     const LARGEST_FILE: usize = 32 * 1024 * 1024;
     let mut bin = bin.to_vec();
     let start = bin.len();
-    bin.extend_from_slice(TINY_PNG);
+    bin.extend_from_slice(&TINY_PNG);
     bin.resize(start + 1024 * 1024, 0);
     json["buffers"][0]["byteLength"] = serde_json::json!(bin.len());
     let views = json["bufferViews"].as_array_mut().expect("bufferViews");
