@@ -1430,6 +1430,13 @@ impl Scene {
             .values()
             .map(|entry| crate::export_opts::prepare_part(&entry.mesh, &self.export_settings))
             .collect();
+        // One mesh for all the copies of a prototype, so that they go on sharing it.
+        let mut copied: HashMap<*const PolyMesh, Arc<PolyMesh>> = HashMap::new();
+        for inst in self.instances.values().flatten() {
+            copied
+                .entry(Arc::as_ptr(&inst.mesh))
+                .or_insert_with(|| crate::export_opts::prepare_copy(&inst.mesh, &self.export_settings));
+        }
         let mut nodes: Vec<SceneExportNode<'_>> = Vec::with_capacity(
             self.parts.len() + self.instances.values().map(Vec::len).sum::<usize>(),
         );
@@ -1446,7 +1453,7 @@ impl Scene {
                 nodes.push(SceneExportNode {
                     name: inst.name.as_str(),
                     group: inst.group.as_deref(),
-                    mesh: &inst.mesh,
+                    mesh: &copied[&Arc::as_ptr(&inst.mesh)],
                     trs: inst.trs,
                 });
             }

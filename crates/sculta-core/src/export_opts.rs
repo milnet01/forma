@@ -112,6 +112,18 @@ pub fn prepare_part(mesh: &Arc<PolyMesh>, settings: &ExportSettings) -> (Arc<Pol
     }
 }
 
+/// The mesh of an `inst()` copy with the effective smoothing. Its origin stays where it is.
+pub(crate) fn prepare_copy(mesh: &Arc<PolyMesh>, settings: &ExportSettings) -> Arc<PolyMesh> {
+    let (angle, weighted) = effective_smoothing(mesh, settings);
+    if (mesh.smooth_angle_deg.filter(|a| *a > 0.0), mesh.weighted_normals) == (angle, weighted) {
+        return Arc::clone(mesh);
+    }
+    let mut m = PolyMesh::clone(mesh);
+    m.smooth_angle_deg = angle;
+    m.weighted_normals = weighted;
+    Arc::new(m)
+}
+
 /// Rewrite the JSON chunk of a `.glb`, leaving the binary chunk as it is.
 pub fn patch_glb_json(
     glb: &[u8],

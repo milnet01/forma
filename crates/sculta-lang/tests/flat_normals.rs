@@ -191,6 +191,20 @@ fn tangent_signs(glb: &[u8]) -> Vec<f32> {
 }
 
 #[test]
+fn copies_take_the_smoothing_of_the_scene() {
+    let vertices = |code: &str, smooth_deg: Option<f64>| {
+        let (mut scene, _) = ok(code);
+        scene.export_settings.smooth_deg = smooth_deg;
+        glb_attribute::<3>(&scene.export_scene_glb_bytes(true).expect("glb"), "NORMAL").len()
+    };
+    let (part, copies) = ("p = cyl(1, 1)", "_c = cyl(1, 1)\ni = inst(_c, at=[(0,0,0),(3,0,0)])");
+    assert_eq!(vertices(part, None), vertices(copies, None));
+    // Flat faces share no vertices, so there are more of them.
+    assert!(vertices(part, Some(0.0)) > vertices(part, None));
+    assert_eq!(vertices(part, Some(0.0)), vertices(copies, Some(0.0)));
+}
+
+#[test]
 fn a_card_shows_its_picture_the_right_way_up_in_a_file() {
     let (scene, _) = ok("c = card(1, 2)");
     let glb = scene.export_part_glb_bytes(Some("c")).expect("glb");
