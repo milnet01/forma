@@ -1231,11 +1231,8 @@ impl ParsedStep {
                                 ref_dir,
                                 major_radius,
                                 minor_radius,
-                                same_sense,
                                 &loops,
-                                sr,
-                                mat_id,
-                                op_id,
+                                &band("step_torus"),
                             );
                         }
                     }
@@ -3953,59 +3950,324 @@ fn tessellate_torus_face(
     ref_dir: Vec3,
     major_r: f64,
     minor_r: f64,
-    same_sense: bool,
     loops: &[(Vec<Vec3>, bool)],
-    sr: SurfaceRef,
-    mat_id: u16,
-    op_id: u32,
+    band: &StepBand,
 ) {
     let z = axis.normalized();
     let x = (ref_dir - z * ref_dir.dot(z)).normalized();
     let y = z.cross(x).normalized();
-    // A torus can be split around either circle. Wrapping every patch
-    // all the way around the tube duplicates the inner and outer halves.
-    let mut u_angles = Vec::new();
-    let mut v_angles = Vec::new();
-    for &p in loops.iter().flat_map(|(l, _)| l) {
+    // Angle around the axis, then angle around the tube.
+    let uv_of = |p: Vec3| {
         let d = p - center;
         let (dx, dy) = (d.dot(x), d.dot(y));
-        u_angles.push(dy.atan2(dx));
-        v_angles.push(d.dot(z).atan2(dx.hypot(dy) - major_r));
+        [dy.atan2(dx), d.dot(z).atan2(dx.hypot(dy) - major_r)]
+    };
+    let eval = |[u, v]: [f64; 2]| {
+        let rad = x * u.cos() + y * u.sin();
+        center + rad * (major_r + minor_r * v.cos()) + z * (minor_r * v.sin())
+    };
+    if torus_between_edges(mesh, loops, band, uv_of, eval) == Some(true) {
+        return;
     }
-    let (u_start, u_sweep, u_full) = angular_span(&u_angles);
-    let (v_start, v_sweep, v_full) = angular_span(&v_angles);
+
+    // A whole torus, or edges that do not bound a part of one: a plain grid.
+    let angles: Vec<[f64; 2]> = loops.iter().flat_map(|(l, _)| l).map(|&p| uv_of(p)).collect();
+    let [(u_start, u_sweep, u_full), (v_start, v_sweep, v_full)] =
+        [0, 1].map(|k| angular_span(&angles.iter().map(|a| a[k]).collect::<Vec<_>>()));
     let u_segs = ((u_sweep / std::f64::consts::TAU * 24.0).round() as usize).clamp(4, 32);
     let v_segs = ((v_sweep / std::f64::consts::TAU * 16.0).round() as usize).clamp(4, 32);
     let u_cnt = if u_full { u_segs } else { u_segs + 1 };
     let v_cnt = if v_full { v_segs } else { v_segs + 1 };
-    let mut rings = Vec::with_capacity(u_cnt);
-    for i in 0..u_cnt {
-        let u = u_start + u_sweep * (i as f64 / u_segs as f64);
-        let (su, cu) = u.sin_cos();
-        let rad = x * cu + y * su;
-        let rc = center + rad * major_r;
-        let mut ring = Vec::with_capacity(v_cnt);
-        for j in 0..v_cnt {
-            let v = v_start + v_sweep * (j as f64 / v_segs as f64);
-            let (sv, cv) = v.sin_cos();
-            ring.push(mesh.add_vert(rc + rad * (minor_r * cv) + z * (minor_r * sv)));
-        }
-        rings.push(ring);
-    }
+    let rings: Vec<Vec<usize>> = (0..u_cnt)
+        .map(|i| {
+            let u = u_start + u_sweep * (i as f64 / u_segs as f64);
+            (0..v_cnt)
+                .map(|j| mesh.add_vert(eval([u, v_start + v_sweep * (j as f64 / v_segs as f64)])))
+                .collect()
+        })
+        .collect();
     for i in 0..u_segs {
         let ni = if u_full { (i + 1) % u_segs } else { i + 1 };
         for j in 0..v_segs {
             let nj = if v_full { (j + 1) % v_segs } else { j + 1 };
-            let quad = if same_sense {
-                SmallVec::from_slice(&[rings[i][j], rings[ni][j], rings[ni][nj], rings[i][nj]])
-            } else {
-                SmallVec::from_slice(&[rings[i][j], rings[i][nj], rings[ni][nj], rings[ni][j]])
-            };
-            let fi = mesh.add_face(quad, op_id, Some("step_torus"));
-            mesh.faces[fi].surface = Some(sr);
-            mesh.faces[fi].mat_id = mat_id;
+            band.face(mesh, &[rings[i][j], rings[ni][j], rings[ni][nj], rings[i][nj]]);
         }
     }
+}
+
+/// An edge loop of a torus face: its points, their two angles without jumps, and how often the
+/// loop goes round the axis and round the tube.
+struct TorusLoop {
+    pts: Vec<Vec3>,
+    uv: Vec<[f64; 2]>,
+    turns: [i32; 2],
+    is_outer: bool,
+}
+
+/// The same angle, between minus half a turn and half a turn.
+fn wrap_angle(a: f64) -> f64 {
+    a - std::f64::consts::TAU * (a / std::f64::consts::TAU).round()
+}
+
+impl TorusLoop {
+    fn new(pts: &[Vec3], is_outer: bool, uv_of: impl Fn(Vec3) -> [f64; 2]) -> Self {
+        let raw: Vec<[f64; 2]> = pts.iter().map(|&p| uv_of(p)).collect();
+        let mut at = raw[0];
+        let mut uv = Vec::with_capacity(raw.len());
+        for (i, from) in raw.iter().enumerate() {
+            uv.push(at);
+            let to = raw[(i + 1) % raw.len()];
+            at = [0, 1].map(|k| at[k] + wrap_angle(to[k] - from[k]));
+        }
+        let turns = [0, 1].map(|k| ((at[k] - uv[0][k]) / std::f64::consts::TAU).round() as i32);
+        Self { pts: pts.to_vec(), uv, turns, is_outer }
+    }
+
+    fn area(&self) -> f64 {
+        signed_area_2d(&self.uv.iter().map(|a| (a[0], a[1])).collect::<Vec<_>>())
+    }
+
+    fn mean(&self, k: usize) -> f64 {
+        self.uv.iter().map(|a| a[k]).sum::<f64>() / self.uv.len() as f64
+    }
+
+    fn range(&self, k: usize) -> (f64, f64) {
+        self.uv.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), a| (lo.min(a[k]), hi.max(a[k])))
+    }
+
+    fn shift(&mut self, k: usize, by: f64) {
+        self.uv.iter_mut().for_each(|a| a[k] += by);
+    }
+
+    fn reverse(&mut self) {
+        self.pts.reverse();
+        self.uv.reverse();
+    }
+}
+
+fn inside_loop(uv: &[[f64; 2]], [x, y]: [f64; 2]) -> bool {
+    let mut inside = false;
+    for (i, a) in uv.iter().enumerate() {
+        let b = uv[(i + 1) % uv.len()];
+        if (a[1] > y) != (b[1] > y) && x < a[0] + (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
+/// Fills a torus face between its own edges, so that it meets its neighbours point for point.
+/// `None` or `false`, with no faces made, when the edges do not bound a part of the torus.
+fn torus_between_edges(
+    mesh: &mut PolyMesh,
+    loops: &[(Vec<Vec3>, bool)],
+    band: &StepBand,
+    uv_of: impl Fn(Vec3) -> [f64; 2],
+    eval: impl Fn([f64; 2]) -> Vec3,
+) -> Option<bool> {
+    const TAU: f64 = std::f64::consts::TAU;
+    let points: usize = loops.iter().map(|(pts, _)| pts.len()).sum();
+    if loops.iter().any(|(pts, _)| pts.len() < 3) || !band.take_outline(points) {
+        return None;
+    }
+    let (mut patches, mut rims) = (Vec::new(), Vec::new());
+    for (pts, is_outer) in loops {
+        let l = TorusLoop::new(pts, *is_outer, &uv_of);
+        match l.turns.map(i32::abs) {
+            [0, 0] => patches.push(l),
+            [1, 0] | [0, 1] => rims.push(l),
+            _ => return None,
+        }
+    }
+    // The widest step between points of the edges, along each angle.
+    let step = [0, 1].map(|k| {
+        let widest = patches
+            .iter()
+            .chain(&rims)
+            .flat_map(|l| l.uv.windows(2))
+            .map(|w| (w[1][k] - w[0][k]).abs())
+            .fold(0.0, f64::max);
+        if widest < 1e-3 { TAU / 32.0 } else { widest.clamp(TAU / 128.0, TAU / 12.0) }
+    });
+
+    let mut outline: Vec<[f64; 2]> = Vec::with_capacity(points + 2);
+    let mut vids: Vec<usize> = Vec::with_capacity(points + 2);
+    let flip_winding;
+    if rims.is_empty() {
+        let outer = patches
+            .iter()
+            .position(|l| l.is_outer)
+            .unwrap_or_else(|| largest_finite(patches.iter().map(|l| l.area().abs())));
+        if outer >= patches.len() {
+            return None;
+        }
+        let l = patches.remove(outer);
+        let area = l.area();
+        // Both seams of a whole torus: the plain grid has no edges to meet.
+        if patches.is_empty() && area.abs() > 0.999 * TAU * TAU {
+            return None;
+        }
+        flip_winding = area < 0.0;
+        vids.extend(l.pts.iter().map(|&p| mesh.add_vert(p)));
+        outline = l.uv;
+    } else {
+        let [a, b]: [TorusLoop; 2] = rims.try_into().ok()?;
+        let along = usize::from(a.turns[0] == 0);
+        let across = 1 - along;
+        if b.turns[along] == 0 {
+            return None;
+        }
+        // Seen from the side a face looks to, it lies to the left of its edges.
+        let same_sense = band.sr.same_sense;
+        let is_low = |l: &TorusLoop| ((l.turns[along] > 0) == (along == 0)) == same_sense;
+        let gap = |lo: &TorusLoop, hi: &TorusLoop| (hi.mean(across) - lo.mean(across)).rem_euclid(TAU);
+        let a_is_low = match (is_low(&a), is_low(&b)) {
+            (true, false) => true,
+            (false, true) => false,
+            // Edges that contradict each other: take the shorter way.
+            _ => gap(&a, &b) <= gap(&b, &a),
+        };
+        let (mut low, mut high) = if a_is_low { (a, b) } else { (b, a) };
+        for l in [&mut low, &mut high] {
+            if l.turns[along] < 0 {
+                l.reverse();
+            }
+        }
+        let mut width = gap(&low, &high);
+        if width < 1e-6 {
+            width = TAU;
+        }
+        high.shift(across, low.mean(across) + width - high.mean(across));
+
+        // Cut the ring open where the two edges have points side by side, clear of any hole.
+        let hole_ranges: Vec<(f64, f64)> = patches.iter().map(|l| l.range(along)).collect();
+        let clear = |from: f64, by: f64| {
+            hole_ranges.iter().all(|&(lo, hi)| {
+                let apart = wrap_angle(0.5 * (lo + hi) - (from + 0.5 * by)).abs();
+                apart > 0.5 * (hi - lo + by.abs()) + 1e-4
+            })
+        };
+        let mut cut: Option<(f64, usize, usize)> = None;
+        for (i, p) in low.uv.iter().enumerate() {
+            for (j, q) in high.uv.iter().enumerate() {
+                let by = wrap_angle(q[along] - p[along]);
+                if cut.is_none_or(|(best, _, _)| by.abs() < best.abs()) && clear(p[along], by) {
+                    cut = Some((by, i, j));
+                }
+            }
+        }
+        let (by, i, j) = cut?;
+        for (l, first) in [(&mut low, i), (&mut high, j)] {
+            l.pts.rotate_left(first);
+            l.uv.rotate_left(first);
+            let wrapped = l.uv.len() - first;
+            l.uv[wrapped..].iter_mut().for_each(|a| a[along] += TAU);
+        }
+        high.shift(along, low.uv[0][along] + by - high.uv[0][along]);
+
+        let low_vids: Vec<usize> = low.pts.iter().map(|&p| mesh.add_vert(p)).collect();
+        let high_vids: Vec<usize> = high.pts.iter().map(|&p| mesh.add_vert(p)).collect();
+        let (p, q) = (low.uv[0], high.uv[0]);
+        let pieces = ((q[across] - p[across]).abs() / step[across]).ceil().clamp(1.0, 64.0) as usize;
+        let seam: Vec<([f64; 2], usize)> = (1..pieces)
+            .map(|s| {
+                let t = s as f64 / pieces as f64;
+                let at = [0, 1].map(|k| p[k] + (q[k] - p[k]) * t);
+                (at, mesh.add_vert(eval(at)))
+            })
+            .collect();
+        let round = |mut a: [f64; 2]| {
+            a[along] += TAU;
+            a
+        };
+        let mut ring: Vec<([f64; 2], usize)> = low.uv.iter().copied().zip(low_vids.iter().copied()).collect();
+        ring.push((round(p), low_vids[0]));
+        ring.extend(seam.iter().map(|&(a, v)| (round(a), v)));
+        ring.push((round(q), high_vids[0]));
+        ring.extend(high.uv.iter().copied().zip(high_vids.iter().copied()).skip(1).rev());
+        ring.push((q, high_vids[0]));
+        ring.extend(seam.iter().rev().copied());
+        outline.extend(ring.iter().map(|r| r.0));
+        vids.extend(ring.iter().map(|r| r.1));
+        flip_winding = !same_sense;
+    }
+
+    // Measured in steps of the edges, well-shaped triangles follow the curve.
+    let flat = |a: [f64; 2]| (a[0] / step[0], a[1] / step[1]);
+    let mut all_uv: Vec<(f64, f64)> = Vec::new();
+    let mut all_vid: Vec<usize> = Vec::new();
+    let mut locked_edges: BTreeSet<(usize, usize)> = BTreeSet::new();
+    let mut add_ring = |uv: &[[f64; 2]], vids: Vec<usize>, counter_clockwise: bool| -> HoleLoop2D {
+        let mut ring: Vec<((f64, f64), usize)> = uv.iter().map(|&a| flat(a)).zip(vids).collect();
+        if (signed_area_2d(&ring.iter().map(|r| r.0).collect::<Vec<_>>()) > 0.0) != counter_clockwise {
+            ring.reverse();
+        }
+        let first = all_uv.len();
+        let n = ring.len();
+        for (k, &(at, vid)) in ring.iter().enumerate() {
+            all_uv.push(at);
+            all_vid.push(vid);
+            let (a, b) = (first + k, first + (k + 1) % n);
+            locked_edges.insert((a.min(b), a.max(b)));
+        }
+        (ring.iter().map(|r| r.0).collect(), (first..first + n).collect())
+    };
+    let (outer_uv, outer_lid) = add_ring(&outline, vids, true);
+    let mut holes: Vec<HoleLoop2D> = Vec::with_capacity(patches.len());
+    for mut hole in patches {
+        // A hole's angles may be whole turns away from those of the outline.
+        let nearest = [0, 1].map(|k| {
+            let (lo, hi) = outline.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), a| (lo.min(a[k]), hi.max(a[k])));
+            ((0.5 * (lo + hi) - hole.mean(k)) / TAU).round()
+        });
+        let turns = [0.0, -1.0, 1.0];
+        let found = turns.iter().flat_map(|&a| turns.map(|b| [(nearest[0] + a) * TAU, (nearest[1] + b) * TAU])).find(|by| {
+            inside_loop(&outline, [hole.uv[0][0] + by[0], hole.uv[0][1] + by[1]])
+        })?;
+        hole.shift(0, found[0]);
+        hole.shift(1, found[1]);
+        let hole_vids = hole.pts.iter().map(|&p| mesh.add_vert(p)).collect();
+        holes.push(add_ring(&hole.uv, hole_vids, false));
+    }
+
+    let (mut lo, mut hi) = (outer_uv[0], outer_uv[0]);
+    for &(u, v) in &outer_uv {
+        lo = (lo.0.min(u), lo.1.min(v));
+        hi = (hi.0.max(u), hi.1.max(v));
+    }
+    let nu = (hi.0 - lo.0).ceil().clamp(1.0, 48.0) as usize;
+    let nv = (hi.1 - lo.1).ceil().clamp(1.0, 24.0) as usize;
+    let mut interior_candidates = Vec::new();
+    for i in 1..nu {
+        for j in 1..nv {
+            let u = lo.0 + (hi.0 - lo.0) * (i as f64 / nu as f64);
+            let v = lo.1 + (hi.1 - lo.1) * (j as f64 / nv as f64);
+            // Too near an edge point it would only make slivers.
+            if all_uv.iter().all(|&(a, b)| (a - u).powi(2) + (b - v).powi(2) > 0.16) {
+                interior_candidates.push((u, v));
+            }
+        }
+    }
+    let flip_passes = points.min(2_000_000 / points).max(24);
+    Some(triangulate_uv_trimmed(
+        mesh,
+        TrimmedUvInput {
+            all_uv,
+            all_vid,
+            outer_uv,
+            outer_lid,
+            holes,
+            locked_edges,
+            interior_candidates,
+            flip_passes,
+            flip_winding,
+            sr: Some(band.sr),
+            mat_id: band.mat_id,
+            op_id: band.op_id,
+            tag: band.tag,
+        },
+        |u, v| eval([u * step[0], v * step[1]]),
+    ))
 }
 
 fn angular_span(angles: &[f64]) -> (f64, f64, bool) {
@@ -4666,6 +4928,105 @@ REPRESENTATION_ITEM('') SURFACE() );");
         let mut mesh = PolyMesh::new();
         tessellate_linear_extrusion_face(&mut mesh, Vec3::Z, loops, 0, 0);
         mesh
+    }
+
+    /// A point of a torus with radii 10 and 3, at `u` degrees round the axis and `v` round the tube.
+    fn on_torus(u: f64, v: f64) -> Vec3 {
+        let ((su, cu), (sv, cv)) = (u.to_radians().sin_cos(), v.to_radians().sin_cos());
+        Vec3::new((10.0 + 3.0 * cv) * cu, (10.0 + 3.0 * cv) * su, 3.0 * sv)
+    }
+
+    /// Its exact area between two angles each way, in degrees.
+    fn torus_area([u0, u1]: [f64; 2], [v0, v1]: [f64; 2]) -> f64 {
+        let (v0, v1) = (v0.to_radians(), v1.to_radians());
+        3.0 * (u1 - u0).to_radians() * (10.0 * (v1 - v0) + 3.0 * (v1.sin() - v0.sin()))
+    }
+
+    /// Anticlockwise round a patch, seen from outside, with a point every `step` degrees.
+    fn torus_patch([u0, u1]: [f64; 2], [v0, v1]: [f64; 2], step: f64) -> Vec<Vec3> {
+        let corners = [(u0, v0), (u1, v0), (u1, v1), (u0, v1)];
+        (0..4)
+            .flat_map(|i| {
+                let ((ua, va), (ub, vb)) = (corners[i], corners[(i + 1) % 4]);
+                let n = (((ub - ua).abs() + (vb - va).abs()) / step).round() as usize;
+                (0..n).map(move |k| {
+                    let t = k as f64 / n as f64;
+                    on_torus(ua + (ub - ua) * t, va + (vb - va) * t)
+                })
+            })
+            .collect()
+    }
+
+    /// Checks a torus face: its area, that only its edges are open, and that it faces out.
+    fn check_torus(loops: &[(Vec<Vec3>, bool)], same_sense: bool, area: f64) {
+        let mut mesh = PolyMesh::new();
+        let work = Budget::new(MAX_OUTLINE_WORK);
+        let band = StepBand {
+            sr: SurfaceRef::new(0, same_sense),
+            mat_id: 0,
+            op_id: 0,
+            tag: "step_torus",
+            outline_left: &work,
+        };
+        tessellate_torus_face(&mut mesh, Vec3::ZERO, Vec3::Z, Vec3::X, 10.0, 3.0, loops, &band);
+        let got: f64 = (0..mesh.faces.len()).map(|fi| mesh.face_area(fi)).sum();
+        assert!((got / area - 1.0).abs() < 0.02, "expected about {area}, got {got}");
+        let mut uses: HashMap<(usize, usize), usize> = HashMap::new();
+        for (fi, f) in mesh.faces.iter().enumerate() {
+            for (i, &p) in f.verts.iter().enumerate() {
+                let q = f.verts[(i + 1) % f.verts.len()];
+                *uses.entry((p.min(q), p.max(q))).or_insert(0) += 1;
+            }
+            let c = mesh.verts[f.verts[0]];
+            let tube = Vec3::new(c.x, c.y, 0.0).normalized() * 10.0;
+            assert_eq!(mesh.face_normal(fi).dot(c - tube) > 0.0, same_sense, "a face looks the wrong way");
+        }
+        let edges: usize = loops.iter().map(|(pts, _)| pts.len()).sum();
+        assert_eq!(uses.values().filter(|&&n| n == 1).count(), edges, "only the edges of the face may be open");
+    }
+
+    #[test]
+    fn a_torus_face_is_filled_between_its_own_edges() {
+        // A quarter fillet over a quarter turn, with more points than the plain grid had.
+        let (u, v) = ([30.0, 120.0], [0.0, 90.0]);
+        let patch = torus_patch(u, v, 5.0);
+        check_torus(&[(patch.clone(), true)], true, torus_area(u, v));
+        let mut turned = patch.clone();
+        turned.reverse();
+        check_torus(&[(turned, true)], false, torus_area(u, v));
+
+        let mut window = torus_patch([60.0, 90.0], [30.0, 60.0], 5.0);
+        window.reverse();
+        let left = torus_area(u, v) - torus_area([60.0, 90.0], [30.0, 60.0]);
+        check_torus(&[(patch.clone(), true), (window.clone(), false)], true, left);
+        check_torus(&[(window, false), (patch, false)], true, left);
+    }
+
+    #[test]
+    fn a_pipe_bend_takes_the_side_its_edges_name() {
+        // Three quarters of a turn, between two circles round the tube.
+        let circle = |u: f64| (0..36).map(|i| on_torus(u, f64::from(i) * 10.0)).collect::<Vec<_>>();
+        let back = |mut pts: Vec<Vec3>| {
+            pts.reverse();
+            pts
+        };
+        let long = torus_area([0.0, 270.0], [0.0, 360.0]);
+        let ends = [(circle(270.0), false), (back(circle(0.0)), false)];
+        check_torus(&ends, true, long);
+        check_torus(&[(back(circle(270.0)), false), (circle(0.0), false)], false, long);
+        check_torus(&[(circle(0.0), false), (back(circle(270.0)), false)], true, torus_area([0.0, 90.0], [0.0, 360.0]));
+
+        // A window, wherever it lies round the tube.
+        for v in [0.0, 100.0, 170.0, 300.0] {
+            let window = back(torus_patch([100.0, 140.0], [v, v + 40.0], 10.0));
+            let left = long - torus_area([100.0, 140.0], [v, v + 40.0]);
+            check_torus(&[ends[0].clone(), (window, false), ends[1].clone()], true, left);
+        }
+
+        // Half of the tube all the way round the axis: the outside of a ring.
+        let ring = |v: f64| (0..36).map(|i| on_torus(f64::from(i) * 10.0, v)).collect::<Vec<_>>();
+        let outside = torus_area([0.0, 360.0], [-90.0, 90.0]);
+        check_torus(&[(ring(-90.0), false), (back(ring(90.0)), false)], true, outside);
     }
 
     #[test]
