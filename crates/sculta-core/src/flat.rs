@@ -7,8 +7,8 @@ use crate::math::Vec3;
 use crate::mesh::PolyMesh;
 use crate::sketch2d::{extrude_loops_2d, Pt2};
 
-/// The part of a picture a shape shows, as glTF UVs: `[left, top, right, bottom]`, with v
-/// growing downwards. The whole picture is `[0.0, 0.0, 1.0, 1.0]`.
+/// The part of a picture a shape shows, measured from its top-left corner as glTF does:
+/// `[left, top, right, bottom]`. The whole picture is `[0.0, 0.0, 1.0, 1.0]`.
 pub type UvRect = [f64; 4];
 
 pub const FULL_UV: UvRect = [0.0, 0.0, 1.0, 1.0];
@@ -93,7 +93,8 @@ fn finish_flat(mut mesh: PolyMesh, [left, top, right, bottom]: UvRect) -> Result
                 let p = mesh.verts[v];
                 let across = (p.x - bb.min.x) / size.x;
                 let down = (bb.max.y - p.y) / size.y;
-                [(left + (right - left) * across) as f32, (top + (bottom - top) * down) as f32]
+                // A face's own v grows upwards; the exporters turn it round where the format needs it.
+                [(left + (right - left) * across) as f32, (1.0 - (top + (bottom - top) * down)) as f32]
             })
             .collect();
     }

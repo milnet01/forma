@@ -169,20 +169,51 @@ fn the_glb_holds_the_chosen_normals() {
     assert!(glb_vertices(&glb).iter().all(|(_, n)| (*n - Vec3::Z).len() < 1e-6));
 }
 
-/// The TANGENT.w of every vertex in a one-part GLB.
-fn tangent_signs(glb: &[u8]) -> Vec<f32> {
+/// An attribute of every vertex in a one-part GLB, `N` floats each.
+fn glb_attribute<const N: usize>(glb: &[u8], name: &str) -> Vec<[f32; N]> {
     let len = u32::from_le_bytes(glb[12..16].try_into().expect("chunk length")) as usize;
     let doc: serde_json::Value = serde_json::from_slice(&glb[20..20 + len]).expect("glTF JSON");
     let index = |v: &serde_json::Value| v.as_u64().unwrap_or(0) as usize;
-    let acc = &doc["accessors"][index(&doc["meshes"][0]["primitives"][0]["attributes"]["TANGENT"])];
-    assert_eq!((&acc["type"], &acc["componentType"]), (&"VEC4".into(), &5126.into()));
+    let acc = &doc["accessors"][index(&doc["meshes"][0]["primitives"][0]["attributes"][name])];
+    assert_eq!((&acc["type"], &acc["componentType"]), (&format!("VEC{N}").into(), &5126.into()));
     let view = &doc["bufferViews"][index(&acc["bufferView"])];
     let start = 20 + len + 8 + index(&view["byteOffset"]) + index(&acc["byteOffset"]);
-    let stride = view["byteStride"].as_u64().unwrap_or(16) as usize;
+    let stride = view["byteStride"].as_u64().unwrap_or(4 * N as u64) as usize;
     (0..index(&acc["count"]))
-        .map(|i| start + i * stride + 12)
-        .map(|at| f32::from_le_bytes(glb[at..at + 4].try_into().expect("f32")))
+        .map(|i| start + i * stride)
+        .map(|at| std::array::from_fn(|k| f32::from_le_bytes(glb[at + 4 * k..at + 4 * k + 4].try_into().expect("f32"))))
         .collect()
+}
+
+/// The TANGENT.w of every vertex in a one-part GLB.
+fn tangent_signs(glb: &[u8]) -> Vec<f32> {
+    glb_attribute::<4>(glb, "TANGENT").iter().map(|t| t[3]).collect()
+}
+
+#[test]
+fn a_card_shows_its_picture_the_right_way_up_in_a_file() {
+    let (scene, _) = ok("c = card(1, 2)");
+    let glb = scene.export_part_glb_bytes(Some("c")).expect("glb");
+    // glTF: the card's +Y is -Z, and v = 0 is the picture's top row.
+    for (p, uv) in glb_attribute::<3>(&glb, "POSITION").iter().zip(glb_attribute::<2>(&glb, "TEXCOORD_0")) {
+        let want = [if p[0] < 0.0 { 0.0 } else { 1.0 }, if p[2] < 0.0 { 0.0 } else { 1.0 }];
+        assert_eq!(uv, want, "at {p:?}");
+    }
+    // The picture is not mirrored, so a bump points up: cross(N, T) * w runs up the picture.
+    assert_eq!(tangent_signs(&glb), [1.0; 4]);
+
+    // OBJ: v = 1 is the top row.
+    let obj = sculta_core::export::write_obj_bytes(scene.get_part("c").expect("part")).expect("obj");
+    let obj = String::from_utf8(obj).expect("text");
+    let rows = |key: &str| {
+        let lines = obj.lines().filter_map(|l| l.strip_prefix(key));
+        lines.map(|l| l.split_whitespace().nth(1).expect("y").parse::<f64>().expect("number")).collect::<Vec<_>>()
+    };
+    let (heights, tops) = (rows("v "), rows("vt "));
+    assert_eq!(heights.len(), tops.len());
+    for (y, v) in heights.iter().zip(&tops) {
+        assert_eq!(*v, if *y > 0.0 { 1.0 } else { 0.0 }, "{obj}");
+    }
 }
 
 #[test]

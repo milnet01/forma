@@ -657,7 +657,8 @@ fn compute_group_tangents(
         if l2 > 1e-16 {
             let inv = 1.0 / l2.sqrt();
             let tu = [tp[0] * inv, tp[1] * inv, tp[2] * inv];
-            let w = if uv_side[k] < 0.0 { -1.0f32 } else { 1.0f32 };
+            // glTF's v runs down the picture, but the bitangent cross(N, T) * w must point up it.
+            let w = if uv_side[k] > 0.0 { -1.0f32 } else { 1.0f32 };
             out.push([tu[0] as f32, tu[1] as f32, tu[2] as f32, w]);
         } else {
             let fb = ortho_unit_f32(normals[k]);

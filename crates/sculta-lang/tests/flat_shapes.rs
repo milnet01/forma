@@ -46,7 +46,8 @@ fn a_card_is_one_face_looking_up_with_the_picture_top_at_plus_y() {
     assert!(mesh.face_normal(0).z > 0.999);
     for (&v, uv) in mesh.faces[0].verts.iter().zip(&mesh.faces[0].uvs) {
         let p = mesh.verts[v];
-        let want = [if p.x < 0.0 { 0.25 } else { 0.75 }, if p.y > 0.0 { 0.5 } else { 1.0 }];
+        // Within a face v grows upwards, so the tile's top, 0.5 down the picture, is v = 0.5.
+        let want = [if p.x < 0.0 { 0.25 } else { 0.75 }, if p.y > 0.0 { 0.5 } else { 0.0 }];
         assert_eq!(*uv, want, "at {p:?}");
     }
 }
