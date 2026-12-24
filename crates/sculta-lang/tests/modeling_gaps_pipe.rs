@@ -154,7 +154,7 @@ assert volume(healed) == 8.0
 
 fn eval_ok(script: &str) -> Scene {
     let mut s = Scene::new();
-    let obs = eval_script(&mut s, Dialect::Pipe, script).unwrap();
+    let obs = eval_script(&mut s, Dialect::Pipe, script).expect("script");
     assert!(obs.ok, "{script}: {}", obs.text);
     s
 }
@@ -220,7 +220,7 @@ fn glb_export_keeps_two_bores_a_fit_apart() {
 
 fn part_volume(script: &str) -> f64 {
     let s = eval_ok(script);
-    let inv = MeshInvariants::compute(s.get_part("p").unwrap());
+    let inv = MeshInvariants::compute(s.get_part("p").expect("part p"));
     assert!(is_wt(&inv), "{script}");
     inv.volume
 }

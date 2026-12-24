@@ -783,7 +783,9 @@ fn parse_usda_prims(
                     }
                     if ring.len() >= 3 {
                         let fi = mesh.add_face_with_tags(ring, 0, None, &imported_tag);
-                        face_at[face_at.len() - 1] = Some(fi);
+                        if let Some(made) = face_at.last_mut() {
+                            *made = Some(fi);
+                        }
                         ctx.total_faces += 1;
                     }
                 }

@@ -5956,8 +5956,8 @@ fn subdivide_outer_cylinder_surface(
                 new_verts.push(f.verts[i]);
                 at.push((i, j, 0.0));
                 if let Some(chain) = get_chain(f.verts[i], f.verts[j]) {
-                    for s in 1..mult {
-                        new_verts.push(chain[s]);
+                    for (s, &v) in chain.iter().enumerate().take(mult).skip(1) {
+                        new_verts.push(v);
                         at.push((i, j, s as f64 / mult as f64));
                     }
                 }

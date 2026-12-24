@@ -11,7 +11,7 @@ fn step_cylinder_radii(input: &LoadedInput) -> Vec<f64> {
         .expect("STEP text")
         .lines()
         .filter(|l| l.contains("CYLINDRICAL_SURFACE"))
-        .map(|l| l.rsplit(',').next().unwrap().trim_end_matches(");").trim().parse().expect("radius"))
+        .map(|l| l.rsplit(',').next().expect("a last field").trim_end_matches(");").trim().parse().expect("radius"))
         .collect()
 }
 

@@ -255,7 +255,7 @@ fn analytic_clearance_reports_eccentricity_interference_shielding_and_mesh_fallb
 /// A 60 x 60 x 10 plate with a 32-segment bore of radius 10.
 fn bored_plate() -> PolyMesh {
     let plate = make_box(60.0, 60.0, 10.0, 1);
-    boolean_op(&plate, &make_cylinder(10.0, 20.0, 32, 2), BoolOp::Difference, None, 13).unwrap()
+    boolean_op(&plate, &make_cylinder(10.0, 20.0, 32, 2), BoolOp::Difference, None, 13).expect("bored plate")
 }
 
 fn analytic_gap(bore: &PolyMesh, shaft: &PolyMesh) -> f64 {
