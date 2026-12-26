@@ -4,6 +4,7 @@
 use crate::profiles::{MaterialProfile, PrinterProfile};
 use crate::units::scale_mesh_to_mm;
 use crate::{LoadedGeometry, LoadedInput, PrintError};
+use sculta_core::boolean::connected_face_groups;
 use sculta_core::export::write_scene_glb_bytes_with_options;
 use sculta_core::math::{Aabb, Vec3};
 use sculta_core::render::render_quad_png_bytes;
@@ -797,6 +798,32 @@ fn rgba_u8(c: [f32; 4]) -> [u8; 4] {
     ]
 }
 
+/// True if every piece of `mesh` is a solid of one color, so each color can be a mesh of its
+/// own. A cavity painted another color cannot: alone it would be an inside-out solid.
+fn colors_are_solids(mesh: &PolyMesh, face_slot: &[usize]) -> bool {
+    connected_face_groups(mesh).iter().all(|piece| {
+        let origin = mesh.verts[mesh.faces[piece[0]].verts[0]];
+        let volume: f64 = piece
+            .iter()
+            .flat_map(|&fi| mesh.triangulate_face(fi))
+            .map(|t| t.map(|vi| mesh.verts[vi] - origin))
+            .map(|[a, b, c]| a.dot(b.cross(c)))
+            .sum();
+        volume > 0.0 && piece.iter().all(|&fi| face_slot[fi] == face_slot[piece[0]])
+    })
+}
+
+/// The mark slicers read on a triangle painted for `extruder` (from 1): two bits for "not
+/// split" and the extruder, in hexadecimal. PrusaSlicer and Bambu Studio share it, up to
+/// extruder 16.
+fn paint_mark(extruder: usize) -> Option<String> {
+    match extruder {
+        1 | 2 => Some(format!("{:X}", extruder << 2)),
+        3..=16 => Some(format!("{:X}C", extruder - 3)),
+        _ => None,
+    }
+}
+
 struct SubMeshInfo {
     sub_obj_id: usize,
     name: String,
@@ -878,10 +905,10 @@ fn export_3mf_parts(
     }
 
     // Step 2: Build 3D/3dmodel.model XML with <basematerials id="1">, <m:colorgroup id="2">,
-    // per-mat_id compacted sub-meshes, and parent assembly <components>.
+    // compacted sub-meshes, and parent assembly <components>.
     let mut model_xml = String::with_capacity(4096);
     model_xml.push_str(
-        r#"<?xml version="1.0" encoding="UTF-8"?><model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:m="http://schemas.microsoft.com/3dmanufacturing/material/2015/05"><metadata name="Application">sculta-print</metadata><resources>"#,
+        r#"<?xml version="1.0" encoding="UTF-8"?><model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:m="http://schemas.microsoft.com/3dmanufacturing/material/2015/05" xmlns:slic3rpe="http://schemas.slic3r.org/3mf/2017/06"><metadata name="Application">sculta-print</metadata><resources>"#,
     );
 
     model_xml.push_str(r#"<basematerials id="1">"#);
@@ -928,10 +955,29 @@ fn export_3mf_parts(
         let mut tri_offset = 0usize;
         let is_mod = options.modifier_parts.iter().any(|m| m == part_name);
 
-        for (&slot, face_indices) in groups {
-            let mut remap = vec![usize::MAX; mesh.verts.len()];
+        // One mesh per color if no solid has two. Otherwise one closed mesh with the color on
+        // each triangle, as slicers want no open mesh.
+        let mut face_slot = vec![0; mesh.faces.len()];
+        for (&slot, faces) in groups {
+            faces.iter().for_each(|&fi| face_slot[fi] = slot);
+        }
+        let painted = groups.len() > 1 && !colors_are_solids(mesh, &face_slot);
+        let mut whole = BTreeMap::new();
+        if painted {
+            let mut base = (0, -1.0);
+            for (&slot, faces) in groups {
+                let area: f64 = faces.iter().map(|&fi| mesh.face_area(fi)).sum();
+                if area > base.1 {
+                    base = (slot, area);
+                }
+            }
+            whole.insert(base.0, (0..mesh.faces.len()).collect::<Vec<_>>());
+        }
+
+        let mut remap = vec![usize::MAX; mesh.verts.len()];
+        for (&slot, face_indices) in if painted { &whole } else { groups } {
             let mut sub_verts: Vec<Vec3> = Vec::new();
-            let mut sub_tris: Vec<[usize; 3]> = Vec::new();
+            let mut sub_tris: Vec<([usize; 3], usize)> = Vec::new();
 
             for &fi in face_indices {
                 for [a, b, c] in mesh.triangulate_face(fi) {
@@ -945,8 +991,12 @@ fn export_3mf_parts(
                     let ra = map_v(a);
                     let rb = map_v(b);
                     let rc = map_v(c);
-                    sub_tris.push([ra, rb, rc]);
+                    sub_tris.push(([ra, rb, rc], face_slot[fi]));
                 }
+            }
+            // Ready for the next color, without going over every vertex again.
+            for &vi in face_indices.iter().flat_map(|&fi| &mesh.faces[fi].verts) {
+                remap[vi] = usize::MAX;
             }
             if sub_tris.is_empty() {
                 continue;
@@ -967,11 +1017,24 @@ fn export_3mf_parts(
                 );
             }
             model_xml.push_str("</vertices><triangles>");
-            for [a, b, c] in &sub_tris {
-                let _ = write!(
-                    model_xml,
-                    r#"<triangle v1="{a}" v2="{b}" v3="{c}"/>"#
-                );
+            let extruder = |slot: usize| (slot % max_slots) + 1;
+            for ([a, b, c], tri_slot) in &sub_tris {
+                let _ = write!(model_xml, r#"<triangle v1="{a}" v2="{b}" v3="{c}""#);
+                if *tri_slot != slot {
+                    let _ = write!(model_xml, r#" pid="1" p1="{tri_slot}""#);
+                }
+                let (paint, base) = (extruder(*tri_slot), extruder(slot));
+                if let Some(mark) = paint_mark(paint) {
+                    // Bambu Studio starts from the mesh's extruder. PrusaSlicer 2.9 ignores
+                    // that for a mesh inside an assembly and starts from extruder 1.
+                    if paint != base {
+                        let _ = write!(model_xml, r#" paint_color="{mark}""#);
+                    }
+                    if paint != 1 || base != 1 {
+                        let _ = write!(model_xml, r#" slic3rpe:mmu_segmentation="{mark}""#);
+                    }
+                }
+                model_xml.push_str("/>");
             }
             model_xml.push_str("</triangles></mesh></object>");
 
@@ -979,7 +1042,7 @@ fn export_3mf_parts(
             submeshes.push(SubMeshInfo {
                 sub_obj_id,
                 name: format!("{part_name}_slot{}", slot + 1),
-                extruder_1based: (slot % max_slots) + 1,
+                extruder_1based: extruder(slot),
                 tri_start: tri_offset,
                 tri_end: tri_offset + tri_count - 1,
                 is_modifier: is_mod,
@@ -1791,18 +1854,20 @@ pub(crate) mod tests {
         assert!(model.contains("base &amp; mat"));
         assert!(model.contains("top &lt;accent&gt;"));
         assert!(model.contains(r#"pindex="0""#));
-        assert!(model.contains(r#"pindex="1""#));
         assert!(model.contains("<components>"));
 
         let ms = std::str::from_utf8(&entries["Metadata/model_settings.config"].data).unwrap();
         assert!(ms.contains(r#"key="extruder" value="1""#));
-        assert!(ms.contains(r#"key="extruder" value="2""#));
         assert!(ms.contains("subtype=\"normal_part\""));
 
         let prusa = std::str::from_utf8(&entries["Metadata/Slic3r_PE_model.config"].data).unwrap();
-        // Box has 6 quad faces = 12 tris: 5 faces (10 tris: 0..=9) + 1 top face (2 tris: 10..=11)
-        assert!(prusa.contains(r#"firstid="0" lastid="9""#), "{prusa}");
-        assert!(prusa.contains(r#"firstid="10" lastid="11""#), "{prusa}");
+        // The two colors share one solid, so it stays one mesh of 6 quads = 12 triangles, with
+        // the two triangles of the top marked for extruder 2.
+        assert!(prusa.contains(r#"firstid="0" lastid="11""#), "{prusa}");
+        assert_eq!(model.matches("<mesh>").count(), 1);
+        let marked = r#" pid="1" p1="1" paint_color="8" slic3rpe:mmu_segmentation="8"/>"#;
+        assert_eq!(model.matches(marked).count(), 2, "{model}");
+        assert_eq!(model.matches("paint_color").count(), 2, "{model}");
 
         let proj: serde_json::Value =
             serde_json::from_slice(&entries["Metadata/project_settings.config"].data).unwrap();
@@ -1813,6 +1878,54 @@ pub(crate) mod tests {
             serde_json::from_slice(&entries["Metadata/plate_1.json"].data).unwrap();
         assert_eq!(plate["plate_id"], 1);
         assert_eq!(plate["printer_id"], "bambu_p1s");
+    }
+
+    // FORMA-0091: colors that are solids of their own stay separate meshes.
+    #[test]
+    fn test_3mf_splits_colors_that_are_separate_solids() {
+        let paint = |mut m: PolyMesh, name: &str| {
+            m.assign_material(Material { name: name.into(), ..Default::default() }, None);
+            m
+        };
+        let mut both = paint(make_box(20.0, 20.0, 20.0, 1), "a");
+        let mut pin = paint(make_box(5.0, 5.0, 5.0, 2), "b");
+        pin.translate(Vec3::new(30.0, 0.0, 0.0));
+        both.append_mesh(&pin);
+        let (printer, mat) = (get_printer("bambu_p1s").unwrap(), get_material("PLA").unwrap());
+        let bytes = export_3mf_bytes(&both, printer, mat, &Export3mfOptions::default()).unwrap();
+        let entries = parse_and_verify_zip(&bytes);
+        let model = std::str::from_utf8(&entries["3D/3dmodel.model"].data).unwrap();
+        assert!(model.contains(r#"pindex="0""#) && model.contains(r#"pindex="1""#));
+        assert_eq!(model.matches("<mesh>").count(), 2);
+        // PrusaSlicer needs the mark on the second solid; Bambu Studio has its extruder.
+        assert_eq!(model.matches(r#" slic3rpe:mmu_segmentation="8"/>"#).count(), 12);
+        assert!(!model.contains("paint_color"));
+        let ms = std::str::from_utf8(&entries["Metadata/model_settings.config"].data).unwrap();
+        assert!(ms.contains(r#"key="extruder" value="2""#));
+    }
+
+    #[test]
+    fn test_3mf_keeps_a_painted_cavity_in_its_part() {
+        use sculta_core::boolean::{boolean_op, BoolOp};
+        let paint = |mut m: PolyMesh, name: &str| {
+            m.assign_material(Material { name: name.into(), ..Default::default() }, None);
+            m
+        };
+        let (block, hollow) = (paint(make_box(20.0, 20.0, 20.0, 1), "a"), paint(make_box(5.0, 5.0, 5.0, 2), "b"));
+        let part = boolean_op(&block, &hollow, BoolOp::Difference, None, 3).unwrap();
+        let (printer, mat) = (get_printer("bambu_p1s").unwrap(), get_material("PLA").unwrap());
+        let bytes = export_3mf_bytes(&part, printer, mat, &Export3mfOptions::default()).unwrap();
+        let entries = parse_and_verify_zip(&bytes);
+        let model = std::str::from_utf8(&entries["3D/3dmodel.model"].data).unwrap();
+        assert_eq!(model.matches("<mesh>").count(), 1);
+        assert_eq!(model.matches("paint_color").count(), 12);
+    }
+
+    #[test]
+    fn paint_marks_follow_the_slicers_code() {
+        let marks: Vec<_> = [1, 2, 3, 4, 16].into_iter().filter_map(paint_mark).collect();
+        assert_eq!(marks, ["4", "8", "0C", "1C", "DC"]);
+        assert_eq!(paint_mark(17), None);
     }
 
     #[test]

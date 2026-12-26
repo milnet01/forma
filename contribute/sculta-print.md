@@ -69,12 +69,12 @@
 model.3mf (ZIP + pure-Rust RFC-1951 Deflate, 5-8x smaller than stored ZIP)
 ├── [Content_Types].xml
 ├── _rels/.rels                         # Points to /3D/3dmodel.model + /Metadata/plate_1.png
-├── 3D/3dmodel.model                    # unit="millimeter", <basematerials>, <m:colorgroup>, component sub-meshes per mat_id
+├── 3D/3dmodel.model                    # unit="millimeter", <basematerials>, <m:colorgroup>; one mesh per color if no solid has two colors, else one closed mesh with the color on each triangle
 └── Metadata/
     ├── model_settings.config           # Bambu Studio / OrcaSlicer per-part 1-indexed `extruder` + `modifier_part`
     ├── project_settings.config         # JSON `filament_colour[]` & `filament_type[]` from Sculta `mat()`
     ├── plate_1.json                    # Build plate bbox & slot map (plate_2.json... for multi-plate!)
-    ├── Slic3r_PE_model.config          # PrusaSlicer XL / MMU3 per-volume `extruder` mapping
+    ├── Slic3r_PE_model.config          # PrusaSlicer names; it takes colors from the `slic3rpe:mmu_segmentation` mark on each triangle
     └── plate_1.png                     # 256×256 preview thumbnail via `sculta_core::render`
 ```
 
