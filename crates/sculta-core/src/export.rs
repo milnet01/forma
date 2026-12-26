@@ -4328,6 +4328,54 @@ fn extract_shell_submesh(mesh: &PolyMesh, face_indices: &[usize]) -> PolyMesh {
     sub
 }
 
+/// The smallest outer shell that holds the cavity `void`.
+fn step_void_owner(mesh: &PolyMesh, shells: &[StepShell], void: &StepShell) -> Option<usize> {
+    let sample = mesh.verts[mesh.faces[void.faces[0]].verts[0]];
+    shells
+        .iter()
+        .enumerate()
+        .filter(|(_, outer)| outer.volume > 0.0 && outer.contains(mesh, sample))
+        .min_by(|(_, a), (_, b)| a.volume.total_cmp(&b.volume))
+        .map(|(owner, _)| owner)
+}
+
+/// Write a part of several shells with exact surfaces: a solid for each outer shell, with its
+/// cavities. `None` when any shell cannot be lifted, possibly after writing some of them; the
+/// caller puts `s` and `next_id` back.
+fn append_analytic_step_solids(
+    mesh: &PolyMesh,
+    shells: &[StepShell],
+    solid_name: &str,
+    s: &mut String,
+    next_id: &mut usize,
+) -> Option<Vec<crate::step_brep::StepSolidInfo>> {
+    let mut voids: Vec<Vec<crate::step_brep::StepShellInfo>> = Vec::new();
+    voids.resize_with(shells.len(), Vec::new);
+    for void in shells.iter().filter(|sh| sh.volume < 0.0) {
+        let owner = step_void_owner(mesh, shells, void)?;
+        // STEP wants a cavity's shell looking outward, and turns it round by reference.
+        let mut sub = extract_shell_submesh(mesh, &void.faces);
+        sub.flip_winding();
+        voids[owner].push(crate::step_brep::append_analytic_step_shell(&sub, s, next_id)?);
+    }
+    let outer_count = shells.iter().filter(|sh| sh.volume > 0.0).count();
+    let mut solids = Vec::with_capacity(outer_count);
+    for (shell, voids) in shells.iter().zip(voids).filter(|(sh, _)| sh.volume >= 0.0) {
+        if shell.volume == 0.0 {
+            return None;
+        }
+        let sub = extract_shell_submesh(mesh, &shell.faces);
+        let lifted = crate::step_brep::append_analytic_step_shell(&sub, s, next_id)?;
+        let name = if outer_count > 1 {
+            std::borrow::Cow::Owned(format!("{solid_name}_{}", solids.len()))
+        } else {
+            std::borrow::Cow::Borrowed(solid_name)
+        };
+        solids.push(lifted.into_solid(voids, &name, s, next_id));
+    }
+    Some(solids)
+}
+
 fn append_step_solids(
     mesh: &PolyMesh,
     solid_name: &str,
@@ -4376,30 +4424,14 @@ fn append_step_solids(
         .map(|faces| StepShell::new(mesh, faces))
         .collect();
     if shells.len() == 1 && shells[0].volume > 0.0 {
-        if let Some(info) =
-            crate::step_brep::append_analytic_step_solid(mesh, solid_name, s, next_id)
-        {
-            return Ok(vec![info]);
+        if let Some(shell) = crate::step_brep::append_analytic_step_shell(mesh, s, next_id) {
+            return Ok(vec![shell.into_solid(Vec::new(), solid_name, s, next_id)]);
         }
-    } else if shells.len() > 1 && shells.iter().all(|sh| sh.volume > 0.0) {
+    } else if shells.len() > 1 {
         let saved_len = s.len();
         let saved_id = *next_id;
-        let mut lifted = Vec::with_capacity(shells.len());
-        let mut all_ok = true;
-        for (idx, sh) in shells.iter().enumerate() {
-            let sub = extract_shell_submesh(mesh, &sh.faces);
-            let shell_name = format!("{solid_name}_{idx}");
-            if let Some(info) =
-                crate::step_brep::append_analytic_step_solid(&sub, &shell_name, s, next_id)
-            {
-                lifted.push(info);
-            } else {
-                all_ok = false;
-                break;
-            }
-        }
-        if all_ok && !lifted.is_empty() {
-            return Ok(lifted);
+        if let Some(solids) = append_analytic_step_solids(mesh, &shells, solid_name, s, next_id) {
+            return Ok(solids);
         }
         s.truncate(saved_len);
         *next_id = saved_id;
@@ -4697,12 +4729,7 @@ fn append_step_solids(
     let mut voids = vec![Vec::new(); shells.len()];
     let mut void_mats: Vec<Vec<(usize, u16)>> = vec![Vec::new(); shells.len()];
     for (i, shell) in shells.iter().enumerate().filter(|(_, sh)| sh.volume < 0.0) {
-        let sample = mesh.verts[mesh.faces[shell.faces[0]].verts[0]];
-        let (owner, _) = shells
-            .iter()
-            .enumerate()
-            .filter(|(_, outer)| outer.volume > 0.0 && outer.contains(mesh, sample))
-            .min_by(|(_, a), (_, b)| a.volume.total_cmp(&b.volume))
+        let owner = step_void_owner(mesh, &shells, shell)
             .ok_or_else(|| format!("orphan inward STEP shell in '{solid_name}'"))?;
         let id = alloc();
         s.push_str(&format!(

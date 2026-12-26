@@ -235,6 +235,28 @@ END-ISO-10303-21;
     );
 }
 
+/// A cavity read the wrong way round would add its volume instead of taking it away.
+#[test]
+fn a_curved_cavity_written_exactly_reads_back() {
+    use std::f64::consts::PI;
+    let ball = |r: f64| 4.0 / 3.0 * PI * r * r * r;
+    for (code, surface, want) in [
+        ("p = sphere(10) | cut(sphere(5))", "=SPHERICAL_SURFACE(", ball(10.0) - ball(5.0)),
+        ("p = box(40,40,20) | cut(torus(10,3))", "=TOROIDAL_SURFACE(", 32000.0 - 2.0 * PI * PI * 10.0 * 9.0),
+    ] {
+        let mut scene = Scene::new();
+        eval_script(&mut scene, Dialect::Pipe, &format!("units(\"mm\")\n{code}")).expect(code);
+        let step = scene.export_scene_bytes("step").expect("export");
+        assert!(String::from_utf8_lossy(&step).contains(surface), "{code} is not exact");
+        let imported = import_step_bytes(&step).expect("import");
+        assert!(imported.is_watertight(), "{code}: {:?}", imported.defect_summary());
+        let name = imported.scene.part_names().into_iter().next().expect("part name");
+        let got = imported.scene.get_part(&name).expect("part mesh").signed_volume();
+        // The importer's facets lie inside a round surface, so it reads a little small.
+        assert!((got - want).abs() < 0.06 * want, "{code}: volume {got}, expected {want}");
+    }
+}
+
 #[test]
 fn a_hollow_part_keeps_its_cavity() {
     // Sculta writes a part with a closed cavity as BREP_WITH_VOIDS.

@@ -151,11 +151,61 @@ impl SameSurface {
     }
 }
 
-/// Metadata returned when emitting one `MANIFOLD_SOLID_BREP` solid into STEP.
+/// Metadata returned when emitting one solid into STEP, hollow or not.
 pub(crate) struct StepSolidInfo {
     pub msb_id: usize,
     /// `(advanced_face_entity_id, mesh_mat_id)` for every emitted `ADVANCED_FACE`.
     pub face_mats: Vec<(usize, u16)>,
+}
+
+/// A `CLOSED_SHELL` written with exact surfaces, not yet part of a solid.
+pub(crate) struct StepShellInfo {
+    pub shell_id: usize,
+    /// `(advanced_face_entity_id, mesh_mat_id)` for every emitted `ADVANCED_FACE`.
+    pub face_mats: Vec<(usize, u16)>,
+}
+
+impl StepShellInfo {
+    /// Close the shell into a solid. `voids` holds the shells of its cavities, each written
+    /// looking outward like an ordinary solid; STEP turns them round by reference.
+    pub fn into_solid(
+        mut self,
+        voids: Vec<StepShellInfo>,
+        solid_name: &str,
+        out: &mut String,
+        next_id: &mut usize,
+    ) -> StepSolidInfo {
+        let mut w = StepWriter { out, next_id };
+        let hollow = !voids.is_empty();
+        let mut turned = Vec::with_capacity(voids.len());
+        for void in voids {
+            let id = w.alloc();
+            w.out.push('#');
+            push_usize_str(w.out, id);
+            w.out.push_str("=ORIENTED_CLOSED_SHELL('',*,#");
+            push_usize_str(w.out, void.shell_id);
+            w.out.push_str(",.F.);\n");
+            turned.push(id);
+            self.face_mats.extend(void.face_mats);
+        }
+        let msb_id = w.alloc();
+        w.out.push('#');
+        push_usize_str(w.out, msb_id);
+        w.out.push_str(if hollow { "=BREP_WITH_VOIDS('" } else { "=MANIFOLD_SOLID_BREP('" });
+        push_step_escaped_str(w.out, solid_name);
+        w.out.push_str("',#");
+        push_usize_str(w.out, self.shell_id);
+        if hollow {
+            w.out.push_str(",(");
+            w.push_refs(&turned);
+            w.out.push(')');
+        }
+        w.out.push_str(");\n");
+        StepSolidInfo {
+            msb_id,
+            face_mats: self.face_mats,
+        }
+    }
 }
 
 /// Work triangle extracted from `PolyMesh`, carrying validated canonical surface assignment.
@@ -520,13 +570,28 @@ impl<'a> StepWriter<'a> {
         self.out.push('#');
         push_usize_str(self.out, id);
         self.out.push_str("=EDGE_LOOP('',(");
-        for (idx, &e) in oe_ids.iter().enumerate() {
+        self.push_refs(oe_ids);
+        self.out.push_str("));\n");
+        id
+    }
+
+    /// `#1,#2,#3`
+    fn push_refs(&mut self, ids: &[usize]) {
+        for (idx, &id) in ids.iter().enumerate() {
             if idx > 0 {
                 self.out.push(',');
             }
             self.out.push('#');
-            push_usize_str(self.out, e);
+            push_usize_str(self.out, id);
         }
+    }
+
+    fn closed_shell(&mut self, face_ids: &[usize]) -> usize {
+        let id = self.alloc();
+        self.out.push('#');
+        push_usize_str(self.out, id);
+        self.out.push_str("=CLOSED_SHELL('',(");
+        self.push_refs(face_ids);
         self.out.push_str("));\n");
         id
     }
@@ -680,7 +745,7 @@ impl<'a> HalfEdgeView<'a> {
     }
 }
 
-/// Reusable thread-local buffers for [`append_analytic_step_solid_inner`] to avoid repeated
+/// Reusable thread-local buffers for [`append_analytic_step_shell_inner`] to avoid repeated
 /// multi-kilobyte allocations/zeros across multi-part STEP scenes.
 ///
 /// Invariant: whenever stored in TLS, every element of `head` is `u32::MAX`.
@@ -1248,28 +1313,27 @@ pub(crate) fn append_single_analytic_step_solid(
     out: &mut String,
     next_id: &mut usize,
 ) -> Option<StepSolidInfo> {
-    append_analytic_step_solid_inner(mesh, solid_name, out, next_id, true)
+    let shell = append_analytic_step_shell_inner(mesh, out, next_id, true)?;
+    Some(shell.into_solid(Vec::new(), solid_name, out, next_id))
 }
 
-/// Lift a pre-validated single positive-volume shell into an analytic B-Rep STEP solid.
+/// Lift one outward-facing shell into an analytic B-Rep STEP shell.
 /// Returns `None` without mutating `out` or `next_id` if the mesh has no analytic surfaces,
 /// is non-manifold/open, or fails geometric lifting verification.
-pub(crate) fn append_analytic_step_solid(
+pub(crate) fn append_analytic_step_shell(
     mesh: &PolyMesh,
-    solid_name: &str,
     out: &mut String,
     next_id: &mut usize,
-) -> Option<StepSolidInfo> {
-    append_analytic_step_solid_inner(mesh, solid_name, out, next_id, false)
+) -> Option<StepShellInfo> {
+    append_analytic_step_shell_inner(mesh, out, next_id, false)
 }
 
-fn append_analytic_step_solid_inner(
+fn append_analytic_step_shell_inner(
     mesh: &PolyMesh,
-    solid_name: &str,
     out: &mut String,
     next_id: &mut usize,
     require_single_positive: bool,
-) -> Option<StepSolidInfo> {
+) -> Option<StepShellInfo> {
     if mesh.verts.is_empty()
         || mesh.verts.len() > u32::MAX as usize
         || mesh.faces.is_empty()
@@ -1744,9 +1808,8 @@ fn append_analytic_step_solid_inner(
                     radius,
                 } => {
                     let mut w = StepWriter { out, next_id };
-                    return Some(emit_full_sphere_solid(
+                    return Some(emit_full_sphere_shell(
                         &mut w,
-                        solid_name,
                         center,
                         axis,
                         ref_dir,
@@ -1763,9 +1826,8 @@ fn append_analytic_step_solid_inner(
                     minor_radius,
                 } => {
                     let mut w = StepWriter { out, next_id };
-                    return Some(emit_full_torus_solid(
+                    return Some(emit_full_torus_shell(
                         &mut w,
-                        solid_name,
                         center,
                         axis,
                         ref_dir,
@@ -2461,29 +2523,11 @@ fn append_analytic_step_solid_inner(
         return None;
     }
 
-    let sh_id = w.alloc();
-    let msb_id = w.alloc();
-    w.out.push('#');
-    push_usize_str(w.out, sh_id);
-    w.out.push_str("=CLOSED_SHELL('',(");
-    for (idx, &id) in face_ids.iter().enumerate() {
-        if idx > 0 {
-            w.out.push(',');
-        }
-        w.out.push('#');
-        push_usize_str(w.out, id);
-    }
-    w.out.push_str("));\n#");
-    push_usize_str(w.out, msb_id);
-    w.out.push_str("=MANIFOLD_SOLID_BREP('");
-    push_step_escaped_str(w.out, solid_name);
-    w.out.push_str("',#");
-    push_usize_str(w.out, sh_id);
-    w.out.push_str(");\n");
+    let shell_id = w.closed_shell(face_ids);
 
     out.push_str(stage);
     *next_id = stage_id;
-    Some(StepSolidInfo { msb_id, face_mats })
+    Some(StepShellInfo { shell_id, face_mats })
     })
 }
 
@@ -3779,20 +3823,15 @@ fn lift_implicit_hermite_bspline(
 
 /// Emit a complete closed `SPHERICAL_SURFACE` solid as 2 hemispherical `ADVANCED_FACE`s sharing
 /// 2 semicircular equatorial `CIRCLE` edges (zero closed edges, zero pole singularities).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "STEP curve emission takes surface pair, witness endpoints, and writer state"
-)]
-fn emit_full_sphere_solid(
+fn emit_full_sphere_shell(
     w: &mut StepWriter<'_>,
-    solid_name: &str,
     center: Vec3,
     axis: Vec3,
     ref_dir: Vec3,
     radius: f64,
     same_sense: bool,
     mat_id: u16,
-) -> StepSolidInfo {
+) -> StepShellInfo {
     let z = axis.normalized();
     let x = ortho_ref_dir(z, Some(ref_dir));
     let (_, v_pos) = w.vertex_point(center + x * radius);
@@ -3825,23 +3864,8 @@ fn emit_full_sphere_solid(
     let s_fb = w.face_bound(s_el, true);
     let f_south = w.advanced_face(&[s_fb], surf_id, same_sense);
 
-    let sh_id = w.alloc();
-    let msb_id = w.alloc();
-    w.out.push('#');
-    push_usize_str(w.out, sh_id);
-    w.out.push_str("=CLOSED_SHELL('',(#");
-    push_usize_str(w.out, f_north);
-    w.out.push_str(",#");
-    push_usize_str(w.out, f_south);
-    w.out.push_str("));\n#");
-    push_usize_str(w.out, msb_id);
-    w.out.push_str("=MANIFOLD_SOLID_BREP('");
-    push_step_escaped_str(w.out, solid_name);
-    w.out.push_str("',#");
-    push_usize_str(w.out, sh_id);
-    w.out.push_str(");\n");
-    StepSolidInfo {
-        msb_id,
+    StepShellInfo {
+        shell_id: w.closed_shell(&[f_north, f_south]),
         face_mats: vec![(f_north, mat_id), (f_south, mat_id)],
     }
 }
@@ -3852,9 +3876,8 @@ fn emit_full_sphere_solid(
     clippy::too_many_arguments,
     reason = "STEP curve emission takes surface pair, witness endpoints, and writer state"
 )]
-fn emit_full_torus_solid(
+fn emit_full_torus_shell(
     w: &mut StepWriter<'_>,
-    solid_name: &str,
     center: Vec3,
     axis: Vec3,
     ref_dir: Vec3,
@@ -3862,7 +3885,7 @@ fn emit_full_torus_solid(
     minor_r: f64,
     same_sense: bool,
     mat_id: u16,
-) -> StepSolidInfo {
+) -> StepShellInfo {
     let z = axis.normalized();
     let x = ortho_ref_dir(z, Some(ref_dir));
     let y = z.cross(x).normalized();
@@ -3948,27 +3971,8 @@ fn emit_full_torus_solid(
         f_ids.push(w.advanced_face(&[fb], surf_id, same_sense));
     }
 
-    let sh_id = w.alloc();
-    let msb_id = w.alloc();
-    w.out.push('#');
-    push_usize_str(w.out, sh_id);
-    w.out.push_str("=CLOSED_SHELL('',(");
-    for (idx, &id) in f_ids.iter().enumerate() {
-        if idx > 0 {
-            w.out.push(',');
-        }
-        w.out.push('#');
-        push_usize_str(w.out, id);
-    }
-    w.out.push_str("));\n#");
-    push_usize_str(w.out, msb_id);
-    w.out.push_str("=MANIFOLD_SOLID_BREP('");
-    push_step_escaped_str(w.out, solid_name);
-    w.out.push_str("',#");
-    push_usize_str(w.out, sh_id);
-    w.out.push_str(");\n");
-    StepSolidInfo {
-        msb_id,
+    StepShellInfo {
+        shell_id: w.closed_shell(&f_ids),
         face_mats: f_ids.into_iter().map(|id| (id, mat_id)).collect(),
     }
 }

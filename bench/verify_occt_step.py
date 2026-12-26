@@ -2,7 +2,7 @@
 """OpenCASCADE Technology (OCCT) external verification suite for Sculta analytic B-Rep STEP exports.
 
 Usage:
-    # Run the full 18-part analytic CAD suite + XCAF colored assembly + 3 live OCCT B-Rep edits:
+    # Run the full 20-part analytic CAD suite + XCAF colored assembly + 3 live OCCT B-Rep edits:
     uv run --python 3.12 --with cadquery-ocp python bench/verify_occt_step.py --suite
 
     # Validate one or more existing .step files:
@@ -247,6 +247,26 @@ blk = box(30, 20, 12) | bevel("all", 2.0) | cut(cyl(4, 24, segs=32))
 dome = cyl(10, 20, segs=32) | add(sphere(12, segs=32), at=(0, 0, 10))
 """,
         expected_surfaces={"Plane": 1, "Cylinder": 1, "Sphere": 1},
+        forbid_bspline=True,
+    ),
+    SuiteCase(
+        name="hollow_sphere",
+        script="""units("mm")
+s = sphere(10, segs=32) | cut(sphere(5, segs=32))
+""",
+        expected_surfaces={"Sphere": 4},
+        expected_volume=(4.0 / 3.0) * math.pi * (10**3 - 5**3),
+        volume_rel_tol=1e-4,
+        forbid_bspline=True,
+    ),
+    SuiteCase(
+        name="two_hollow_blocks",
+        script="""units("mm")
+b = box(20, 20, 20) | cut(cyl(4, 10, segs=32)) | array(2, (30, 0, 0))
+""",
+        expected_surfaces={"Plane": 16, "Cylinder": 2},
+        expected_volume=2 * (20**3 - math.pi * 4**2 * 10),
+        volume_rel_tol=1e-4,
         forbid_bspline=True,
     ),
     SuiteCase(
@@ -657,7 +677,7 @@ def run_suite(sculta_bin: Path, out_dir: Path | None) -> bool:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Verify Sculta STEP exports with OpenCASCADE (cadquery-ocp).")
     parser.add_argument("files", nargs="*", type=Path, help="STEP files to validate")
-    parser.add_argument("--suite", action="store_true", help="Generate and verify the 18-part analytic CAD suite + XCAF assembly + live OCCT edits")
+    parser.add_argument("--suite", action="store_true", help="Generate and verify the 20-part analytic CAD suite + XCAF assembly + live OCCT edits")
     parser.add_argument("--sculta", type=str, default=None, help="Path to sculta CLI binary (default: ./target/release/sculta)")
     parser.add_argument("--out-dir", type=Path, default=None, help="Optional directory to keep generated suite STEP files")
     args = parser.parse_args()

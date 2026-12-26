@@ -828,6 +828,45 @@ fn step_preserves_solid_and_void_shell_topology() {
     }
 }
 
+/// Before, one sealed cavity made the whole part export as flat facets.
+#[test]
+fn step_keeps_exact_surfaces_on_hollow_parts() {
+    // (script, plain solids, hollow solids, cavities, surfaces)
+    for (code, plain, hollow, voids, surfaces) in [
+        ("p=sphere(10) | cut(sphere(5))", 0, 1, 1, vec![("=SPHERICAL_SURFACE(", 2)]),
+        (
+            "p=box(20,20,20) | cut(cyl(4,10)) | array(2,(30,0,0))",
+            0,
+            2,
+            2,
+            vec![("=CYLINDRICAL_SURFACE(", 2), ("=PLANE(", 16)],
+        ),
+        (
+            "p=box(40,20,20) | cut(sphere(5), at=[(-10,0,0),(10,0,0)])",
+            0,
+            1,
+            2,
+            vec![("=SPHERICAL_SURFACE(", 2), ("=PLANE(", 6)],
+        ),
+        ("p=sphere(10) | cut(sphere(7)) | add(sphere(3))", 1, 1, 1, vec![("=SPHERICAL_SURFACE(", 3)]),
+        ("p=box(40,40,20) | cut(torus(10,3))", 0, 1, 1, vec![("=TOROIDAL_SURFACE(", 1), ("=PLANE(", 6)]),
+    ] {
+        let mut scene = Scene::new();
+        // Strict refuses a loose ball inside a hollow one, so the fourth would not build.
+        scene.strict_manifold = false;
+        eval_script(&mut scene, Dialect::Pipe, code).unwrap();
+        let step = String::from_utf8(scene.export_scene_bytes("step").unwrap()).unwrap();
+        let count = |entity: &str| step.matches(entity).count();
+        assert_eq!(count("=MANIFOLD_SOLID_BREP("), plain, "{code}");
+        assert_eq!(count("=BREP_WITH_VOIDS("), hollow, "{code}");
+        assert_eq!(count("=ORIENTED_CLOSED_SHELL("), voids, "{code}");
+        assert_eq!(count("=CLOSED_SHELL("), plain + hollow + voids, "{code}");
+        for (entity, want) in surfaces {
+            assert_eq!(count(entity), want, "{code}: {entity}");
+        }
+    }
+}
+
 #[test]
 fn beveled_plate_keeps_the_bore_material_in_glb() {
     let mut scene = Scene::new();
