@@ -182,7 +182,7 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: security.
   Source: fork-survey-2026-12-08.
 
-- 🚧 [FORMA-0010] **Port custom .ttf/.otf fonts for text3d from upstream PR #209.**
+- ✅ [FORMA-0010] **Port custom .ttf/.otf fonts for text3d from upstream PR #209.**
   The built-in text3d font is 5x7 pixels, A-Z and digits only. PR #209
   (morelandjo) adds font="file.ttf" via ttf-parser, with tests. Its
   load_asset_bytes checks only the old single import root: route font
@@ -190,6 +190,8 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Credit the author in the commit.
   Done on the fork: font reads use load()'s root check and size cap.
   Still to do: tell #209 about the root check (the user posts it).
+  2026-12-26: closed. #209 can no longer take a comment: upstream has
+  turned pull requests off.
   **Layman:** Lets models carry signs and labels in real typefaces instead of a blocky pixel font.
   Kind: feature.
   Source: fork-survey-2026-12-08.
@@ -266,14 +268,18 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: feature.
   Source: fork-survey-2026-12-08.
 
-- 💭 [FORMA-0016] **Add light() and camera() glTF export, as in the cykaan fork.**
+- 📋 [FORMA-0016] **Keep lights and cameras when load_scene() reads a glTF file.**
   The cykaan fork (forma-tr) exports lights (KHR_lights_punctual) and
   cameras and restores them in load_scene. It is core code, so offer it
   upstream first. Also from that fork: a size-first release profile
   (CLI 3.7 MB to 2.3 MB), slower code, so optional only.
+  2026-12-26: planned (user). light() and camera() are in since upstream
+  #472 and export correctly. Left: load_scene() drops both; run
+  2026-12-26.
   **Layman:** Lets a model file carry its own lights and camera angle.
   Kind: feature.
   Source: fork-survey-2026-12-08.
+  Priority: 4 — Small; only matters when a scene is read back.
 
 - ✅ [FORMA-0017] **Add a triangle budget check and flat card shapes for game assets.**
   Ideas from the goodsoftrecs fork: --max-tris fails an export over a
@@ -290,14 +296,19 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: feature.
   Source: fork-survey-2026-12-08.
 
-- 💭 [FORMA-0018] **Take upstream PR #265, forma-gamedev, once it merges.**
+- 📋 [FORMA-0018] **Port the game-asset tool of upstream PR #265, forma-gamedev.**
   The author's game-asset compiler: UVs, lightmap UVs, colliders, LODs,
   baked AO and PBR maps, Godot output. Its MCP server writes to any path:
   add --root, and make it work with sculta-texture. Its baking overlaps
   FORMA-0013. Vestige wants its LODs for trees and plants (2026-12-08).
+  2026-12-26: planned (user). Upstream has turned pull requests off, so
+  it will never merge there; the code was still downloadable and is kept
+  as refs/scratch/pr-265 here (14,000 lines). Do it with FORMA-0013:
+  both bake AO and lightmap UVs.
   **Layman:** Brings in the original author's game-asset tool, limited to the project folder.
   Kind: feature.
   Source: fork-survey-2026-12-08.
+  Priority: 3 — Vestige wants its detail levels.
 
 - ✅ [FORMA-0019] **Take upstream PR #268, MCP tool descriptions under 800 tokens, once it merges.**
   Shorter tool descriptions and leaner default output (tags move to
@@ -316,13 +327,18 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: optimize.
   Source: fork-survey-2026-12-08.
 
-- 💭 [FORMA-0020] **Take upstream PR #335, procedural textures, once it merges.**
+- 📋 [FORMA-0020] **Port the procedural textures of upstream PR #335.**
   Opt-in sculta-tex: short material recipes baked to colour, ORM, normal
   and emissive maps, with labels and numbers. Then make our image sets
   work beside it.
+  2026-12-26: planned (user). Upstream has turned pull requests off, so
+  it will never merge there; the code was still downloadable and is kept
+  as refs/scratch/pr-335 here (39,600 lines). Large to carry alone:
+  choose which parts sculta-texture needs first.
   **Layman:** Lets Sculta make textures such as wood or metal from a short recipe instead of a picture.
   Kind: feature.
   Source: fork-survey-2026-12-08.
+  Priority: 4 — Large, and pictures already work.
 
 - ✅ [FORMA-0021] **Take upstream PR #345, faster vertex welding, once it merges.**
   Indexes dense vertex welds without changing results; has tests and a
@@ -349,12 +365,18 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: fix.
   Source: fork-survey-2026-12-08.
 
-- 💭 [FORMA-0023] **Take upstream PR #216, merge() and parent hierarchy, or #265's answer to issue #68.**
+- 📋 [FORMA-0023] **Let one mesh be the glTF parent of others, as in upstream PR #216.**
   Joins parts with several materials without a boolean, and lets one mesh
   parent others (LOD and collision nodes). See which the author picks.
+  2026-12-26: planned (user). merge() is in since upstream 058d7f4.
+  Left: group("body") makes an empty node beside the mesh body, not a
+  mesh that holds its detail levels; run 2026-12-26. Upstream has turned
+  pull requests off, so it will never merge there; the code was still
+  downloadable and is kept as refs/scratch/pr-216 here.
   **Layman:** Lets a model keep several materials and its detail levels in one tidy file.
   Kind: feature.
   Source: fork-survey-2026-12-08.
+  Priority: 4 — group() covers most uses.
 
 - ✅ [FORMA-0024] **Take upstream PRs #160 and #162, bigger and faster previews, once they merge.**
   A configurable preview size limit with a warning, and multi-core
@@ -399,20 +421,30 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: security.
   Source: fork-survey-2026-12-08.
 
-- 💭 [FORMA-0027] **Take upstream PR #250, sculta-rig, if a game needs animated characters.**
+- 📋 [FORMA-0027] **Port the character rigging of upstream PR #250, sculta-rig.**
   Opt-in crate for rigged, skinned glTF characters, poses and clips.
   The author has not answered the proposal (issue #249).
+  2026-12-26: planned (user). Upstream has turned pull requests off, so
+  it will never merge there; the code was still downloadable and is kept
+  as refs/scratch/pr-250 here (32,800 lines). A crate of its own; no
+  game has asked for it yet.
   **Layman:** Would let Sculta make characters that can move in a game.
   Kind: feature.
   Source: fork-survey-2026-12-08.
+  Priority: 5 — No game needs it yet.
 
-- 💭 [FORMA-0028] **Take upstream PR #52, an error reply for malformed MCP requests, once it merges.**
+- 📋 [FORMA-0028] **Answer malformed MCP requests with an error, as in upstream PR #52.**
   The npm server drops null, [] and {} requests with no reply and
   answers a wrong-version request as valid; this answers each with
   error -32600 and keeps the session. Low value.
+  2026-12-26: planned (user). Upstream has turned pull requests off, so
+  it will never merge there; the code was still downloadable and is kept
+  as refs/scratch/pr-52 here (42 lines). null, [] and {} still get no
+  reply, from the npm server and the native one; run 2026-12-26.
   **Layman:** Makes the server say what went wrong instead of staying silent.
   Kind: fix.
   Source: fork-survey-2026-12-08.
+  Priority: 4 — Small and low value.
 
 - ✅ [FORMA-0030] **Fix two text3d font gaps found on real system fonts.**
   Script fonts whose letters touch (Z003-MediumItalic.otf) fail the
