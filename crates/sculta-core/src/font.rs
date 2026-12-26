@@ -682,6 +682,26 @@ fn legacy_kerning(
     delta
 }
 
+/// Draw glyph `gid` into `out`; false if it is blank. `Face::outline_glyph` alone cannot
+/// tell a blank CFF glyph from one it gave up on, which would leave a gap in the text.
+fn outline_glyph(
+    face: &ttf_parser::Face<'_>,
+    gid: ttf_parser::GlyphId,
+    out: &mut GlyphOutlineCollector,
+) -> Result<bool, ttf_parser::CFFError> {
+    let tables = face.tables();
+    let drawn = match (&tables.glyf, &tables.cff, &tables.cff2) {
+        (None, Some(cff), _) => cff.outline(gid, out),
+        (None, None, Some(cff2)) => cff2.outline(face.variation_coordinates(), gid, out),
+        _ => return Ok(face.outline_glyph(gid, out).is_some()),
+    };
+    match drawn {
+        Ok(_) => Ok(true),
+        Err(ttf_parser::CFFError::ZeroBBox) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// Watertight 3D extruded typography from a TrueType (`.ttf`) or OpenType (`.otf`) font,
 /// centered in XY and resting on `z in [0, depth]`.
 pub fn make_text_3d_with_font(
@@ -803,7 +823,13 @@ pub fn make_text_3d_with_font(
                     ));
                 }
                 let mut collector = GlyphOutlineCollector::new(tol);
-                if face.outline_glyph(gid, &mut collector).is_some() {
+                let drawn = outline_glyph(&face, gid, &mut collector).map_err(|e| match e {
+                    ttf_parser::CFFError::TooManySteps => {
+                        format!("text3d: glyph '{ch}' is too complex (too many drawing steps)")
+                    }
+                    _ => format!("text3d: glyph '{ch}' is damaged in this font ({e:?})"),
+                })?;
+                if drawn {
                     collector.finish_current();
                     text_points += collector.points;
                     if collector.points > MAX_GLYPH_POINTS

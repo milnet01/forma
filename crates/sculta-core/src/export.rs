@@ -4273,16 +4273,17 @@ impl StepShell {
 
 fn extract_shell_submesh(mesh: &PolyMesh, face_indices: &[usize]) -> PolyMesh {
     let mut sub = PolyMesh::new();
-    sub.materials = mesh.materials.clone();
-    sub.surfaces = mesh.surfaces.clone();
     sub.smooth_angle_deg = mesh.smooth_angle_deg;
     sub.weighted_normals = mesh.weighted_normals;
     let has_spans = !mesh.smooth_spans().is_empty();
     let mut sub_spans: Vec<crate::mesh::SmoothSpan> = Vec::new();
     let mut vmap = std::collections::HashMap::new();
+    // Only the shell's own surfaces: a copy of them all for each shell adds up.
+    let mut surface_map = std::collections::HashMap::new();
     for &fi in face_indices {
         let f = &mesh.faces[fi];
         let mut nf = f.clone();
+        nf.surface = sub.take_surface(f.surface, mesh, &mut surface_map);
         for vi in &mut nf.verts {
             let next_idx = sub.verts.len();
             let mapped = *vmap.entry(*vi).or_insert_with(|| {
@@ -6524,5 +6525,23 @@ mod tests {
         let _gb = write_glb_bytes(&bx, true).expect("gb");
         let g2 = write_glb_bytes(&flange, true).expect("g2");
         assert_eq!(g1, g2);
+    }
+
+    #[test]
+    fn a_shell_taken_out_for_step_brings_only_its_own_surfaces() {
+        let mut mesh = crate::primitives::make_box(1.0, 1.0, 1.0, 1);
+        let mut other = crate::primitives::make_cylinder(1.0, 1.0, 16, 2);
+        other.translate(Vec3::new(5.0, 0.0, 0.0));
+        let own = other.surfaces.len();
+        let first = mesh.faces.len();
+        mesh.append_mesh(&other);
+        let faces: Vec<usize> = (first..mesh.faces.len()).collect();
+        let sub = extract_shell_submesh(&mesh, &faces);
+        assert_eq!(sub.surfaces.len(), own);
+        for (piece, &fi) in sub.faces.iter().zip(&faces) {
+            let (got, want) = (piece.surface.unwrap(), mesh.faces[fi].surface.unwrap());
+            assert_eq!(got.same_sense, want.same_sense);
+            assert_eq!(sub.surfaces[got.id as usize], mesh.surfaces[want.id as usize]);
+        }
     }
 }

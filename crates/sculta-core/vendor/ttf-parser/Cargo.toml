@@ -1,0 +1,32 @@
+[package]
+name = "ttf-parser"
+version = "0.25.1"
+edition = "2018"
+rust-version = "1.63.0"
+description = "A high-level, safe, zero-allocation font parser for TrueType, OpenType, and AAT."
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/harfbuzz/ttf-parser"
+publish = false
+
+[lib]
+name = "ttf_parser"
+path = "src/lib.rs"
+
+# Lints are upstream's business: `src/` stays as close to theirs as it can.
+[lints.rust]
+unknown_lints = "allow"
+dead_code = "allow"
+mismatched_lifetime_syntaxes = "allow"
+
+[lints.clippy]
+all = "allow"
+
+[features]
+default = ["std", "opentype-layout", "apple-layout", "variable-fonts", "glyph-names"]
+std = []
+no-std-float = []
+apple-layout = []
+glyph-names = []
+gvar-alloc = ["std"]
+opentype-layout = []
+variable-fonts = []

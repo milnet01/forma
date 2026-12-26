@@ -1403,3 +1403,96 @@ fn text3d_refuses_a_glyph_untangled_past_the_contour_cap() {
     assert!(e.contains("too complex"), "{e}");
 }
 
+/// A CFF INDEX: item count (2 bytes, or 4 for CFF2), 2-byte offsets, then the items.
+fn cff_index(items: &[Vec<u8>], cff2: bool) -> Vec<u8> {
+    let count = items.len() as u32;
+    let mut out = if cff2 { count.to_be_bytes().to_vec() } else { (count as u16).to_be_bytes().to_vec() };
+    if items.is_empty() {
+        return out;
+    }
+    out.push(2);
+    let mut end = 1u16;
+    out.extend(end.to_be_bytes());
+    for item in items {
+        end += item.len() as u16;
+        out.extend(end.to_be_bytes());
+    }
+    items.iter().for_each(|item| out.extend(item));
+    out
+}
+
+/// A font whose only letter, 'A', is a CFF or CFF2 outline drawn by `letter`, with the
+/// global subroutines `subrs`.
+fn cff_font(letter: &[u8], subrs: &[Vec<u8>], cff2: bool) -> Vec<u8> {
+    let offset = |at: usize, op: u8| {
+        let mut v = vec![29];
+        v.extend((at as u32).to_be_bytes());
+        v.push(op);
+        v
+    };
+    let subrs = cff_index(subrs, cff2);
+    let glyphs = cff_index(&[vec![14], letter.to_vec()], cff2);
+    let mut table;
+    if cff2 {
+        let at = 5 + 12 + subrs.len();
+        table = vec![2, 0, 5, 0, 12];
+        table.extend(offset(at, 17));
+        table.extend(offset(at + glyphs.len(), 24));
+        table.extend(subrs);
+        table.extend(glyphs);
+        // A variation store with one empty data block and no regions.
+        table.extend([0, 22, 0, 1, 0, 0, 0, 12, 0, 1, 0, 0, 0, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    } else {
+        let top_dict = |at| cff_index(&[offset(at, 17)], false);
+        let at = 4 + 2 + top_dict(0).len() + 2 + subrs.len();
+        table = vec![1, 0, 4, 1, 0, 0];
+        table.extend(top_dict(at));
+        table.extend([0, 0]);
+        table.extend(subrs);
+        table.extend(glyphs);
+    }
+    let blank = SimpleGlyphSpec { ch: 'A', advance: 500, contours: Vec::new() };
+    let tag = if cff2 { *b"CFF2" } else { *b"CFF " };
+    let mut font = build_minimal_ttf_with_tables(&[blank], vec![(tag, table)]);
+    // Outlines are read from glyf first, so hide it.
+    let at = font.windows(4).position(|w| w == b"glyf").expect("glyf record");
+    font[at..at + 4].copy_from_slice(b"none");
+    font
+}
+
+/// CFF drawing steps for a 100-unit square.
+const CFF_SQUARE: [u8; 9] = [139, 139, 21, 239, 239, 39, 6, 39, 7];
+
+#[test]
+fn text3d_refuses_a_cff_letter_whose_subroutines_multiply() {
+    // Nine subroutines call the next one six times each: 12 million calls in a few bytes.
+    let mut subrs: Vec<Vec<u8>> = (0..9u8).map(|k| [139 - 107 + k + 1, 29].repeat(6)).collect();
+    subrs.push(Vec::new());
+    for cff2 in [false, true] {
+        let mut subrs = subrs.clone();
+        if !cff2 {
+            subrs.iter_mut().for_each(|s| s.push(11));
+        }
+        let end: &[u8] = if cff2 { &[] } else { &[14] };
+        let square = [&CFF_SQUARE[..], end].concat();
+        let plain = make_text_3d_with_font("A", 1.0, 1.0, &cff_font(&square, &subrs, cff2), 1);
+        assert!(plain.is_ok(), "cff2={cff2}: {plain:?}");
+        let hostile = [&[139 - 107, 29][..], &square].concat();
+        let err = make_text_3d_with_font("A", 1.0, 1.0, &cff_font(&hostile, &subrs, cff2), 1)
+            .expect_err("a letter with no end of drawing steps is accepted");
+        assert!(err.contains("too complex"), "cff2={cff2}: {err}");
+    }
+}
+
+#[test]
+fn text3d_refuses_a_damaged_cff_letter() {
+    // Operator 2 is reserved, so the letter cannot be drawn: an error, not a gap.
+    let broken = [&CFF_SQUARE[..], &[2, 14]].concat();
+    let err = make_text_3d_with_font("A", 1.0, 1.0, &cff_font(&broken, &[], false), 1)
+        .expect_err("a damaged letter is left out");
+    assert!(err.contains("'A'"), "{err}");
+    // A letter that draws nothing is not damaged.
+    let err = make_text_3d_with_font("A", 1.0, 1.0, &cff_font(&[14], &[], false), 1)
+        .expect_err("nothing to draw");
+    assert!(err.contains("no visible glyphs"), "{err}");
+}

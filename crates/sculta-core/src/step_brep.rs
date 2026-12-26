@@ -20,7 +20,136 @@ use crate::export::{push_fixed10_str, push_fixed8_str, push_usize_str};
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
 use smallvec::SmallVec;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+
+/// Finds the first earlier surface that is the same one as a new surface, within `tol`.
+/// A short list is searched one by one; past `ONE_BY_ONE` surfaces they are sorted into
+/// cells by position and direction, so a part with very many surfaces is not compared
+/// all with all.
+#[derive(Clone)]
+struct SameSurface {
+    ids: Vec<u32>,
+    cells: HashMap<[i64; 7], SmallVec<[u32; 2]>>,
+    /// How many of `ids` are in `cells`.
+    sorted: usize,
+    center: Vec3,
+    /// Cell size for lengths.
+    cell: f64,
+    tol: f64,
+}
+
+impl SameSurface {
+    const ONE_BY_ONE: usize = 64;
+    /// More cells than this to look in, and the whole list is searched instead.
+    const MAX_CELLS: i64 = 256;
+    /// Cell size for the parts of a unit direction.
+    const DIR_CELL: f64 = 4e-4;
+    /// Two unit directions whose dot product is over 1 - 1e-8 differ by less than this.
+    const TILT: f64 = 1.5e-4;
+
+    fn new(center: Vec3, size: f64, tol: f64) -> Self {
+        let cell = (size * 4e-4).max(tol * 4.0);
+        Self { ids: Vec::new(), cells: HashMap::new(), sorted: 0, center, cell, tol }
+    }
+
+    fn same(&self, a: &AnalyticSurface, b: &AnalyticSurface) -> bool {
+        match a {
+            AnalyticSurface::Plane { .. } => a.same_oriented_plane(true, b, true, self.tol),
+            _ => a.same_oriented_quadric(true, b, true, self.tol),
+        }
+    }
+
+    /// The numbers, in cells, that two equal surfaces nearly share, and how far apart they
+    /// may be. `None` for a cone, which never equals another.
+    fn place(&self, s: &AnalyticSurface) -> Option<([f64; 7], [f64; 7])> {
+        let d = 1.0 / Self::DIR_CELL;
+        let l = 1.0 / self.cell;
+        let tilt = Self::TILT * d;
+        // A little over `tol`, for rounding.
+        let near = self.tol * 1.01;
+        let round = |p: Vec3, axis: Vec3, radius: f64, reach: f64| {
+            let (p, a) = ((p - self.center) * l, axis * d);
+            let w = (near + reach) * l;
+            (
+                [p.x, p.y, p.z, a.x.abs(), a.y.abs(), a.z.abs(), radius * l],
+                [w, w, w, tilt, tilt, tilt, near * l],
+            )
+        };
+        Some(match *s {
+            // A tilt moves the plane's distance from the center by up to tilt * |o|.
+            AnalyticSurface::Plane { origin, normal, .. } => {
+                let o = origin - self.center;
+                (
+                    [normal.x * d, normal.y * d, normal.z * d, o.dot(normal) * l, 0.0, 0.0, 0.0],
+                    [tilt, tilt, tilt, (near + Self::TILT * o.len()) * l, 0.0, 0.0, 0.0],
+                )
+            }
+            // Its axis has no fixed origin, so use the axis point nearest the center.
+            AnalyticSurface::Cylinder { origin, axis, radius, .. } => {
+                let p = origin + axis * (self.center - origin).dot(axis);
+                let reach = Self::TILT * ((p - origin).len() + (p - self.center).len());
+                round(p, axis, radius, reach)
+            }
+            AnalyticSurface::Sphere { center, radius, .. } => round(center, Vec3::ZERO, radius, 0.0),
+            // The two radii are one number here, as rings of one size and many thicknesses
+            // would crowd a cell. It may differ by twice `tol`, and a cell is four.
+            AnalyticSurface::Torus { center, axis, major_radius, minor_radius, .. } => {
+                let (at, mut reach) = round(center, axis, major_radius + minor_radius, 0.0);
+                reach[6] *= 2.0;
+                (at, reach)
+            }
+            AnalyticSurface::Cone { .. } => return None,
+        })
+    }
+
+    fn find(&mut self, s: &AnalyticSurface, canon: &[AnalyticSurface]) -> Option<u32> {
+        let one_by_one =
+            |this: &Self| this.ids.iter().copied().find(|&id| this.same(&canon[id as usize], s));
+        if self.ids.len() <= Self::ONE_BY_ONE {
+            return one_by_one(self);
+        }
+        // Surfaces of different kinds may share a cell; `same` tells them apart.
+        let key = |at: [f64; 7]| {
+            let mut key = [0i64; 7];
+            for (k, v) in key.iter_mut().zip(at) {
+                *k = v.floor() as i64;
+            }
+            key
+        };
+        for i in self.sorted..self.ids.len() {
+            let id = self.ids[i];
+            if let Some((at, _)) = self.place(&canon[id as usize]) {
+                self.cells.entry(key(at)).or_default().push(id);
+            }
+        }
+        self.sorted = self.ids.len();
+
+        let (at, reach) = self.place(s)?;
+        let low = key(std::array::from_fn(|i| at[i] - reach[i]));
+        let high = key(std::array::from_fn(|i| at[i] + reach[i]));
+        let count = low.iter().zip(&high).try_fold(1i64, |n, (l, h)| {
+            n.checked_mul(h.checked_sub(*l)?.checked_add(1)?).filter(|&n| n <= Self::MAX_CELLS)
+        });
+        if count.is_none() {
+            return one_by_one(self);
+        }
+        let mut first: Option<u32> = None;
+        let mut cell = low;
+        loop {
+            if let Some(ids) = self.cells.get(&cell) {
+                // Each cell lists its surfaces oldest first.
+                let hit = ids.iter().copied().find(|&id| self.same(&canon[id as usize], s));
+                first = first.into_iter().chain(hit).min();
+            }
+            // Step to the next cell, counting up like the digits of a number.
+            let Some(i) = (0..cell.len()).find(|&i| cell[i] < high[i]) else {
+                return first;
+            };
+            cell[i] += 1;
+            cell[..i].copy_from_slice(&low[..i]);
+        }
+    }
+}
 
 /// Metadata returned when emitting one `MANIFOLD_SOLID_BREP` solid into STEP.
 pub(crate) struct StepSolidInfo {
@@ -1174,8 +1303,8 @@ fn append_analytic_step_solid_inner(
     surf_tols.clear();
     canon_map.clear();
     canon_map.resize(mesh.surfaces.len() * 2, None);
-    let (mut canon_planes, mut canon_quadrics): (SmallVec<[u32; 32]>, SmallVec<[u32; 32]>) =
-        (SmallVec::new(), SmallVec::new());
+    let mut canon_planes = SameSurface::new(bb.center(), bb.size().len(), merge_tol);
+    let mut canon_quadrics = canon_planes.clone();
     let mut canonicalize = |sr: SurfaceRef,
                             canon_surfs: &mut Vec<AnalyticSurface>,
                             surf_tols: &mut Vec<(f64, f64)>|
@@ -1195,19 +1324,6 @@ fn append_analytic_step_solid_inner(
         } else {
             &mut canon_quadrics
         };
-        let found = same_kind.iter().copied().find(|&idx| {
-            let existing = &canon_surfs[idx as usize];
-            if is_plane {
-                existing.same_oriented_plane(true, &s, sr.same_sense, merge_tol)
-            } else {
-                existing.same_oriented_quadric(true, &s, true, merge_tol)
-            }
-        });
-        if let Some(idx) = found {
-            let mapped = SurfaceRef::new(idx, is_plane || sr.same_sense);
-            canon_map[slot] = Some(mapped);
-            return Some(mapped);
-        }
         // Normalize Plane so stored normal matches its effective outward orientation (`same_sense = true`).
         let (stored, sense) = match s {
             AnalyticSurface::Plane {
@@ -1227,8 +1343,13 @@ fn append_analytic_step_solid_inner(
             }
             _ => (s, sr.same_sense),
         };
+        if let Some(idx) = same_kind.find(&stored, canon_surfs) {
+            let mapped = SurfaceRef::new(idx, sense);
+            canon_map[slot] = Some(mapped);
+            return Some(mapped);
+        }
         let new_id = canon_surfs.len() as u32;
-        same_kind.push(new_id);
+        same_kind.ids.push(new_id);
         surf_tols.push(surface_validation_tol(&stored, char_len));
         canon_surfs.push(stored);
         let mapped = SurfaceRef::new(new_id, sense);
@@ -3855,6 +3976,85 @@ fn emit_full_torus_solid(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Sorting surfaces into cells must pick the same earlier surface as comparing one by
+    /// one, also for copies moved and turned by just under or over the tolerance.
+    #[test]
+    fn same_surface_cells_agree_with_comparing_one_by_one() {
+        let mut state = 7u64;
+        let mut rnd = move || {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963);
+            (state >> 33) as f64 / (1u64 << 31) as f64 * 2.0 - 1.0
+        };
+        let (center, size, tol) = (Vec3::new(5.0, -3.0, 900.0), 40.0, 4e-5);
+        let mut list = SameSurface::new(center, size, tol);
+        let mut canon: Vec<AnalyticSurface> = Vec::new();
+        let mut merged = 0;
+        for i in 0..12_000usize {
+            // Half are new, half are near copies of an earlier one.
+            let copy = i % 2 == 1;
+            let base = canon.get(((rnd() + 1.0) * 0.5 * canon.len() as f64) as usize).filter(|_| copy).copied();
+            let mut dir = || Vec3::new(rnd(), rnd(), rnd());
+            let push = dir() * (tol * 1.2);
+            let turn = |a: Vec3, by: Vec3| (a + by * 1.2e-4).normalized();
+            let (origin, axis, by) = (center + dir() * 15.0, dir().normalized(), dir());
+            let ref_dir = ortho_ref_dir(axis, None);
+            // Now and then so far along the axis that the whole list is searched.
+            let far = if i % 16 == 1 { 40.0 } else { 1.0 };
+            let (radius, slide) = (1.0 + dir().x.abs() * 3.0, dir().x * 10.0 * far);
+            let flip = if slide > 0.0 { 1.0 } else { -1.0 };
+            let s = match base {
+                Some(AnalyticSurface::Plane { origin, normal, ref_dir }) => AnalyticSurface::Plane {
+                    origin: origin + ref_dir * slide + push,
+                    normal: turn(normal, by),
+                    ref_dir,
+                },
+                Some(AnalyticSurface::Cylinder { origin, axis, ref_dir, radius }) => {
+                    AnalyticSurface::Cylinder {
+                        origin: origin + axis * slide + push,
+                        axis: turn(axis, by) * flip,
+                        ref_dir,
+                        radius: radius + push.x * 0.5,
+                    }
+                }
+                Some(AnalyticSurface::Sphere { center, axis, ref_dir, radius }) => {
+                    AnalyticSurface::Sphere { center: center + push, axis, ref_dir, radius }
+                }
+                Some(AnalyticSurface::Torus { center, axis, ref_dir, major_radius, minor_radius }) => {
+                    AnalyticSurface::Torus {
+                        center: center + push,
+                        axis: turn(axis, by) * flip,
+                        ref_dir,
+                        major_radius,
+                        minor_radius,
+                    }
+                }
+                _ => match i / 2 % 4 {
+                    0 => AnalyticSurface::Plane { origin, normal: axis, ref_dir },
+                    1 => AnalyticSurface::Cylinder { origin, axis, ref_dir, radius },
+                    2 => AnalyticSurface::Sphere { center: origin, axis, ref_dir, radius },
+                    _ => AnalyticSurface::Torus {
+                        center: origin,
+                        axis,
+                        ref_dir,
+                        major_radius: radius,
+                        minor_radius: 0.5,
+                    },
+                },
+            };
+            let slow = list.ids.iter().copied().find(|&id| list.same(&canon[id as usize], &s));
+            assert_eq!(list.find(&s, &canon), slow, "surface {i}: {s:?}");
+            if slow.is_some() {
+                merged += 1;
+            } else {
+                list.ids.push(canon.len() as u32);
+                canon.push(s);
+            }
+        }
+        assert!((1_000..6_000).contains(&merged), "merged {merged}");
+        // Few surfaces to a cell: this is what keeps a large part quick.
+        assert!(list.cells.len() * 2 > canon.len(), "{} cells", list.cells.len());
+    }
 
     #[test]
     fn step_scratch_reuse_and_validation_fast_paths_preserve_exact_results() {

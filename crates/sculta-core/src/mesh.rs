@@ -1607,6 +1607,20 @@ impl PolyMesh {
         id
     }
 
+    /// Copy the surface a face of `from` lies on into this mesh, once: `taken` maps the ones
+    /// copied so far. Gives the reference for this mesh.
+    pub(crate) fn take_surface(
+        &mut self,
+        surface: Option<SurfaceRef>,
+        from: &PolyMesh,
+        taken: &mut std::collections::HashMap<u32, u32>,
+    ) -> Option<SurfaceRef> {
+        let sr = surface?;
+        let surf = *from.surfaces.get(sr.id as usize)?;
+        let id = *taken.entry(sr.id).or_insert_with(|| self.add_surface(surf));
+        Some(SurfaceRef::new(id, sr.same_sense))
+    }
+
     /// Clear all analytic surface metadata (e.g. after nonlinear deformation or remeshing).
     pub fn clear_surfaces(&mut self) {
         self.surfaces.clear();

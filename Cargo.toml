@@ -13,6 +13,7 @@ members = [
     "crates/sculta-sheet",
     "crates/sculta-fem",
 ]
+exclude = ["crates/sculta-core/vendor/ttf-parser"]
 default-members = [
     "crates/sculta-core",
     "crates/sculta-lang",
