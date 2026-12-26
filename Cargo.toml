@@ -14,6 +14,7 @@ members = [
     "crates/sculta-fem",
     "crates/sculta-gamedev",
     "crates/sculta-recipes",
+    "crates/sculta-rig",
 ]
 exclude = ["crates/sculta-core/vendor/ttf-parser"]
 default-members = [

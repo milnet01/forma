@@ -66,6 +66,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "glam"
+version = "0.34.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b93da4f759d49f7398a60c73c09a2a417115ca8056950037a3a7a8fa236ae73c"
+
+[[package]]
 name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -220,6 +226,16 @@ dependencies = [
  "png",
  "sculta-core",
  "sculta-texture",
+ "serde_json",
+]
+
+[[package]]
+name = "sculta-rig"
+version = "0.1.0"
+dependencies = [
+ "glam",
+ "png",
+ "sculta-core",
  "serde_json",
 ]
 

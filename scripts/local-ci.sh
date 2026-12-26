@@ -30,7 +30,7 @@ step_clippy() {
 step_test() {
     cargo test --locked --no-fail-fast --profile ci \
         -p sculta-core -p sculta-lang -p sculta-cli -p sculta-mcp -p sculta-server -p sculta-print \
-        -p sculta-texture -p sculta-cad -p sculta-sheet -p sculta-fem -p sculta-gamedev -p sculta-recipes \
+        -p sculta-texture -p sculta-cad -p sculta-sheet -p sculta-fem -p sculta-gamedev -p sculta-recipes -p sculta-rig \
         -- --skip test_10000_fuzzed_modeling_operations_zero_crashes_zero_nans
 }
 

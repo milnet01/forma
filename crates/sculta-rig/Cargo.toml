@@ -1,0 +1,20 @@
+[package]
+name = "sculta-rig"
+description = "Opt-in viewer and checks for .glb files with a skeleton and animation"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "sculta-rig"
+path = "src/main.rs"
+
+[dependencies]
+sculta-core = { path = "../sculta-core" }
+serde_json = "1.0"
+png = "0.18"
+glam = "0.34"
+
+[lints]
+workspace = true
