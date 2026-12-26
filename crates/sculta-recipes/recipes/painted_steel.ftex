@@ -1,0 +1,11 @@
+# Lacquered sheet metal: orange peel, rare chips showing the steel
+size 1024 tile
+scale 2
+param tint = #e9e9e5
+param wear = 0.93 [0.6..0.97]   # threshold: lower = more wear
+o = fbm(pos*60, oct=2)
+u = smoothstep(wear, wear + 0.03, fbm(pos*10, oct=6))
+base = mix(tint*(0.96 + 0.06*o), rgb(0.55,0.55,0.57), u)
+metal = u
+rough = mix(0.38, 0.5, u) + 0.08*o
+height = 0.5 + 0.02*o - 0.15*u

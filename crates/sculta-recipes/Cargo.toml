@@ -1,0 +1,22 @@
+[package]
+name = "sculta-recipes"
+description = "Opt-in texture recipes for Sculta: a short text becomes the pictures of a material"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "sculta-recipes"
+path = "src/main.rs"
+
+[dependencies]
+sculta-core = { path = "../sculta-core" }
+serde_json = "1.0"
+png = "0.18"
+
+[dev-dependencies]
+sculta-texture = { path = "../sculta-texture" }
+
+[lints]
+workspace = true

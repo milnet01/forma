@@ -1,0 +1,11 @@
+# Satin-varnished mahogany: wide soft growth rings, fine low-contrast grain, almost no relief
+size 1024 tile
+aa 2
+scale 2
+q = warp(pos*vec(1,5), amount=0.15, freq=2)
+k = smoothstep(0.45, 1, fract(q.y*1.2 + 0.5*fbm(pos*vec(1.5,3), oct=3)))   # growth rings
+p = fbm(pos*vec(1,40), oct=4)                                              # grain
+m = fbm(pos*3, oct=3)                                                      # shading
+base = mix(#5c2310, #2c0e05, 0.3*k + 0.3*p + 0.2*m)
+rough = 0.34 + 0.05*m
+height = 0.5 + 0.012*p + 0.008*k

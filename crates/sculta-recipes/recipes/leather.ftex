@@ -1,0 +1,15 @@
+# Brown tufted leather: diamonds, seams, sunken buttons
+size 1024 tile
+aa 2
+scale 4
+q = vec(pos.x+pos.y, pos.x-pos.y)
+f = fract(q+0.5)-0.5
+d = length(f)
+puff = clamp(1 - d*1.5, 0, 1)^0.5
+btn = smoothstep(0.1, 0.03, d)
+seam = smoothstep(0.0, 0.07, min(abs(f.x), abs(f.y)))
+g = fbm(pos*40, oct=3)
+w = fbm(pos*vec(3,2), oct=4)
+base = mix(#5e3016*(0.8+0.4*w)*(0.45+0.7*puff*seam)*(0.9+0.2*g), #080402, btn)
+rough = 0.45 + 0.15*g + 0.2*(1-seam)
+height = 0.15 + 0.7*puff*seam + 0.08*g - 0.3*btn

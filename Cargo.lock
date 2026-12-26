@@ -214,6 +214,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "sculta-recipes"
+version = "0.1.0"
+dependencies = [
+ "png",
+ "sculta-core",
+ "sculta-texture",
+ "serde_json",
+]
+
+[[package]]
 name = "sculta-server"
 version = "0.5.1"
 dependencies = [

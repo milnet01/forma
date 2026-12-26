@@ -1,0 +1,16 @@
+# use "weave": twill(p, a, b, ...) = weave() written with primitives: a yarn per unit, warp along
+# y, a/b twill (plain: a=1, b=1). Tiled: p must span a multiple of a+b yarns per tile.
+def twill(p, a=2, b=1, w=0.9, irr=0.3) =
+  c = cells(p)
+  f = c.local - 0.5
+  s = c.cell.x + c.cell.y
+  up = mod(s, a + b) < a
+  k = 0.5 - 0.5*cos(3.1416*abs(f))
+  zw = up + 0.5*((mod(s + sign(f.y), a + b) < a) - up)*k.y
+  zf = 1 - up - 0.5*((mod(s + sign(f.x), a + b) < a) - up)*k.x
+  sw = sqrt(max(0, 1 - (2*f.x/(w*(1 + irr*(noise(vec(c.cell.x*7, p.y*0.7)) - 0.5))))^2))
+  sf = sqrt(max(0, 1 - (2*f.y/(w*(1 + irr*(noise(vec(p.x*0.7, c.cell.y*7)) - 0.5))))^2))
+  hw = (sw > 0)*(0.35 + 0.65*zw)*(0.4 + 0.6*sw)
+  hf = (sf > 0)*(0.35 + 0.65*zf)*(0.4 + 0.6*sf)
+  top = hw >= hf
+  return {h=max(hw, hf), warp=top, id=hash(sel(top, c.cell.y, c.cell.x)*7.7), fiber=mix(noise(p*vec(2, 23)), noise(p*vec(23, 2)), top), gap=(hw <= 0)*(hf <= 0)}

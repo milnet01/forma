@@ -1,0 +1,13 @@
+# Twill a/b from the "weave" library: twill() is weave() written with primitives (a yarn per
+# unit, warp along y, round sections that dive under the crossing yarn). To change it, copy
+# twill from crates/sculta-recipes/library/weave.ftex into the file and edit it.
+# Tiled: scale = multiple of a+b.
+use "weave"
+size 1024 tile
+scale 33
+param a = 2
+param b = 1
+t = twill(pos, a=a, b=b, irr=0.17)
+base = mix(#3a4a6b, #c9c2b0, t.warp)*(0.55 + 0.45*t.h)*(0.9 + 0.2*t.fiber)
+rough = 0.85
+height = t.h

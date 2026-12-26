@@ -1,0 +1,15 @@
+# use "wood": flatsawn(p, ...) = wood() written with primitives. p in board widths, x along the
+# grain, a board per y unit. Tiled: p.x must span a multiple of 4 per tile (the arches' period).
+def flatsawn(p, rings=24, depth=0.25, irr=0.6, pores=150, knots=0.1) =
+  b = floor(p.y)
+  fy = p.y - b
+  hb = hash(b*7.1 + 0.3)
+  kn = scatter(vec(p.x, p.y*2), density=knots, size=0.12)
+  y0 = 0.2 + 0.6*hb + 0.6*(fbm(vec(p.x*0.25, hb*64), oct=2) - 0.5)
+  r = sqrt((fy - y0)^2 + (depth*(0.35 + 1.3*hash(b*3.7)))^2) + irr*(fbm(vec(p.x*0.5, fy*2 + hb*50)) - 0.5)/rings
+  t = irregular(r*rings, amount=irr) + sel(hash(b*5.3)*2, -1, 1)*round(rings*(0.13 + 0.33*hash(b*1.9)))*p.x*0.25 + 2*(1 - smoothstep(0, 3, kn.d))
+  ring = fract(t)
+  knot = 1 - smoothstep(0.75, 1, kn.d)
+  pr = 0.14 + 0.26*(1 - smoothstep(0, 0.3, ring))
+  pore = (1 - smoothstep(0.55*pr, pr, voronoi(vec(p.x*pores/14, fy*pores + hb*53)).f1))*(1 - knot)
+  return {t, ring, pore, knot, board=hash(b*3.1 + 5), edge=min(fy, 1 - fy)}

@@ -1,0 +1,8 @@
+# Polished brass: warm highlights, very light brushing
+size 512 tile
+s = fbm(pos*vec(2,200), oct=3)
+t = fbm(pos*3, oct=4)
+base = #e0b05a*(0.92 + 0.08*s + 0.08*t)
+metal = 1
+rough = 0.16 + 0.06*s + 0.04*t
+height = 0.5 + 0.01*s
