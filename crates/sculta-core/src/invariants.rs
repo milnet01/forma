@@ -1625,6 +1625,9 @@ pub enum LintProfile {
     Mechanical,
     /// Stricter wall/aspect guardrails aligned with 3D-printable solid guidelines.
     Print,
+    /// Hero prop / visual asset preset: keeps contact graph intact while allowing small seated
+    /// hardware/fastener overlaps (pins, screws, sights, inlays) without blocking warnings.
+    Visual,
 }
 
 impl LintProfile {
@@ -1633,8 +1636,9 @@ impl LintProfile {
             "general" | "default" => Ok(Self::General),
             "mechanical" | "mech" => Ok(Self::Mechanical),
             "print" | "dfm" => Ok(Self::Print),
+            "visual" | "prop" | "asset" => Ok(Self::Visual),
             other => Err(format!(
-                "unknown lint profile '{other}' (valid: general, mechanical, print)"
+                "unknown lint profile '{other}' (valid: general, mechanical, print, visual)"
             )),
         }
     }
@@ -1644,6 +1648,7 @@ impl LintProfile {
             Self::General => "general",
             Self::Mechanical => "mechanical",
             Self::Print => "print",
+            Self::Visual => "visual",
         }
     }
 }
@@ -1679,6 +1684,10 @@ pub struct LintOptions {
     /// are excluded from craftsmanship lint and pairwise contact checks so helper bindings do not cause false positives.
     #[serde(default)]
     pub include_consumed_helpers: bool,
+    /// Allow small seated hardware/fastener overlaps (`min_vol < 0.15 * max_vol`) without emitting
+    /// blocking `PART_INTERSECTION` warnings (enabled by `LintProfile::Visual`).
+    #[serde(default)]
+    pub allow_seated_hardware_overlaps: bool,
 }
 
 impl LintOptions {
@@ -1696,6 +1705,7 @@ impl LintOptions {
                 report_disjoint: false,
                 include_raw_box: false,
                 include_consumed_helpers: false,
+                allow_seated_hardware_overlaps: false,
             },
             LintProfile::Print => Self {
                 wall_proxy_min: 0.01,
@@ -1707,6 +1717,19 @@ impl LintOptions {
                 report_disjoint: false,
                 include_raw_box: false,
                 include_consumed_helpers: false,
+                allow_seated_hardware_overlaps: false,
+            },
+            LintProfile::Visual => Self {
+                wall_proxy_min: 0.003,
+                aspect_max: 80.0,
+                sheet_aspect_max: 300.0,
+                degen_ratio_max: 0.005,
+                grazing_ratio: 3e-4,
+                contact_tolerance: None,
+                report_disjoint: false,
+                include_raw_box: false,
+                include_consumed_helpers: false,
+                allow_seated_hardware_overlaps: true,
             },
         }
     }
@@ -1724,6 +1747,7 @@ impl Default for LintOptions {
             report_disjoint: false,
             include_raw_box: false,
             include_consumed_helpers: false,
+            allow_seated_hardware_overlaps: false,
         }
     }
 }
@@ -2112,7 +2136,8 @@ mod tests {
                     why.push_str(&format!(" NaN={}", inv.nan_verts));
                 }
             }
-            let mut s = format!(
+            // The tags have a line of their own, from `tags_line`.
+            format!(
                 "- {name}: V={} F={} WT={wt} NM={} B={}{why} g={} vol={} bbox=[{:.2},{:.2},{:.2}]..[{:.2},{:.2},{:.2}] size=[{:.2},{:.2},{:.2}]",
                 inv.verts,
                 inv.faces,
@@ -2129,17 +2154,7 @@ mod tests {
                 inv.size[0],
                 inv.size[1],
                 inv.size[2],
-            );
-            if !inv.tags.is_empty() {
-                let tag_str: Vec<String> = inv
-                    .tags
-                    .iter()
-                    .take(8)
-                    .map(|(k, v)| format!("{k}({v})"))
-                    .collect();
-                s.push_str(&format!("\n  tags: {}", tag_str.join(" ")));
-            }
-            s
+            )
         }
 
         let cyl = crate::primitives::make_cylinder(3.0, 8.0, 24, 1);

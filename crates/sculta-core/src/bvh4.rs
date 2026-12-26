@@ -1714,6 +1714,7 @@ impl Bvh4 {
             }
             m
         };
+        #[expect(clippy::needless_range_loop, reason = "child 3 has no later sibling, so no mask")]
         for a in 0..4usize {
             let ca = node.child[a];
             if ca == EMPTY_CHILD {

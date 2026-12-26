@@ -200,6 +200,11 @@ fn tokenize(src: &str) -> Result<Vec<(Tok, usize)>, String> {
                 if i < len && bytes[i] == b'|' {
                     continue;
                 }
+                if (i < len && bytes[i] == b'+' && !out.is_empty() && !matches!(out.last(), Some((Tok::Newline, _))))
+                    || matches!(out.last(), Some((Tok::Plus, _)))
+                {
+                    continue;
+                }
                 out.push((Tok::Newline, line));
             }
             continue;
@@ -835,7 +840,7 @@ fn shear_dir(v: Option<&Val>, axis: char, ctx: &str) -> Result<(char, f64), Stri
                 .chars()
                 .next()
                 .ok_or_else(|| format!("{ctx}: invalid shear dir '{s}' (use x, y, z, -x, -y, -z)"))?;
-            if rest.len() != ch.len_utf8() || !matches!(ch.to_ascii_lowercase(), 'x' | 'y' | 'z') {
+            if rest.len() != ch.len_utf8() || !matches!(ch.to_ascii_lowercase(), 'x'..='z') {
                 return Err(format!(
                     "{ctx}: invalid shear dir '{s}' (use x, y, z, -x, -y, -z)"
                 ));
@@ -1209,7 +1214,7 @@ fn max_pipe_positional(op_name: &str) -> Option<usize> {
         "add" | "union" | "cut" | "sub" | "diff" | "intersect" => 1,
         "smooth_add" | "sadd" | "smooth_cut" | "scut" | "smooth_intersect" | "sintersect" => 3,
         "repair" => 3,
-        "fillet2d" => 2,
+        "fillet2d" => 3,
         "chamfer2d" => 1,
         "offset2d" => 3,
         "union2d" | "cut2d" | "intersect2d" => 1,
@@ -1239,6 +1244,7 @@ fn max_pipe_positional(op_name: &str) -> Option<usize> {
         "decal_anchor" | "anchor" => 6,
         "vcolor" | "bake_color" => 1,
         "solidify" | "deform" | "bisect" => 5,
+        "map_surface" => 2,
         "intent" => 4,
         "imprint" => 2,
         "grid_on" => 5,
@@ -1450,6 +1456,7 @@ const PIPE_OP_NAMES: &[&str] = &[
     "flat",
     "solidify",
     "deform",
+    "map_surface",
     "unwrap",
     "uv",
     "tangents",
@@ -1635,7 +1642,7 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
         "lens" => &["a", "length", "l", "b", "width", "w", "segs", "segments", "at", "center"],
         "slot2d" => &["length", "len", "l", "width", "w", "at", "center", "segs", "segments"],
         "regpoly2d" => &["n", "sides", "r", "radius", "at", "center", "rot", "rotate"],
-        "fillet2d" => &["points", "pts", "profile", "r", "radius", "segs", "segments"],
+        "fillet2d" => &["points", "pts", "profile", "r", "radius", "segs", "segments", "closed"],
         "chamfer2d" => &["points", "pts", "profile", "d", "dist", "distance"],
         "offset2d" => &["points", "pts", "profile", "d", "delta", "dist", "join", "segs", "segments"],
         "union2d" | "cut2d" | "intersect2d" => &["a", "b", "other"],
@@ -1664,7 +1671,7 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
         "revolve" => &["profile", "points", "pts", "segs", "segments", "rot", "rotate", "at", "center", "z0"],
         "arc_tube" => &["center", "at", "rx", "r_x", "rz", "r_z", "start", "start_deg", "a0", "end", "end_deg", "a1", "r", "tube_r", "radius", "segs", "segments", "arc_segs", "rot", "rotate", "z0"],
         "tube" => &["points", "pts", "r", "radius", "segs", "segments", "closed", "scale_end", "taper", "scales", "cap", "rot", "rotate", "at", "center", "z0"],
-        "extrude2d" => &["points", "pts", "z0", "z1", "holes", "rot", "rotate", "at", "center"],
+        "extrude2d" => &["points", "pts", "z0", "z1", "d0", "d1", "y0", "y1", "x0", "x1", "plane", "holes", "rot", "rotate", "at", "center"],
         "poly2d" => &["points", "pts", "holes", "uv", "rot", "rotate", "at", "center", "z0"],
         "card" => &["w", "width", "h", "height", "uv", "rot", "rotate", "at", "center", "z0"],
         "pipe" | "hollow_cyl" => &["r_out", "ro", "outer", "r", "r_in", "ri", "inner", "h", "height", "len", "length", "segs", "segments", "axis", "rot", "rotate", "at", "center", "z0"],
@@ -1744,11 +1751,11 @@ fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
         "merge" => &[],
         "box_uv" => &["scale", "s", "axis", "rect", "atlas"],
         "offset" => &["d", "dist", "distance", "offset"],
-        "fillet2d" => &["r", "radius", "segs", "segments"],
+        "fillet2d" => &["r", "radius", "segs", "segments", "closed"],
         "chamfer2d" => &["d", "dist", "distance"],
         "offset2d" => &["d", "delta", "dist", "join", "segs", "segments"],
         "union2d" | "cut2d" | "intersect2d" => &["other", "b"],
-        "extrude2d" => &["z0", "z1", "holes", "rot", "rotate", "at", "center"],
+        "extrude2d" => &["z0", "z1", "d0", "d1", "y0", "y1", "x0", "x1", "plane", "holes", "rot", "rotate", "at", "center"],
         "poly2d" => &["holes", "uv", "rot", "rotate", "at", "center", "z0"],
         "bevel" => &["edges", "select", "w", "width", "r", "radius", "segs", "segments", "shape"],
         "shell" => &["t", "thickness", "wall", "open_top"],
@@ -1792,6 +1799,10 @@ fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
         "deform" => &[
             "mode", "axis", "dir", "path", "corners", "angle", "factor", "subdivs", "amount",
             "amp", "scale", "octaves", "seed",
+        ],
+        "map_surface" => &[
+            "target", "onto", "surface", "mode", "dir", "normal", "side", "axis",
+            "offset", "depth", "anchor", "angle", "span", "subdivs",
         ],
         "unwrap" | "uv" => &["angle", "margin", "fn", "faces", "tag"],
         "tangents" => &["mode", "origin", "at", "axis"],
@@ -2366,7 +2377,8 @@ fn is_inplace_refinement_op(name: &str) -> bool {
 
 impl<'a> Parser<'a> {
     fn enter(&mut self) -> Result<(), String> {
-        // Every statement, loop step and argument comes through here.
+        // Every statement and loop step comes through here, and every argument that is not a
+        // plain value.
         self.timer.check().map_err(|e| format!("line {}: {e}", self.line()))?;
         self.depth += 1;
         if self.depth > MAX_PARSE_DEPTH {
@@ -3124,7 +3136,9 @@ impl<'a> Parser<'a> {
         let res = (|| {
             let a_start = self.pos;
             self.pos = if_pos + 1;
-            let (cond_val, _, _, _) = self.parse_or_certified()?;
+            // Only the answer is kept: a list here would stay in memory, uncounted, while the
+            // chosen side is worked out.
+            let cond = val_is_truthy(&self.parse_or_certified()?.0);
             if self.pos != else_pos {
                 return Err(format!(
                     "line {}: expected 'else' after conditional expression",
@@ -3132,7 +3146,7 @@ impl<'a> Parser<'a> {
                 ));
             }
             let else_line = self.toks[else_pos].1;
-            if val_is_truthy(&cond_val) {
+            if cond {
                 self.pos = a_start;
                 let then_res = self.parse_or_certified()?;
                 if self.pos != if_pos {
@@ -3172,6 +3186,7 @@ impl<'a> Parser<'a> {
                 self.skip_bool_rhs(false);
                 lhs = (Val::Bool(true), None, (None, None), false);
             } else {
+                drop(lhs);
                 let (rhs, _, _, _) = self.parse_and_certified()?;
                 lhs = (Val::Bool(val_is_truthy(&rhs)), None, (None, None), false);
             }
@@ -3187,6 +3202,7 @@ impl<'a> Parser<'a> {
                 self.skip_bool_rhs(true);
                 lhs = (Val::Bool(false), None, (None, None), false);
             } else {
+                drop(lhs);
                 let (rhs, _, _, _) = self.parse_not_certified()?;
                 lhs = (Val::Bool(val_is_truthy(&rhs)), None, (None, None), false);
             }
@@ -3564,9 +3580,10 @@ impl<'a> Parser<'a> {
         if matches!(self.peek(), Tok::StarStar) {
             let line = self.line();
             self.bump();
-            let rhs = self.parse_unary()?;
             let ctx = format!("line {line}: '**'");
             let a = lhs.as_num(&ctx)?;
+            drop(lhs);
+            let rhs = self.parse_unary()?;
             let b = rhs.as_num(&ctx)?;
             return Ok(Val::Num(check_finite(a.powf(b), &ctx)?));
         }
@@ -4575,7 +4592,7 @@ impl<'a> Parser<'a> {
             } else {
                 match (pos.as_slice(), kw.0.as_slice()) {
                     ([Val::Num(r), Val::Num(h)], [(k, Val::Num(s))])
-                        if matches!(k.as_str(), "segs" | "segments" | "sides" | "n")
+                        if matches!(k.as_str(), "segs" | "segments" | "sides")
                             && s.is_finite()
                             && *s >= 3.0
                             && *s <= 128.0
@@ -5883,18 +5900,7 @@ impl<'a> Parser<'a> {
                         .map_err(|e| format!("{ctx}: {e}"))?
                 }
             }
-            "extrude2d" => {
-                let prof_val = kw.get_any(&["points", "pts"]).or(pos.first())
-                    .ok_or(format!("{ctx}: missing points"))?;
-                let loops = prof_val.as_region_2d(&ctx)?;
-                let z0 = get_num(1, "z0", Some(0.0))?;
-                let z1 = get_num(2, "z1", Some(1.0))?;
-                let mut mesh =
-                    sculta_core::sketch2d::extrude_loops_2d(&loops, &holes_kw(&kw, &ctx)?, z0, z1, op_id)
-                        .map_err(|e| format!("{ctx}: {e}"))?;
-                mesh.flatten_polygon_walls(|r, width| self.polygons.has_wall(r, width));
-                mesh
-            }
+            "extrude2d" => eval_extrude2d_call(&pos, &kw, op_id, &self.polygons, &ctx)?,
             "poly2d" => {
                 let loops = kw
                     .get("points")
@@ -7082,6 +7088,11 @@ impl<'a> Parser<'a> {
             allowed_pipe_kwargs(op_name),
             &ctx,
         )?;
+        if op_name == "fillet2d" {
+            if let Some(res) = eval_fillet2d_per_corner(&input, &pos, &kw, &ctx)? {
+                return Ok(res);
+            }
+        }
         let region_a = input.as_region_2d(&ctx)?;
         match op_name {
             "fillet2d" => {
@@ -7158,24 +7169,15 @@ impl<'a> Parser<'a> {
                 Ok(region_2d_to_val(loops))
             }
             "extrude2d" | "poly2d" => {
-                let z0 = kw.get("z0").or(pos.first())
-                    .map(|v| v.as_num(&ctx))
-                    .transpose()?
-                    .unwrap_or(0.0);
-                let z1 = kw.get("z1").or(pos.get(1))
-                    .map(|v| v.as_num(&ctx))
-                    .transpose()?
-                    .unwrap_or(1.0);
-                let loops = region_a;
                 let holes = holes_kw(&kw, &ctx)?;
                 let op_id = self.scene.next_op();
                 let mut mesh = if op_name == "poly2d" {
-                    sculta_core::flat::make_poly2d(&loops, &holes, uv_rect_kw(&kw, &ctx)?, op_id)
+                    sculta_core::flat::make_poly2d(&region_a, &holes, uv_rect_kw(&kw, &ctx)?, op_id)
+                        .map_err(|e| format!("{ctx}: {e}"))?
                 } else {
-                    sculta_core::sketch2d::extrude_loops_2d(&loops, &holes, z0, z1, op_id)
-                }
-                .map_err(|e| format!("{ctx}: {e}"))?;
-                mesh.flatten_polygon_walls(|r, width| self.polygons.has_wall(r, width));
+                    let bounds = parse_extrude2d_plane_and_bounds(&pos, 0, &kw, &ctx)?;
+                    extrude_on_plane(&region_a, &holes, bounds, op_id, &self.polygons, &ctx)?
+                };
                 if let Some(rot) = kw.get_any(&["rot", "rotate"]) {
                     let rv = rot.as_vec3(&ctx)?;
                     mesh.rotate_deg(rv.x, rv.y, rv.z);
@@ -7184,7 +7186,8 @@ impl<'a> Parser<'a> {
                     let p = at.as_vec3(&ctx)?;
                     mesh.translate(p);
                 }
-                if op_name == "poly2d" && kw.contains_key("z0") {
+                if let Some(z0) = kw.get("z0").filter(|_| op_name == "poly2d") {
+                    let z0 = z0.as_num(&ctx)?;
                     mesh.translate(Vec3::new(0.0, 0.0, z0 - mesh.aabb().min.z));
                 }
                 Ok(Val::Mesh(Arc::new(mesh)))
@@ -7291,10 +7294,14 @@ impl<'a> Parser<'a> {
             op_name,
             "color" | "smooth" | "flat" | "pivot" | "decal_anchor" | "anchor" | "group"
         ) {
-            return self
+            let had_normals = mesh.has_custom_normals();
+            let mut out = self
                 .apply_pipe_op_inner(Arc::unwrap_or_clone(mesh), op_name, pos, kw, line)
-                .map(|m| (m, known_certs, known_checks))
-                .map_err(|err| attach_topic_usage_hint(op_name, err));
+                .map_err(|err| attach_topic_usage_hint(op_name, err))?;
+            if had_normals && !keeps_custom_normals(op_name) {
+                self.scene.drop_custom_normals(&mut out, &format!("line {line}: {op_name}()"));
+            }
+            return Ok((out, known_certs, known_checks));
         }
         let key = self.op_key(&mesh, known_certs, known_checks, op_name, &pos, &kw);
         if let Some(hit) = key.as_ref().and_then(|k| self.scene.cached_op(k)) {
@@ -7925,7 +7932,10 @@ impl<'a> Parser<'a> {
                     other_owner: None,
                 });
         }
-        mesh.assign_material(mat, tag_filter);
+        let painted = mesh.assign_material(mat, tag_filter);
+        if painted == 0 {
+            warn_if_nothing_painted(self.scene, &mk_ctx(), tag_filter, painted);
+        }
         self.recycle_pos_buf(pos);
         self.recycle_kw_buf(kw);
         Ok(mesh)
@@ -8762,6 +8772,7 @@ impl<'a> Parser<'a> {
                     }
                 }
             }
+            "map_surface" => eval_map_surface_pipe_op(&mesh, &pos, &kw, op_id, &ctx),
             "unwrap" | "uv" => {
                 if let Some(fn_val) = kw.get("fn") {
                     let lam = self.resolve_callable(fn_val, &ctx)?;
@@ -8979,7 +8990,7 @@ impl<'a> Parser<'a> {
                 let mut params = sculta_core::ops::VColorParams::default();
                 // op_vcolor clamps each vertex colour to 0..1; say so when a value it uses is
                 // outside it. A gradient replaces color=, and shadow= uses no alpha.
-                let gradient = ["low", "high", "ramp"].iter().any(|k| kw.contains_key(*k));
+                let gradient = ["low", "high", "ramp"].iter().any(|k| kw.contains_key(k));
                 let mut rgba_arg = |v: &Val, name: &str, used: usize| -> Result<[f32; 4], String> {
                     let c = v.as_rgba(&ctx)?;
                     if used > 0 {
@@ -9397,6 +9408,226 @@ fn parse_imprint_curves(
             "{ctx}: expected polyline [(x,y[,z]), ...], list of polylines, or text(...) mesh"
         )),
     }
+}
+
+#[inline(never)]
+fn eval_fillet2d_per_corner(
+    input: &Val,
+    pos: &[Val],
+    kw: &KwArgs,
+    ctx: &str,
+) -> Result<Option<Val>, String> {
+    let closed_opt = kw
+        .get("closed")
+        .or(pos.get(2))
+        .map(|v| v.as_bool(ctx))
+        .transpose()?;
+    let has_per_corner_r = matches!(input, Val::List(items) if items.iter().any(|it| {
+        matches!(it, Val::Num3(_))
+            || matches!(it, Val::List(p) if p.len() == 3 && p.iter().all(|v| matches!(v, Val::Num(_))))
+    }));
+    if !has_per_corner_r && closed_opt != Some(false) {
+        return Ok(None);
+    }
+    let default_r = kw
+        .get_any(&["r", "radius"])
+        .or(pos.first())
+        .map(|v| v.as_num(ctx))
+        .transpose()?
+        .unwrap_or(0.0);
+    let segs = whole_count(
+        kw.get_any(&["segs", "segments"])
+            .or(pos.get(1))
+            .map(|v| v.as_num(ctx))
+            .transpose()?
+            .unwrap_or(4.0),
+        ctx,
+    )?;
+    let closed = closed_opt.unwrap_or(true);
+    let Val::List(items) = input else {
+        return Err(format!("{ctx}: expected list of (x, y) or (x, y, r) points"));
+    };
+    let mut pts_r: Vec<(f64, f64, f64)> = Vec::with_capacity(items.len());
+    for item in items {
+        match item {
+            Val::Num3([x, y, r]) => pts_r.push((*x, *y, *r)),
+            Val::List(pair) if pair.len() == 2 => {
+                pts_r.push((pair[0].as_num(ctx)?, pair[1].as_num(ctx)?, default_r));
+            }
+            Val::List(triple) if triple.len() == 3 => {
+                pts_r.push((
+                    triple[0].as_num(ctx)?,
+                    triple[1].as_num(ctx)?,
+                    triple[2].as_num(ctx)?,
+                ));
+            }
+            _ => {
+                return Err(format!("{ctx}: expected (x, y) or (x, y, r) points"));
+            }
+        }
+    }
+    let out = sculta_core::curves::fillet_2d_per_corner(&pts_r, segs, closed)
+        .map_err(|e| format!("{ctx}: {e}"))?;
+    Ok(Some(loop_2d_to_val(out)))
+}
+
+#[inline(never)]
+fn eval_map_surface_pipe_op(
+    mesh: &PolyMesh,
+    pos: &[Val],
+    kw: &KwArgs,
+    op_id: u32,
+    ctx: &str,
+) -> Result<PolyMesh, String> {
+    let target_val = kw
+        .get_any(&["target", "onto", "surface"])
+        .or_else(|| pos.first())
+        .ok_or_else(|| format!("{ctx}: missing target surface mesh"))?;
+    let target = match target_val {
+        Val::Mesh(m) => Arc::clone(m),
+        _ => return Err(format!("{ctx}: target must be a mesh")),
+    };
+    let mode = match kw.get("mode").or_else(|| pos.get(1)) {
+        Some(v) => sculta_core::deform::SurfaceMapMode::parse(v.as_str(ctx)?)
+            .map_err(|e| format!("{ctx}: {e}"))?,
+        None => sculta_core::deform::SurfaceMapMode::Project,
+    };
+    let dir = match kw.get_any(&["dir", "normal", "side"]) {
+        Some(v) => parse_dir_vec(v, ctx)?,
+        None => Vec3::Z,
+    };
+    let axis = axis_letter(kw.get("axis"), ctx)?;
+    let offset = kw
+        .get_any(&["offset", "depth"])
+        .map(|v| v.as_num(ctx))
+        .transpose()?
+        .unwrap_or(0.0);
+    let anchor = match kw.get("anchor") {
+        Some(v) => sculta_core::deform::SurfaceAnchor::parse(v.as_str(ctx)?)
+            .map_err(|e| format!("{ctx}: {e}"))?,
+        None => sculta_core::deform::SurfaceAnchor::Base,
+    };
+    let angle_deg = kw
+        .get("angle")
+        .map(|v| v.as_num(ctx))
+        .transpose()?
+        .unwrap_or(0.0);
+    let span_deg = kw
+        .get("span")
+        .map(|v| v.as_num(ctx))
+        .transpose()?
+        .unwrap_or(0.0);
+    let subdivs = whole_count(
+        kw.get("subdivs")
+            .map(|v| v.as_num(ctx))
+            .transpose()?
+            .unwrap_or(0.0),
+        ctx,
+    )?;
+    let params = sculta_core::deform::MapSurfaceParams {
+        mode,
+        dir,
+        axis,
+        offset,
+        anchor,
+        angle_deg,
+        span_deg,
+        subdivs,
+    };
+    sculta_core::deform::map_surface(mesh, &target, &params, op_id).map_err(|e| format!("{ctx}: {e}"))
+}
+
+#[inline(never)]
+fn eval_extrude2d_call(
+    pos: &[Val],
+    kw: &KwArgs,
+    op_id: u32,
+    polygons: &Polygons,
+    ctx: &str,
+) -> Result<PolyMesh, String> {
+    let prof_val = kw
+        .get_any(&["points", "pts"])
+        .or(pos.first())
+        .ok_or_else(|| format!("{ctx}: missing points"))?;
+    let loops = prof_val.as_region_2d(ctx)?;
+    let bounds = parse_extrude2d_plane_and_bounds(pos, 1, kw, ctx)?;
+    extrude_on_plane(&loops, &holes_kw(kw, ctx)?, bounds, op_id, polygons, ctx)
+}
+
+/// Extrudes along Z, then turns the result onto its sketch plane. The walls of a polygon are
+/// flattened first: `flatten_polygon_walls` only knows upright ones.
+fn extrude_on_plane(
+    loops: &[Vec<(f64, f64)>],
+    holes: &[Vec<(f64, f64)>],
+    (plane, d0, d1): (sculta_core::curves::SketchPlane, f64, f64),
+    op_id: u32,
+    polygons: &Polygons,
+    ctx: &str,
+) -> Result<PolyMesh, String> {
+    let mut mesh = sculta_core::sketch2d::extrude_loops_2d(loops, holes, d0, d1, op_id)
+        .map_err(|e| format!("{ctx}: {e}"))?;
+    mesh.flatten_polygon_walls(|r, width| polygons.has_wall(r, width));
+    sculta_core::curves::orient_extrude_2d_plane(&mut mesh, plane);
+    Ok(mesh)
+}
+
+#[inline(never)]
+fn parse_extrude2d_plane_and_bounds(
+    pos: &[Val],
+    d0_idx: usize,
+    kw: &KwArgs,
+    ctx: &str,
+) -> Result<(sculta_core::curves::SketchPlane, f64, f64), String> {
+    use sculta_core::curves::SketchPlane;
+    let plane = match kw.get("plane") {
+        Some(v) => SketchPlane::parse(v.as_str(ctx)?).map_err(|e| format!("{ctx}: {e}"))?,
+        None => SketchPlane::Xy,
+    };
+    match plane {
+        SketchPlane::Xy => {
+            if kw.contains_key("x0")
+                || kw.contains_key("x1")
+                || kw.contains_key("y0")
+                || kw.contains_key("y1")
+            {
+                return Err(format!(
+                    "{ctx}: x0/x1 require plane=\"yz\" and y0/y1 require plane=\"xz\" (use z0/z1 or d0/d1 for default XY plane)"
+                ));
+            }
+        }
+        SketchPlane::Xz => {
+            if kw.contains_key("x0") || kw.contains_key("x1") {
+                return Err(format!(
+                    "{ctx}: x0/x1 require plane=\"yz\" (plane=\"xz\" extrudes along Y: use positional args, y0/y1, or d0/d1)"
+                ));
+            }
+        }
+        SketchPlane::Yz => {
+            if kw.contains_key("y0") || kw.contains_key("y1") {
+                return Err(format!(
+                    "{ctx}: y0/y1 require plane=\"xz\" (plane=\"yz\" extrudes along X: use positional args, x0/x1, or d0/d1)"
+                ));
+            }
+        }
+    }
+    let (d0_keys, d1_keys): (&[&str], &[&str]) = match plane {
+        SketchPlane::Xy => (&["z0", "d0"], &["z1", "d1"]),
+        SketchPlane::Xz => (&["y0", "d0", "z0"], &["y1", "d1", "z1"]),
+        SketchPlane::Yz => (&["x0", "d0", "z0"], &["x1", "d1", "z1"]),
+    };
+    let d0 = kw
+        .get_any(d0_keys)
+        .or(pos.get(d0_idx))
+        .map(|v| v.as_num(ctx))
+        .transpose()?
+        .unwrap_or(0.0);
+    let d1 = kw
+        .get_any(d1_keys)
+        .or(pos.get(d0_idx + 1))
+        .map(|v| v.as_num(ctx))
+        .transpose()?
+        .unwrap_or(1.0);
+    Ok((plane, d0, d1))
 }
 
 fn parse_single_imprint_polyline(

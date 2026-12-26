@@ -41,6 +41,9 @@ pub fn render_turntable(
     let r_xy = dist * elev.cos();
     let dz = dist * elev.sin();
     let dim = size.clamp(64, 2048);
+    if dim != size {
+        eprintln!("WARN: --size {size} clamped to {dim} (turntable frames are 64 to 2048 px)");
+    }
 
     fs::create_dir_all(out_dir)
         .map_err(|e| SceneError::OpFailed(format!("create {}: {e}", out_dir.display())))?;

@@ -17,7 +17,7 @@ Sculta replaces headless Blender's 3D mesh modeling, boolean, and studio-preview
 | **Pass Rate (12 models / 9 labs)** | 79.1% (`bpy`) | **95.5% – 100%** | **+16.4 pp** |
 | **Binary / Install Footprint** | 953 MB | **~5.7–7.2 MB** native (**2.96 MB** `wasm-opt -Oz` WASM) | **~130×–320× smaller** |
 | **Peak Memory RSS** | 223 MB | **~6–14 MB** (`6.1 MB` macOS / `13.5 MB` Linux) | **~16×–36× less RAM** |
-| **MCP Tool Schema Budget** | — | **1,224 `o200k` tokens** (4 tools, Native = WASM) | Fused 1-turn `eval+out[]` |
+| **MCP Tool Schema Budget** | — | **1,277 `o200k` tokens** (4 tools, Native = WASM) | Fused 1-turn `eval+out[]` |
 
 ---
 
@@ -108,7 +108,7 @@ Available engines include [Clipen](https://github.com/wrong-nebula/clipen) for 2
 
 ### MCP Server Setup (`sculta-mcp` / `npx -p sculta-3d sculta-mcp`)
 
-Add Sculta's MCP server (4 tools: `eval`, `inspect`, `tx`, `export` — **1,224 `o200k` tokens** total, with fused `eval(out=[])`, batched `export(paths=[])`, named `view`, `inspect(part/lint)`, delta-first `observe()`, staleness `sync:`, and opt-in `--log` JSONL session journaling across native & WASM) to any MCP client:
+Add Sculta's MCP server (4 tools: `eval`, `inspect`, `tx`, `export` — **1,277 `o200k` tokens** total, with fused `eval(out=[])`, batched `export(paths=[])`, named `view`, `inspect(part/lint)`, delta-first `observe()`, staleness `sync:`, and opt-in `--log` JSONL session journaling across native & WASM) to any MCP client:
 
 ```json
 {

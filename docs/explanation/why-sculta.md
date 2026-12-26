@@ -36,7 +36,7 @@ Instead of returning silent success or forcing an agent to render and decode ima
 Sculta's [`CONTRIBUTING.md`](../../CONTRIBUTING.md) treats four constraints as non-negotiable architectural invariants rather than cosmetic targets:
 
 - **Small binary footprint (`~1.3–1.8 MB` native, `~0.8 MB` WASM)**: Zero heavy C++ geometry kernels, no GPU driver stack, and no runtime dependencies in the npm package keep cold starts in milliseconds across laptops, edge workers, AWS Lambda, CI containers, and air-gapped VMs.
-- **Compact MCP surface (`1,224` `o200k` tokens; upstream's ceiling is 800)**: Every tool schema attached to an MCP session consumes context on every turn of a conversation. Keeping the core MCP interface to four tools (`eval`, `inspect`, `tx`, `export`) and deferring niche operators behind on-demand `inspect(topic)` queries preserves context headroom for actual user tasks.
+- **Compact MCP surface (`1,277` `o200k` tokens; upstream's ceiling is 800)**: Every tool schema attached to an MCP session consumes context on every turn of a conversation. Keeping the core MCP interface to four tools (`eval`, `inspect`, `tx`, `export`) and deferring niche operators behind on-demand `inspect(topic)` queries preserves context headroom for actual user tasks.
 - **Strict manifoldness by default**: Opting out of watertightness requires an explicit choice rather than happening silently.
 - **Opt-in crates for specialized surfaces**: Capabilities such as the HTTP microservice (`sculta-server`), WebAssembly bindings (`sculta-wasm`), and planned domain addons stay outside Cargo's `default-members` so users who only need the core CLI or MCP server never pay their compile-time or dependency cost.
 

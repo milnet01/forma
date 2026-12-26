@@ -4871,6 +4871,15 @@ impl Scene {
                 ContactKind::Intersecting => {
                     let intended = a.source.intents.contains("seated")
                         || b.source.intents.contains("seated");
+                    let seated_hardware = if opts.allow_seated_hardware_overlaps {
+                        let va = a.mesh().signed_volume().abs();
+                        let vb = b.mesh().signed_volume().abs();
+                        let max_v = va.max(vb);
+                        let min_v = va.min(vb);
+                        max_v > 1e-12 && min_v < 0.15 * max_v
+                    } else {
+                        false
+                    };
                     if intended {
                         findings.push(LintFinding {
                             severity: LintSeverity::Info,
@@ -4878,7 +4887,7 @@ impl Scene {
                             part: format!("{}<->{}", a.name, b.name),
                             message: "parts volumetrically interpenetrate (intended: seated)".into(),
                         });
-                    } else {
+                    } else if !seated_hardware {
                         findings.push(LintFinding {
                             severity: LintSeverity::Warn,
                             code: "PART_INTERSECTION".into(),

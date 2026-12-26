@@ -7,7 +7,7 @@
 //!   4. `export`  — Export `.glb`, `.step`, `.3mf`, `.stl`, `.obj`, `.svg`, `.blend` (via Blender bridge), or inline previews
 
 use sculta_core::invariants::DisplayVolume;
-use sculta_core::render::{preview_size, render_view_bytes, PreviewFormat};
+use sculta_core::render::{preview_size, PreviewFormat};
 use sculta_core::Scene;
 use sculta_lang::{eval_script, spec_topic, Dialect, SPEC_PIPE};
 use serde_json::{json, Value};
@@ -98,7 +98,8 @@ fn base64_encode(input: &[u8]) -> String {
 }
 
 const SPEC_RESOURCE_TOPICS: &[(&str, &str)] = &[
-    ("deform", "Deform, solidify, noise displacement, and smooth SDF booleans"),
+    ("patterns", "Multi-part hero prop decomposition, contoured profiles, and visual refinement"),
+    ("deform", "Deform, solidify, map_surface, noise displacement, and smooth SDF booleans"),
     ("curves", "2D sketches, 2D booleans, bezier/NURBS paths, and sweeps"),
     ("uv", "Smooth normals, MikkTSpace/radial tangents, LSCM UVs, and vcolor"),
     ("normals", "Smooth normals, tangents, UVs, and vertex color baking"),
@@ -278,7 +279,7 @@ fn tools_schema() -> Value {
                     "part": { "type": "string" },
                     "topic": {
                         "type": "string",
-                        "enum": ["deform", "curves", "uv", "normals", "remesh", "scene", "stdlib", "limits"],
+                        "enum": ["patterns", "deform", "curves", "uv", "normals", "remesh", "scene", "stdlib", "limits"],
                         "description": "Spec topic."
                     }
                 }
@@ -479,12 +480,8 @@ fn export_single_path(
                 .map_err(|e| format!("ERR: {e}"))?
         } else {
             let mesh = scene.mesh_view(part).map_err(|e| format!("ERR: {e}"))?;
-            if format == PreviewFormat::Png {
-                sculta_core::render::render_view_png_with_options(&mesh, size, view, opts)
-                    .map_err(|e| format!("ERR: {e}"))?
-            } else {
-                render_view_bytes(&mesh, size, view, format).map_err(|e| format!("ERR: {e}"))?
-            }
+            sculta_core::render::render_view_bytes_with_options(&mesh, size, view, opts, format)
+                .map_err(|e| format!("ERR: {e}"))?
         };
         std::fs::write(&path, &bytes).map_err(|e| format!("ERR: {e}"))?;
         scene.mark_rendered();
@@ -1298,6 +1295,7 @@ mod tests {
             uris,
             [
                 "sculta://spec",
+                "sculta://spec/patterns",
                 "sculta://spec/deform",
                 "sculta://spec/curves",
                 "sculta://spec/uv",
@@ -1493,7 +1491,7 @@ mod tests {
         let topic_prop = &inspect["inputSchema"]["properties"]["topic"];
         assert_eq!(
             topic_prop["enum"],
-            json!(["deform", "curves", "uv", "normals", "remesh", "scene", "stdlib", "limits"])
+            json!(["patterns", "deform", "curves", "uv", "normals", "remesh", "scene", "stdlib", "limits"])
         );
         assert!(topic_prop["description"].as_str().is_some());
 
@@ -1915,7 +1913,7 @@ p4 = cyl(0.5, 1, at=(12, 0, 0))";
         std::fs::create_dir_all(&tmp_dir).unwrap();
         let log_file = tmp_dir.join("fuzz_session.jsonl");
         let views = ["quad", "front", "back", "right", "left", "top", "iso"];
-        let topics = ["deform", "curves", "uv", "remesh", "scene"];
+        let topics = ["patterns", "deform", "curves", "uv", "remesh", "scene"];
 
         let mut rng: u64 = 0x5A6E_4721_CAFE_BEEF;
         let mut next_u64 = || -> u64 {

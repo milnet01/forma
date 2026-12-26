@@ -217,3 +217,19 @@ fn tris_counts_what_the_glb_holds() {
     // Without --scene only the last part is written, so only it counts.
     scene.check_triangle_budget(3, false).expect("p alone has 3 triangles");
 }
+
+#[test]
+fn a_card_mapped_onto_a_curved_part_stays_a_card_with_its_picture() {
+    let (scene, text) = ok("b = cyl(5, 10, 64)\nc = card(4, 2) | map_surface(b, mode=\"wrap\", offset=0.01)");
+    assert!(text.contains("WT=open") && !text.contains("BAD"), "{text}");
+    let mesh = scene.get_part("c").expect("part");
+    assert!(mesh.faces.len() > 2, "a wide card is divided to follow the curve");
+    for f in &mesh.faces {
+        assert_eq!(f.uvs.len(), f.verts.len());
+        for (&v, uv) in f.verts.iter().zip(&f.uvs) {
+            // The card's height runs along the cylinder, and so does the picture's.
+            let want = (mesh.verts[v].z + 1.0) / 2.0;
+            assert!((f64::from(uv[1]) - want).abs() < 1e-5, "v {} at {:?}", uv[1], mesh.verts[v]);
+        }
+    }
+}

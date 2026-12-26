@@ -4712,10 +4712,6 @@ fn split_touching_solids_impl(
     // New vertex per extra fan, keyed by the fan's DSU root (lookup only, so order-independent).
     let mut extra: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
     let mut split = false;
-    #[expect(
-        clippy::needless_range_loop,
-        reason = "the body pushes to mesh.verts and rewrites mesh.faces[fi], so an iterator cannot borrow them"
-    )]
     for fi in 0..mesh.faces.len() {
         for k in 0..mesh.faces[fi].verts.len() {
             let v = mesh.faces[fi].verts[k];

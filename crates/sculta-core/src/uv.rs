@@ -3911,7 +3911,7 @@ pub fn box_uv_project_ex(
         return Err(format!("box_uv: scale must be finite and > 0 (got {scale})"));
     }
     if let Some(ax) = axis {
-        if !matches!(ax.to_ascii_lowercase(), 'x' | 'y' | 'z') {
+        if !matches!(ax.to_ascii_lowercase(), 'x'..='z') {
             return Err(format!("box_uv: axis must be x, y, or z (got '{ax}')"));
         }
     }

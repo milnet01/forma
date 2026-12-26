@@ -482,6 +482,7 @@ pub fn read_obj_bytes_with_opts(bytes: &[u8], yup: Option<bool>) -> Result<PolyM
                     }
                     raw_face.push(vi);
                 }
+                check_face_corners(raw_face.len(), "OBJ")?;
                 if raw_face.len() < 3 {
                     continue;
                 }
