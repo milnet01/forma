@@ -868,7 +868,15 @@ async function runServer() {
       continue;
     }
 
-    if (!req || typeof req !== "object" || Array.isArray(req)) continue;
+    const idOk = req?.id == null || typeof req.id === "string" || typeof req.id === "number";
+    if (!idOk || req?.jsonrpc !== "2.0" || typeof req.method !== "string") {
+      send({
+        jsonrpc: "2.0",
+        id: idOk ? (req?.id ?? null) : null,
+        error: { code: -32600, message: "invalid request: expected a JSON-RPC 2.0 object with a method" },
+      });
+      continue;
+    }
     if (req.id === undefined) continue;
     const { id, method } = req;
 

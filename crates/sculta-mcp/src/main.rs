@@ -1121,8 +1121,22 @@ fn main() {
             }
         };
 
+        let id = req.get("id").cloned();
+        let id_ok = id.as_ref().is_none_or(|v| v.is_null() || v.is_string() || v.is_number());
+        if !id_ok || req["jsonrpc"] != "2.0" || !req["method"].is_string() {
+            let err = json!({
+                "jsonrpc": "2.0",
+                "id": id.filter(|_| id_ok),
+                "error": { "code": -32600, "message": "invalid request: expected a JSON-RPC 2.0 object with a method" }
+            });
+            if !write_line(&stdout, &err) {
+                break;
+            }
+            continue;
+        }
+
         // Notifications have no id -> no response
-        let Some(id) = req.get("id").cloned() else {
+        let Some(id) = id else {
             continue;
         };
         let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");

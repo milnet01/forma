@@ -27,6 +27,7 @@ function sceneNodeNames(path) {
 
 try {
   await import("./wasm_loader_retry.mjs");
+  await import("./mcp_request_validation.mjs");
 
   // 1. JS / WASM ESM Library API
   const specPipe = await getSpec();
