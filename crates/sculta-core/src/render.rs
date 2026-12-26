@@ -8559,7 +8559,7 @@ fn clip_edges_hlr(
     }
     // Visit triangles nearest first so each cell stops as soon as triangles lie behind
     // the edge and fully occluded edges exit early (preserving exact interval unions).
-    tris.sort_unstable_by(|a, b| a.z_min.total_cmp(&b.z_min));
+    tris.sort_shared_by(|a, b| a.z_min.total_cmp(&b.z_min));
 
     const GRID: usize = 32;
     let inv_u = (GRID as f64) / u_span;

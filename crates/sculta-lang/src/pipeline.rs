@@ -34,7 +34,8 @@ impl KwArgs {
     fn contains_key(&self, key: &str) -> bool {
         self.0.iter().any(|(k, _)| k == key)
     }
-    #[inline]
+    // Never inlined: hundreds of argument lookups would each carry the loop.
+    #[inline(never)]
     fn get(&self, key: &str) -> Option<&Val> {
         self.0.iter().find(|(k, _)| k == key).map(|(_, v)| v)
     }
@@ -57,6 +58,12 @@ impl KwArgs {
     }
 }
 
+/// An error with the line and command it came from. Never inlined: over a hundred places use it.
+#[inline(never)]
+fn in_context(ctx: &str, error: &dyn std::fmt::Display) -> String {
+    format!("{ctx}: {error}")
+}
+
 /// Lookup of a named argument that has aliases.
 trait NamedArgs {
     /// Value of the first of `names` that the call passed.
@@ -64,7 +71,7 @@ trait NamedArgs {
 }
 
 impl NamedArgs for KwArgs {
-    #[inline]
+    #[inline(never)]
     fn get_any(&self, names: &[&str]) -> Option<&Val> {
         names.iter().find_map(|&name| self.get(name))
     }
@@ -546,7 +553,7 @@ impl Val {
             let p = self.as_vec3(ctx)?;
             Ok(sculta_core::Pivot::Point([p.x, p.y, p.z]))
         } else {
-            sculta_core::Pivot::parse(self.as_str(ctx)?).map_err(|e| format!("{ctx}: {e}"))
+            sculta_core::Pivot::parse(self.as_str(ctx)?).map_err(|e| in_context(ctx, &e))
         }
     }
     fn into_concat_text(self, ctx: &str) -> Result<String, String> {
@@ -923,12 +930,9 @@ fn check_allowed_kwargs(
     if kw.is_empty() {
         return Ok(());
     }
-    let mut unknown: Vec<&str> = kw.keys().filter(|k| !allowed.contains(k)).collect();
-    if unknown.is_empty() {
+    let Some(first) = kw.keys().filter(|k| !allowed.contains(k)).min() else {
         return Ok(());
-    }
-    unknown.sort_unstable();
-    let first = unknown[0];
+    };
     let suggestion = allowed
         .iter()
         .map(|&cand| (edit_distance(first, cand), cand))
@@ -4922,7 +4926,7 @@ impl<'a> Parser<'a> {
                 let sel = if let Some(fv) = kw.get("faces").or_else(|| kw.get("tag")).or_else(|| pos.get(3)) {
                     Some(
                         FaceSelector::parse_simple(fv.as_str(&ctx)?)
-                            .map_err(|e| format!("{ctx}: {e}"))?,
+                            .map_err(|e| in_context(&ctx, &e))?,
                     )
                 } else {
                     None
@@ -4933,7 +4937,7 @@ impl<'a> Parser<'a> {
                     seed as u64,
                     sel.as_ref(),
                 )
-                .map_err(|e| format!("{ctx}: {e}"))?;
+                .map_err(|e| in_context(&ctx, &e))?;
                 return Ok(Val::List(
                     pts.into_iter()
                         .map(|p| Val::List(vec![Val::Num(p.x), Val::Num(p.y), Val::Num(p.z)]))
@@ -4973,7 +4977,7 @@ impl<'a> Parser<'a> {
                 let segs = whole_count(get_num_any(1, &["segs", "segments"], Some(24.0))?, &ctx)?;
                 warn_if_clamped(self.scene, "bezier", "segs", segs, 4, 128);
                 let pts = sculta_core::curves::eval_bezier_3d(&ctrl, segs)
-                    .map_err(|e| format!("{ctx}: {e}"))?;
+                    .map_err(|e| in_context(&ctx, &e))?;
                 return Ok(curve_points_to_val(pts, is_2d));
             }
             "nurbs" | "bspline" => {
@@ -4996,7 +5000,7 @@ impl<'a> Parser<'a> {
                     .transpose()?;
                 let pts =
                     sculta_core::curves::eval_nurbs_3d(&ctrl, weights.as_deref(), degree, segs)
-                        .map_err(|e| format!("{ctx}: {e}"))?;
+                        .map_err(|e| in_context(&ctx, &e))?;
                 return Ok(curve_points_to_val(pts, is_2d));
             }
             "spline" | "curve" => {
@@ -5011,7 +5015,7 @@ impl<'a> Parser<'a> {
                     .transpose()?
                     .unwrap_or(false);
                 let pts = sculta_core::curves::eval_catmull_rom_3d(&ctrl, segs, closed)
-                    .map_err(|e| format!("{ctx}: {e}"))?;
+                    .map_err(|e| in_context(&ctx, &e))?;
                 return Ok(curve_points_to_val(pts, is_2d));
             }
             "clearance" => {
@@ -5179,7 +5183,7 @@ impl<'a> Parser<'a> {
                     .as_str(&ctx)?;
                 self.scene
                     .rollback(tag)
-                    .map_err(|e| format!("{ctx}: {e}"))?;
+                    .map_err(|e| in_context(&ctx, &e))?;
                 self.reset_vars_to_scalars();
                 return Ok(Val::Bool(true));
             }
@@ -5312,7 +5316,7 @@ impl<'a> Parser<'a> {
                     .ok_or(format!("{ctx}: missing unit name (m, cm, mm, um, in, ft)"))?
                     .as_str(&ctx)?;
                 let parsed =
-                    sculta_core::Unit::parse(name).map_err(|e| format!("{ctx}: {e}"))?;
+                    sculta_core::Unit::parse(name).map_err(|e| in_context(&ctx, &e))?;
                 if (self.scene.last_part_name().is_some() || self.scene.total_instance_count() > 0)
                     && self.scene.unit != parsed
                 {
@@ -5352,7 +5356,7 @@ impl<'a> Parser<'a> {
                     .as_str(&ctx)?;
                 self.scene
                     .remove_part(target)
-                    .map_err(|e| format!("{ctx}: {e}"))?;
+                    .map_err(|e| in_context(&ctx, &e))?;
                 self.take_var(target);
                 return Ok(Val::Bool(true));
             }
@@ -5368,7 +5372,7 @@ impl<'a> Parser<'a> {
                         }
                         self.scene.export_settings.pivot =
                             sculta_core::Pivot::parse(v.as_str(&ctx)?)
-                                .map_err(|e| format!("{ctx}: {e}"))?;
+                                .map_err(|e| in_context(&ctx, &e))?;
                     }
                     "smooth" => {
                         if kw.contains_key("weighted") || pos.len() > 1 {
@@ -5400,7 +5404,7 @@ impl<'a> Parser<'a> {
                     Val::Str(s) | Val::BareAxis(s) => {
                         self.scene
                             .set_part_group(s, &path)
-                            .map_err(|e| format!("{ctx}: {e}"))?;
+                            .map_err(|e| in_context(&ctx, &e))?;
                         count += 1;
                     }
                     Val::List(items) => {
@@ -5408,7 +5412,7 @@ impl<'a> Parser<'a> {
                             let pname = it.as_str(&ctx)?;
                             self.scene
                                 .set_part_group(pname, &path)
-                                .map_err(|e| format!("{ctx}: {e}"))?;
+                                .map_err(|e| in_context(&ctx, &e))?;
                             count += 1;
                         }
                     }
@@ -5421,7 +5425,7 @@ impl<'a> Parser<'a> {
                 if let Some(v) = kw.get("pivot") {
                     self.scene
                         .set_group_pivot(&path, v.as_pivot(&ctx)?)
-                        .map_err(|e| format!("{ctx}: {e}"))?;
+                        .map_err(|e| in_context(&ctx, &e))?;
                 }
                 return Ok(Val::Num(count as f64));
             }
@@ -5555,14 +5559,14 @@ impl<'a> Parser<'a> {
                         format!("{ctx}: missing second face selector (e.g. between(top, sides))")
                     })?
                     .as_str(&ctx)?;
-                FaceSelector::parse_simple(a).map_err(|e| format!("{ctx}: {e}"))?;
-                FaceSelector::parse_simple(b).map_err(|e| format!("{ctx}: {e}"))?;
+                FaceSelector::parse_simple(a).map_err(|e| in_context(&ctx, &e))?;
+                FaceSelector::parse_simple(b).map_err(|e| in_context(&ctx, &e))?;
                 return Ok(Val::Str(format!("between:{a},{b}")));
             }
             // With a face name, the edges of that face; with a part, the placing op below.
             "on" if kw.is_empty() && matches!(pos.as_slice(), [Val::Str(_)]) => {
                 let face = pos[0].as_str(&ctx)?;
-                FaceSelector::parse_simple(face).map_err(|e| format!("{ctx}: {e}"))?;
+                FaceSelector::parse_simple(face).map_err(|e| in_context(&ctx, &e))?;
                 return Ok(Val::Str(format!("on:{face}")));
             }
             "slope" => {
@@ -5573,7 +5577,7 @@ impl<'a> Parser<'a> {
                     .ok_or_else(|| format!("{ctx}: missing max_deg (e.g. slope(55, 90))"))?
                     .as_num(&ctx)?;
                 let sel_str = format!("slope({min_deg},{max_deg})");
-                FaceSelector::parse_simple(&sel_str).map_err(|e| format!("{ctx}: {e}"))?;
+                FaceSelector::parse_simple(&sel_str).map_err(|e| in_context(&ctx, &e))?;
                 return Ok(Val::Str(sel_str));
             }
             "include" => {
@@ -5589,7 +5593,7 @@ impl<'a> Parser<'a> {
                 let (inc_src, canon_key, next_dir) = self
                     .scene
                     .load_include_text(&path, self.current_dir.as_deref())
-                    .map_err(|e| format!("{ctx}: {e}"))?;
+                    .map_err(|e| in_context(&ctx, &e))?;
                 if self.include_stack.iter().any(|k| k == &canon_key) {
                     return Err(format!("{ctx}: include cycle detected for '{path}'"));
                 }
@@ -5630,7 +5634,7 @@ impl<'a> Parser<'a> {
                 let bytes = self
                     .scene
                     .read_sandboxed_asset_bytes(path)
-                    .map_err(|e| format!("{ctx}: {e}"))?;
+                    .map_err(|e| in_context(&ctx, &e))?;
                 let text = std::str::from_utf8(&bytes)
                     .map_err(|_| format!("{ctx}: '{path}' is not valid UTF-8"))?;
                 let mut rows = Vec::new();
@@ -5674,7 +5678,7 @@ impl<'a> Parser<'a> {
                 let bytes = self
                     .scene
                     .read_sandboxed_asset_bytes(path)
-                    .map_err(|e| format!("{ctx}: {e}"))?;
+                    .map_err(|e| in_context(&ctx, &e))?;
                 let root: serde_json::Value = serde_json::from_slice(&bytes)
                     .map_err(|e| format!("{ctx}: invalid JSON in '{path}': {e}"))?;
                 let mut cur = &root;
@@ -5860,7 +5864,7 @@ impl<'a> Parser<'a> {
             "torus" => {
                 let maj = get_num_any(0, &["R", "major"], None)?;
                 let min = get_num_any(1, &["r", "minor"], None)?;
-                sculta_core::primitives::validate_torus_radii(maj, min).map_err(|e| format!("{ctx}: {e}"))?;
+                sculta_core::primitives::validate_torus_radii(maj, min).map_err(|e| in_context(&ctx, &e))?;
                 let segs_req =
                     whole_count(get_num_any(2, &["segs", "segments"], Some(32.0))?, &ctx)?;
                 let (segs, max_rings) = resolve_ball_segs(self.scene, "torus", maj + min, segs_req, 3);
@@ -5892,7 +5896,7 @@ impl<'a> Parser<'a> {
                 };
                 let (mesh, warning) =
                     sculta_core::primitives::make_revolve_with_max_segs(&prof, segs, max_segs, op_id)
-                        .map_err(|e| format!("{ctx}: {e}"))?;
+                        .map_err(|e| in_context(&ctx, &e))?;
                 if let Some(msg) = warning {
                     self.scene.push_warning(format!("line {line}: {msg}"));
                 }
@@ -5922,7 +5926,7 @@ impl<'a> Parser<'a> {
                 sculta_core::primitives::make_arc_tube(
                     Vec3::ZERO, rx, rz, start, end, r, segs, sides, op_id,
                 )
-                .map_err(|e| format!("{ctx}: {e}"))?
+                .map_err(|e| in_context(&ctx, &e))?
             }
             "tube" => {
                 let pts = kw.get_any(&["points", "pts"]).or(pos.first())
@@ -5963,10 +5967,10 @@ impl<'a> Parser<'a> {
                         cap,
                         op_id,
                     )
-                    .map_err(|e| format!("{ctx}: {e}"))?
+                    .map_err(|e| in_context(&ctx, &e))?
                 } else {
                     sculta_core::primitives::make_tube(&pts, r, segs, closed, op_id)
-                        .map_err(|e| format!("{ctx}: {e}"))?
+                        .map_err(|e| in_context(&ctx, &e))?
                 }
             }
             "extrude2d" => eval_extrude2d_call(&pos, &kw, op_id, &self.polygons, &ctx)?,
@@ -5978,13 +5982,13 @@ impl<'a> Parser<'a> {
                     .ok_or(format!("{ctx}: missing points"))?
                     .as_region_2d(&ctx)?;
                 sculta_core::flat::make_poly2d(&loops, &holes_kw(&kw, &ctx)?, uv_rect_kw(&kw, &ctx)?, op_id)
-                    .map_err(|e| format!("{ctx}: {e}"))?
+                    .map_err(|e| in_context(&ctx, &e))?
             }
             "card" => {
                 let w = get_num_any(0, &["w", "width"], None)?;
                 let h = get_num_any(1, &["h", "height"], Some(w))?;
                 sculta_core::flat::make_card(w, h, uv_rect_kw(&kw, &ctx)?, op_id)
-                    .map_err(|e| format!("{ctx}: {e}"))?
+                    .map_err(|e| in_context(&ctx, &e))?
             }
             "pipe" | "hollow_cyl" => {
                 let r_out = get_num_any(0, &["r_out", "ro", "outer", "r"], None)?;
@@ -6000,7 +6004,7 @@ impl<'a> Parser<'a> {
                 let mut m = sculta_core::primitives::make_pipe_with_max_segs(
                     r_out, r_in, h, segs, max_segs, op_id,
                 )
-                .map_err(|e| format!("{ctx}: {e}"))?;
+                .map_err(|e| in_context(&ctx, &e))?;
                 orient_along_axis(&mut m, kw.get("axis").or(pos.get(4)), &ctx)?;
                 m
             }
@@ -6050,7 +6054,7 @@ impl<'a> Parser<'a> {
                     .unwrap_or(true);
                 let interp = if let Some(iv) = kw.get_any(&["interp", "interpolation"]) {
                     sculta_core::primitives::LoftInterp::parse(iv.as_str(&ctx)?)
-                        .map_err(|e| format!("{ctx}: {e}"))?
+                        .map_err(|e| in_context(&ctx, &e))?
                 } else {
                     sculta_core::primitives::LoftInterp::Linear
                 };
@@ -6066,7 +6070,7 @@ impl<'a> Parser<'a> {
                 sculta_core::primitives::make_loft_interp(
                     &sections, segs, thickness, align, interp, steps, op_id,
                 )
-                .map_err(|e| format!("{ctx}: {e}"))?
+                .map_err(|e| in_context(&ctx, &e))?
             }
             "sheet" => {
                 let rows_val = kw.get_any(&["rows", "grid", "points", "pts"]).or(pos.first())
@@ -6096,7 +6100,7 @@ impl<'a> Parser<'a> {
                         ));
                     }
                     sculta_core::primitives::make_sheet_open(&grid, wrap_u, op_id)
-                        .map_err(|e| format!("{ctx}: {e}"))?
+                        .map_err(|e| in_context(&ctx, &e))?
                 } else {
                     if thickness.abs() <= 1e-6 {
                         return Err(format!(
@@ -6104,7 +6108,7 @@ impl<'a> Parser<'a> {
                         ));
                     }
                     sculta_core::primitives::make_sheet(&grid, thickness, wrap_u, op_id)
-                        .map_err(|e| format!("{ctx}: {e}"))?
+                        .map_err(|e| in_context(&ctx, &e))?
                 }
             }
             "facets" => {
@@ -6170,7 +6174,7 @@ impl<'a> Parser<'a> {
                     face_tags.as_deref(),
                     op_id,
                 )
-                .map_err(|e| format!("{ctx}: {e}"))?
+                .map_err(|e| in_context(&ctx, &e))?
             }
             "thread" | "helix" => {
                 // Support both canonical radius+turns form (`thread(r_min, r_maj, pitch, turns)`)
@@ -6268,7 +6272,7 @@ impl<'a> Parser<'a> {
                     ));
                 }
                 sculta_core::primitives::make_thread(r_min, r_maj, pitch, turns, segs, op_id)
-                    .map_err(|e| format!("{ctx}: {e}"))?
+                    .map_err(|e| in_context(&ctx, &e))?
             }
             "sweep" => {
                 let prof = kw.get("profile").or(pos.first())
@@ -6318,10 +6322,10 @@ impl<'a> Parser<'a> {
                         cap,
                         op_id,
                     )
-                    .map_err(|e| format!("{ctx}: {e}"))?
+                    .map_err(|e| in_context(&ctx, &e))?
                 } else {
                     sculta_core::primitives::make_sweep_with_up(&prof, &path, closed, up, op_id)
-                        .map_err(|e| format!("{ctx}: {e}"))?
+                        .map_err(|e| in_context(&ctx, &e))?
                 }
             }
             "text3d" | "text" => {
@@ -6339,12 +6343,12 @@ impl<'a> Parser<'a> {
                     let bytes = self
                         .scene
                         .load_asset_bytes(path_or_key)
-                        .map_err(|e| format!("{ctx}: {e}"))?;
+                        .map_err(|e| in_context(&ctx, &e))?;
                     sculta_core::primitives::make_text_3d_with_font(txt, h, d, &bytes, op_id)
-                        .map_err(|e| format!("{ctx}: {e}"))?
+                        .map_err(|e| in_context(&ctx, &e))?
                 } else {
                     let mesh = sculta_core::primitives::make_text_3d(txt, h, d, op_id)
-                        .map_err(|e| format!("{ctx}: {e}"))?;
+                        .map_err(|e| in_context(&ctx, &e))?;
                     // #765: the built-in font has capitals only; say so instead of changing text silently.
                     if txt.chars().any(|c| c.is_ascii_lowercase()) {
                         self.scene.push_warning(format!(
@@ -6375,7 +6379,7 @@ impl<'a> Parser<'a> {
                         .transpose()?
                         .unwrap_or(2.5 * module);
                     sculta_core::primitives::make_gear_internal(teeth, module, h, pa, rim, op_id)
-                        .map_err(|e| format!("{ctx}: {e}"))?
+                        .map_err(|e| in_context(&ctx, &e))?
                 } else {
                     let bore = get_num_any(4, &["bore", "bore_r"], Some(0.0))?;
                     let bore_segs = resolve_circular_segs(self.scene, "gear bore", bore, 32, 3, 128);
@@ -6388,7 +6392,7 @@ impl<'a> Parser<'a> {
                     sculta_core::primitives::make_gear_helical_with_bore_segs(
                         teeth, module, h, pa, bore, bore_segs, helix, helix_steps, op_id,
                     )
-                    .map_err(|e| format!("{ctx}: {e}"))?
+                    .map_err(|e| in_context(&ctx, &e))?
                 }
             }
             "bevel_gear" => {
@@ -6404,7 +6408,7 @@ impl<'a> Parser<'a> {
                 let pa = get_num_any(4, &["pressure_angle", "pa"], Some(20.0))?;
                 let bore = get_num_any(5, &["bore", "bore_r"], Some(0.0))?;
                 sculta_core::primitives::make_bevel_gear(teeth, module, cone, fw, pa, bore, op_id)
-                    .map_err(|e| format!("{ctx}: {e}"))?
+                    .map_err(|e| in_context(&ctx, &e))?
             }
             "worm" => {
                 let module = get_num_any(0, &["module", "m"], Some(1.0))?;
@@ -6416,7 +6420,7 @@ impl<'a> Parser<'a> {
                 let length = get_num_any(2, &["length", "len", "l", "h"], Some(20.0 * module))?;
                 let rp = get_num_any(3, &["pitch_radius", "rp", "r"], Some(0.0))?;
                 sculta_core::primitives::make_worm(module, starts, length, rp, op_id)
-                    .map_err(|e| format!("{ctx}: {e}"))?
+                    .map_err(|e| in_context(&ctx, &e))?
             }
             "heightfield" => {
                 let src = kw
@@ -6435,12 +6439,12 @@ impl<'a> Parser<'a> {
                         let bytes = self
                             .scene
                             .read_sandboxed_asset_bytes(path)
-                            .map_err(|e| format!("{ctx}: {e}"))?;
+                            .map_err(|e| in_context(&ctx, &e))?;
                         let text = std::str::from_utf8(&bytes)
                             .map_err(|_| format!("{ctx}: '{path}' is not valid UTF-8"))?;
                         if text.to_ascii_lowercase().contains("ncols") {
                             sculta_core::primitives::parse_esri_ascii_grid(text)
-                                .map_err(|e| format!("{ctx}: {e}"))?
+                                .map_err(|e| in_context(&ctx, &e))?
                         } else {
                             let mut rows = Vec::new();
                             for raw_line in text.lines() {
@@ -6505,7 +6509,7 @@ impl<'a> Parser<'a> {
                 sculta_core::primitives::make_heightfield_from_grid(
                     &grid, cell_x, cell_y, base_z, z_scale, op_id,
                 )
-                .map_err(|e| format!("{ctx}: {e}"))?
+                .map_err(|e| in_context(&ctx, &e))?
             }
             "conform" => {
                 let prof_val = kw
@@ -6528,7 +6532,7 @@ impl<'a> Parser<'a> {
                 sculta_core::ops::conform_profile_onto_mesh(
                     &prof, &target, dir, thickness, offset, op_id,
                 )
-                .map_err(|e| format!("{ctx}: {e}"))?
+                .map_err(|e| in_context(&ctx, &e))?
             }
             "ellipsoid" => {
                 let rx = get_num(0, "rx", None)?;
@@ -6538,7 +6542,7 @@ impl<'a> Parser<'a> {
                 let default_rings = (segs / 2).clamp(12, 48) as f64;
                 let rings = whole_count(get_num(4, "rings", Some(default_rings))?, &ctx)?;
                 sculta_core::primitives::make_ellipsoid(rx, ry, rz, segs, rings, op_id)
-                    .map_err(|e| format!("{ctx}: {e}"))?
+                    .map_err(|e| in_context(&ctx, &e))?
             }
             "capsule" => {
                 let r = get_num_any(0, &["r", "radius"], None)?;
@@ -6554,7 +6558,7 @@ impl<'a> Parser<'a> {
                     .next()
                     .unwrap_or('z');
                 sculta_core::primitives::make_capsule(r, h, segs, axis, op_id)
-                    .map_err(|e| format!("{ctx}: {e}"))?
+                    .map_err(|e| in_context(&ctx, &e))?
             }
             "merge" => {
                 let mut meshes = Vec::new();
@@ -6575,7 +6579,7 @@ impl<'a> Parser<'a> {
                     collect_hull_points(v, &mut pts, &ctx)?;
                 }
                 sculta_core::ops::convex_hull_points(&pts, op_id)
-                    .map_err(|e| format!("{ctx}: {e}"))?
+                    .map_err(|e| in_context(&ctx, &e))?
             }
             "nurbs_surface" => {
                 let grid_val = kw
@@ -6625,7 +6629,7 @@ impl<'a> Parser<'a> {
                     wrap_u,
                     op_id,
                 )
-                .map_err(|e| format!("{ctx}: {e}"))?
+                .map_err(|e| in_context(&ctx, &e))?
             }
             "load_scene" | "load_solid" => {
                 let path = kw.get("path").or(pos.first())
@@ -6637,9 +6641,9 @@ impl<'a> Parser<'a> {
                 let mut warnings = sculta_core::import::GlbImportWarnings::default();
                 if name == "load_solid" {
                     let parts = self.scene.load_glb_parts_with_warnings(path, yup, &mut warnings)
-                        .map_err(|e| format!("{ctx}: {e}"))?;
+                        .map_err(|e| in_context(&ctx, &e))?;
                     let mesh = sculta_core::import::union_glb_parts(parts)
-                        .map_err(|e| format!("{ctx}: {e}"))?;
+                        .map_err(|e| in_context(&ctx, &e))?;
                     if let Some(w) = warnings.message() {
                         self.scene.push_warning(format!("{ctx}: {w}"));
                     }
@@ -6672,7 +6676,7 @@ impl<'a> Parser<'a> {
                     .unwrap_or(false);
                 let mut warnings = sculta_core::import::GlbImportWarnings::default();
                 let mut mesh = self.scene.load_asset_mesh_with_warnings(path_or_key, yup, &mut warnings)
-                    .map_err(|e| format!("{ctx}: {e}"))?;
+                    .map_err(|e| in_context(&ctx, &e))?;
                 if let Some(w) = warnings.message() {
                     self.scene.push_warning(format!("{ctx}: {w}"));
                 }
@@ -6742,7 +6746,7 @@ impl<'a> Parser<'a> {
                                 None,
                                 op_id,
                             )
-                            .map_err(|e| format!("{ctx}: {e}"))?;
+                            .map_err(|e| in_context(&ctx, &e))?;
                         } else {
                             combined.append_mesh(&inst);
                         }
@@ -6859,7 +6863,7 @@ impl<'a> Parser<'a> {
                 let rep = sculta_core::spatial::swing_clearance(
                     &moving, &obs, origin, axis, deg, steps, tol,
                 )
-                .map_err(|e| format!("{ctx}: {e}"))?;
+                .map_err(|e| in_context(ctx, &e))?;
                 self.scene
                     .push_note(rep.summary("swing_clear", m_name, o_name, "deg"));
                 Ok(Val::Num(rep.min_clearance))
@@ -6906,7 +6910,7 @@ impl<'a> Parser<'a> {
                 let tol = get_num(5, "tol", Some(0.0))?;
                 let rep =
                     sculta_core::spatial::slide_clearance(&moving, &obs, dir, dist, steps, tol)
-                        .map_err(|e| format!("{ctx}: {e}"))?;
+                        .map_err(|e| in_context(ctx, &e))?;
                 self.scene
                     .push_note(rep.summary("slide_clear", m_name, o_name, ""));
                 Ok(Val::Num(rep.min_clearance))
@@ -7115,7 +7119,7 @@ impl<'a> Parser<'a> {
                 outline
             }
         }
-        .map_err(|e| format!("{ctx}: {e}"))?;
+        .map_err(|e| in_context(ctx, &e))?;
         Ok(loop_2d_to_val(pts))
     }
 
@@ -7184,7 +7188,7 @@ impl<'a> Parser<'a> {
                 for lp in &region_a {
                     out.push(
                         sculta_core::sketch2d::fillet_2d(lp, r, segs)
-                            .map_err(|e| format!("{ctx}: {e}"))?,
+                            .map_err(|e| in_context(&ctx, &e))?,
                     );
                 }
                 Ok(region_2d_to_val(out))
@@ -7197,7 +7201,7 @@ impl<'a> Parser<'a> {
                 for lp in &region_a {
                     out.push(
                         sculta_core::sketch2d::chamfer_2d(lp, d)
-                            .map_err(|e| format!("{ctx}: {e}"))?,
+                            .map_err(|e| in_context(&ctx, &e))?,
                     );
                 }
                 Ok(region_2d_to_val(out))
@@ -7211,7 +7215,7 @@ impl<'a> Parser<'a> {
                     .transpose()?
                     .unwrap_or("miter");
                 let join = sculta_core::sketch2d::JoinStyle2d::parse(join_str)
-                    .map_err(|e| format!("{ctx}: {e}"))?;
+                    .map_err(|e| in_context(&ctx, &e))?;
                 let segs = whole_count(
                     kw.get_any(&["segs", "segments"]).or(pos.get(2))
                         .map(|v| v.as_num(&ctx))
@@ -7220,7 +7224,7 @@ impl<'a> Parser<'a> {
                     &ctx,
                 )?;
                 let out = sculta_core::sketch2d::offset_region_2d(&region_a, d, join, segs)
-                    .map_err(|e| format!("{ctx}: {e}"))?;
+                    .map_err(|e| in_context(&ctx, &e))?;
                 // A polygon made larger or smaller is still one.
                 if region_a.iter().any(|l| self.polygons.has_outline(l)) {
                     for (n, r) in out.iter().filter_map(|l| regular_outline(l)) {
@@ -7239,7 +7243,7 @@ impl<'a> Parser<'a> {
                     _ => sculta_core::sketch2d::BoolOp2d::Intersection,
                 };
                 let loops = sculta_core::sketch2d::boolean_2d(&region_a, &region_b, op)
-                    .map_err(|e| format!("{ctx}: {e}"))?;
+                    .map_err(|e| in_context(&ctx, &e))?;
                 Ok(region_2d_to_val(loops))
             }
             "extrude2d" | "poly2d" => {
@@ -7247,7 +7251,7 @@ impl<'a> Parser<'a> {
                 let op_id = self.scene.next_op();
                 let mut mesh = if op_name == "poly2d" {
                     sculta_core::flat::make_poly2d(&region_a, &holes, uv_rect_kw(&kw, &ctx)?, op_id)
-                        .map_err(|e| format!("{ctx}: {e}"))?
+                        .map_err(|e| in_context(&ctx, &e))?
                 } else {
                     let bounds = parse_extrude2d_plane_and_bounds(&pos, 0, &kw, &ctx)?;
                     extrude_on_plane(&region_a, &holes, bounds, op_id, &self.polygons, &ctx)?
@@ -7283,7 +7287,7 @@ impl<'a> Parser<'a> {
                 let op_id = self.scene.next_op();
                 sculta_core::boolean::boolean_batch(&first, &meshes, BoolOp::Union, None, op_id)
                     .map(Arc::new)
-                    .map_err(|e| format!("{ctx}: {e}"))
+                    .map_err(|e| in_context(ctx, &e))
             }
             Val::Mesh(m) => Ok(m),
             other => other.as_mesh(ctx).map(Arc::new),
@@ -7548,7 +7552,7 @@ impl<'a> Parser<'a> {
                 None,
                 op_id,
             )
-            .map_err(|e| format!("{ctx}: {e}"))?;
+            .map_err(|e| in_context(&ctx, &e))?;
             others = vec![u];
         }
         let rot = match kw.get("rot").or_else(|| kw.get("rotate")) {
@@ -7628,7 +7632,7 @@ impl<'a> Parser<'a> {
                     None,
                     op_id,
                 )
-                .map_err(|e| format!("{ctx}: {e}")),
+                .map_err(|e| in_context(&ctx, &e)),
                 Err(shared) => sculta_core::boolean::boolean_batch_certified(
                     &shared,
                     known_certs,
@@ -7637,7 +7641,7 @@ impl<'a> Parser<'a> {
                     None,
                     op_id,
                 )
-                .map_err(|e| format!("{ctx}: {e}")),
+                .map_err(|e| in_context(&ctx, &e)),
             }
         } else if let (Some(&p), Some(o)) = (placements.first(), others.pop()) {
             let mut inst = o;
@@ -7653,7 +7657,7 @@ impl<'a> Parser<'a> {
                     None,
                     op_id,
                 )
-                .map_err(|e| format!("{ctx}: {e}")),
+                .map_err(|e| in_context(&ctx, &e)),
                 Err(shared) => sculta_core::boolean::boolean_op_certified(
                     &shared,
                     known_certs,
@@ -7662,7 +7666,7 @@ impl<'a> Parser<'a> {
                     None,
                     op_id,
                 )
-                .map_err(|e| format!("{ctx}: {e}")),
+                .map_err(|e| in_context(&ctx, &e)),
             }
         } else {
             let out = Arc::unwrap_or_clone(mesh);
@@ -8048,7 +8052,7 @@ impl<'a> Parser<'a> {
         let op_id = self.scene.next_op();
         match op_name {
             "hull" => sculta_core::ops::convex_hull_points(&mesh.verts, op_id)
-                .map_err(|e| format!("{ctx}: {e}")),
+                .map_err(|e| in_context(&ctx, &e)),
             "merge" => Ok(mesh),
             "box_uv" => {
                 let scale = kw
@@ -8080,7 +8084,7 @@ impl<'a> Parser<'a> {
                     None
                 };
                 sculta_core::uv::box_uv_project_ex(&mut mesh, scale, axis, rect)
-                    .map_err(|e| format!("{ctx}: {e}"))?;
+                    .map_err(|e| in_context(&ctx, &e))?;
                 Ok(mesh)
             }
             "offset" => {
@@ -8090,7 +8094,7 @@ impl<'a> Parser<'a> {
                     .ok_or_else(|| format!("{ctx}: missing offset distance"))?
                     .as_num(&ctx)?;
                 sculta_core::ops::offset_mesh(&mesh, d, op_id)
-                    .map_err(|e| format!("{ctx}: {e}"))
+                    .map_err(|e| in_context(&ctx, &e))
             }
             "bevel" => {
                 let kw_sel = kw.get_any(&["edges", "select"]);
@@ -8098,7 +8102,7 @@ impl<'a> Parser<'a> {
                     .or(pos.first())
                     .ok_or(format!("{ctx}: missing edges selector"))?
                     .as_str(&ctx)?;
-                let sel = EdgeSelector::parse_simple(sel_s).map_err(|e| format!("{ctx}: {e}"))?;
+                let sel = EdgeSelector::parse_simple(sel_s).map_err(|e| in_context(&ctx, &e))?;
                 // When edges/select is passed by keyword (e.g. `bevel(4, select="vertical")`),
                 // positional args start at width instead of edges (#859).
                 let w_pos = if kw_sel.is_some() { 0 } else { 1 };
@@ -8124,7 +8128,7 @@ impl<'a> Parser<'a> {
                 let (out, warn) = sculta_core::ops::bevel_edges_with_shape(
                     &mesh, &sel, w, segs, shape, op_id,
                 )
-                .map_err(|e| format!("{ctx}: {e}"))?;
+                .map_err(|e| in_context(&ctx, &e))?;
                 if let Some(msg) = warn {
                     let loc = match self.current_target.as_deref() {
                         Some(part) => format!("line {line} ('{part}'): {msg}"),
@@ -8143,24 +8147,24 @@ impl<'a> Parser<'a> {
                     .transpose()?
                     .unwrap_or(true);
                 sculta_core::ops::shell_solid(&mesh, t, open_top, op_id)
-                    .map_err(|e| format!("{ctx}: {e}"))
+                    .map_err(|e| in_context(&ctx, &e))
             }
             "extrude" => {
                 let sel_s = kw.get("faces").or(pos.first())
                     .ok_or(format!("{ctx}: missing faces selector"))?
                     .as_str(&ctx)?;
-                let sel = FaceSelector::parse_simple(sel_s).map_err(|e| format!("{ctx}: {e}"))?;
+                let sel = FaceSelector::parse_simple(sel_s).map_err(|e| in_context(&ctx, &e))?;
                 let dist = kw.get_any(&["dist", "d"]).or(pos.get(1))
                     .ok_or(format!("{ctx}: missing dist"))?
                     .as_num(&ctx)?;
                 sculta_core::ops::extrude_faces(&mesh, &sel, dist, None, op_id)
-                    .map_err(|e| format!("{ctx}: {e}"))
+                    .map_err(|e| in_context(&ctx, &e))
             }
             "inset" => {
                 let sel_s = kw.get("faces").or(pos.first())
                     .ok_or(format!("{ctx}: missing faces selector"))?
                     .as_str(&ctx)?;
-                let sel = FaceSelector::parse_simple(sel_s).map_err(|e| format!("{ctx}: {e}"))?;
+                let sel = FaceSelector::parse_simple(sel_s).map_err(|e| in_context(&ctx, &e))?;
                 let amt = kw.get_any(&["amt", "amount"]).or(pos.get(1))
                     .ok_or(format!("{ctx}: missing amount"))?
                     .as_num(&ctx)?;
@@ -8169,7 +8173,7 @@ impl<'a> Parser<'a> {
                     .transpose()?
                     .unwrap_or(0.0);
                 sculta_core::ops::inset_faces(&mesh, &sel, amt, depth, op_id)
-                    .map_err(|e| format!("{ctx}: {e}"))
+                    .map_err(|e| in_context(&ctx, &e))
             }
             "subsurf" | "subdiv" => {
                 let lv = kw.get_any(&["levels", "level", "n"]).or(pos.first())
@@ -8335,7 +8339,7 @@ impl<'a> Parser<'a> {
                     .transpose()?
                     .unwrap_or(0.0);
                 sculta_core::spatial::align_mesh(&mut mesh, ax, mode, val)
-                    .map_err(|e| format!("{ctx}: {e}"))?;
+                    .map_err(|e| in_context(&ctx, &e))?;
                 Ok(mesh)
             }
             "on" | "place_on" => {
@@ -8540,7 +8544,7 @@ impl<'a> Parser<'a> {
                     .transpose()?
                     .unwrap_or(true);
                 sculta_core::ops::mirror_mesh(&mesh, ax, u, op_id)
-                    .map_err(|e| format!("{ctx}: {e}"))
+                    .map_err(|e| in_context(&ctx, &e))
             }
             "pattern_linear" | "array" => {
                 let cnt = whole_count(
@@ -8564,7 +8568,7 @@ impl<'a> Parser<'a> {
                     self.scene.max_faces_per_part,
                     op_id,
                 )
-                .map_err(|e| format!("{ctx}: {e}"))
+                .map_err(|e| in_context(&ctx, &e))
             }
             "pattern_radial" | "radial" => {
                 let cnt = whole_count(
@@ -8599,7 +8603,7 @@ impl<'a> Parser<'a> {
                     self.scene.max_faces_per_part,
                     op_id,
                 )
-                .map_err(|e| format!("{ctx}: {e}"))
+                .map_err(|e| in_context(&ctx, &e))
             }
             "decimate" | "lod" => {
                 let ratio = kw.get("ratio").or(pos.first())
@@ -8614,7 +8618,7 @@ impl<'a> Parser<'a> {
                 }
                 let target_faces = target_faces.map(|x| x.max(4.0) as usize);
                 sculta_core::ops::decimate_mesh(&mesh, ratio, target_faces, op_id)
-                    .map_err(|e| format!("{ctx}: {e}"))
+                    .map_err(|e| in_context(&ctx, &e))
             }
             "smooth" => {
                 let angle = kw.get("angle").or(pos.first())
@@ -8678,7 +8682,7 @@ impl<'a> Parser<'a> {
                     ));
                 }
                 for label in &labels {
-                    mesh.add_intent(label).map_err(|e| format!("{ctx}: {e}"))?;
+                    mesh.add_intent(label).map_err(|e| in_context(&ctx, &e))?;
                 }
                 Ok(mesh)
             }
@@ -8695,7 +8699,7 @@ impl<'a> Parser<'a> {
                     .transpose()?
                     .unwrap_or(false);
                 sculta_core::deform::solidify_mesh(&mesh, t, offset, open_top, op_id)
-                    .map_err(|e| format!("{ctx}: {e}"))
+                    .map_err(|e| in_context(&ctx, &e))
             }
             "deform" => {
                 let mode = kw.get("mode").or(pos.first())
@@ -8738,7 +8742,7 @@ impl<'a> Parser<'a> {
                         let (out, warning) = sculta_core::deform::deform_curve_subdivs_with_warning(
                             &mesh, &path, axis, subdivs, op_id,
                         )
-                        .map_err(|e| format!("{ctx}: {e}"))?;
+                        .map_err(|e| in_context(&ctx, &e))?;
                         if let Some(msg) = warning {
                             self.scene.push_warning(format!("line {line}: {msg}"));
                         }
@@ -8755,7 +8759,7 @@ impl<'a> Parser<'a> {
                             )
                         })?;
                         sculta_core::deform::deform_lattice(&mesh, &corners, op_id)
-                            .map_err(|e| format!("{ctx}: {e}"))
+                            .map_err(|e| in_context(&ctx, &e))
                     }
                     "shear" => {
                         let axis = axis_letter(kw.get("axis").or_else(|| pos.get(1)), &ctx)?;
@@ -8792,7 +8796,7 @@ impl<'a> Parser<'a> {
                         sculta_core::deform::deform_shear(
                             &mesh, axis, dir_char, slope, subdivs, op_id,
                         )
-                        .map_err(|e| format!("{ctx}: {e}"))
+                        .map_err(|e| in_context(&ctx, &e))
                     }
                     "noise" => {
                         let amount = kw
@@ -8832,7 +8836,7 @@ impl<'a> Parser<'a> {
                             seed as u64,
                             op_id,
                         )
-                        .map_err(|e| format!("{ctx}: {e}"))
+                        .map_err(|e| in_context(&ctx, &e))
                     }
                     _ => {
                         let axis = axis_letter(kw.get("axis").or(pos.get(1)), &ctx)?;
@@ -8854,7 +8858,7 @@ impl<'a> Parser<'a> {
                         sculta_core::deform::deform_simple(
                             &mesh, mode, axis, angle, factor, subdivs, op_id,
                         )
-                        .map_err(|e| format!("{ctx}: {e}"))
+                        .map_err(|e| in_context(&ctx, &e))
                     }
                 }
             }
@@ -8866,7 +8870,7 @@ impl<'a> Parser<'a> {
                         .get_any(&["faces", "tag"])
                         .map(|v| v.as_str(&ctx))
                         .transpose()?
-                        .map(|s| FaceSelector::parse_simple(s).map_err(|e| format!("{ctx}: {e}")))
+                        .map(|s| FaceSelector::parse_simple(s).map_err(|e| in_context(&ctx, &e)))
                         .transpose()?;
                     let (flat_n, offs) = mesh.compute_corner_normals_flat();
                     let selected: Option<Vec<bool>> = sel.as_ref().map(|s| {
@@ -8921,7 +8925,7 @@ impl<'a> Parser<'a> {
                     .transpose()?
                     .unwrap_or(0.01) as f32;
                 let stats = sculta_core::uv::unwrap_lscm(&mut mesh, angle, margin)
-                    .map_err(|e| format!("{ctx}: {e}"))?;
+                    .map_err(|e| in_context(&ctx, &e))?;
                 self.scene.push_note(format!(
                     "uv: charts={} util={:.1}% stretch={:.3} inv={}",
                     stats.charts,
@@ -8996,7 +9000,7 @@ impl<'a> Parser<'a> {
                         ));
                     }
                 };
-                set_normals(&mut mesh, mode).map_err(|e| format!("{ctx}: {e}"))?;
+                set_normals(&mut mesh, mode).map_err(|e| in_context(&ctx, &e))?;
                 Ok(mesh)
             }
             "decal_anchor" | "anchor" => {
@@ -9011,7 +9015,7 @@ impl<'a> Parser<'a> {
                         .get_any(&["faces", "tag"])
                         .map(|v| v.as_str(&ctx))
                         .transpose()?
-                        .map(|s| FaceSelector::parse_simple(s).map_err(|e| format!("{ctx}: {e}")))
+                        .map(|s| FaceSelector::parse_simple(s).map_err(|e| in_context(&ctx, &e)))
                         .transpose()?;
                     let multiply = kw
                         .get("multiply")
@@ -9155,7 +9159,7 @@ impl<'a> Parser<'a> {
                 if let Some(fv) = kw.get("faces") {
                     let sel_s = fv.as_str(&ctx)?;
                     params.selector =
-                        Some(FaceSelector::parse_simple(sel_s).map_err(|e| format!("{ctx}: {e}"))?);
+                        Some(FaceSelector::parse_simple(sel_s).map_err(|e| in_context(&ctx, &e))?);
                 }
                 if let Some(mv) = kw.get("multiply") {
                     params.multiply = mv.as_bool(&ctx)?;
@@ -9164,7 +9168,7 @@ impl<'a> Parser<'a> {
                     let painted = selector.select(&mesh).len();
                     warn_if_nothing_painted(self.scene, &ctx, Some(faces.as_str(&ctx)?), painted);
                 }
-                sculta_core::ops::op_vcolor(&mesh, &params).map_err(|e| format!("{ctx}: {e}"))
+                sculta_core::ops::op_vcolor(&mesh, &params).map_err(|e| in_context(&ctx, &e))
             }
             "smooth_add" | "sadd" | "smooth_cut" | "scut" | "smooth_intersect" | "sintersect" => {
                 let other_val = pos.first().or(kw.get_any(&["other", "b"]))
@@ -9193,7 +9197,7 @@ impl<'a> Parser<'a> {
                     _ => sculta_core::sdf_blend::SmoothBoolOp::Intersection,
                 };
                 sculta_core::sdf_blend::smooth_boolean(&mesh, &other, op, r, voxel_size, op_id)
-                    .map_err(|e| format!("{ctx}: {e}"))
+                    .map_err(|e| in_context(&ctx, &e))
             }
             "repair" => {
                 let weld_tol = kw.get_any(&["weld_tol", "tol"]).or(pos.first())
@@ -9224,7 +9228,7 @@ impl<'a> Parser<'a> {
                     .transpose()?
                     .unwrap_or(0.0);
                 sculta_core::remesh::remesh_voxel(&mesh, vs, op_id)
-                    .map_err(|e| format!("{ctx}: {e}"))
+                    .map_err(|e| in_context(&ctx, &e))
             }
             "bisect" => {
                 let n = kw.get("normal").or(pos.first())
@@ -9240,7 +9244,7 @@ impl<'a> Parser<'a> {
                     .transpose()?
                     .unwrap_or(false);
                 sculta_core::remesh::bisect_mesh(&mesh, n, offset, clear_inner, op_id)
-                    .map_err(|e| format!("{ctx}: {e}"))
+                    .map_err(|e| in_context(&ctx, &e))
             }
             "imprint" => {
                 let src_val = kw.get_any(&["curves", "curve", "profile", "text"]).or(pos.first())
@@ -9256,7 +9260,7 @@ impl<'a> Parser<'a> {
                 let curves = parse_imprint_curves(src_val, explicit_closed, &ctx)?;
                 let selector = if let Some(fv) = kw.get("faces").or(pos.get(1)) {
                     let sel_s = fv.as_str(&ctx)?;
-                    Some(FaceSelector::parse_simple(sel_s).map_err(|e| format!("{ctx}: {e}"))?)
+                    Some(FaceSelector::parse_simple(sel_s).map_err(|e| in_context(&ctx, &e))?)
                 } else {
                     None
                 };
@@ -9272,7 +9276,7 @@ impl<'a> Parser<'a> {
                     tag,
                     op_id,
                 )
-                .map_err(|e| format!("{ctx}: {e}"))
+                .map_err(|e| in_context(&ctx, &e))
             }
             "grid_on" => {
                 let sel_s = kw.get_any(&["faces", "face", "sel", "tag"]).or(pos.first())
@@ -9282,7 +9286,7 @@ impl<'a> Parser<'a> {
                         )
                     })?
                     .as_str(&ctx)?;
-                let sel = FaceSelector::parse_simple(sel_s).map_err(|e| format!("{ctx}: {e}"))?;
+                let sel = FaceSelector::parse_simple(sel_s).map_err(|e| in_context(&ctx, &e))?;
                 let du = kw.get_any(&["du", "u"]).or(pos.get(1))
                     .map(|v| v.as_num(&ctx))
                     .transpose()?;
@@ -9315,7 +9319,7 @@ impl<'a> Parser<'a> {
                     offset,
                 };
                 sculta_core::ops::grid_on_faces(&mesh, &sel, opts, op_id)
-                    .map_err(|e| format!("{ctx}: {e}"))
+                    .map_err(|e| in_context(&ctx, &e))
             }
             "group" => {
                 let path = kw.get_any(&["path", "name"]).or(pos.first())
@@ -9439,7 +9443,7 @@ fn parse_decal_anchor_val(
         .map(|mv| mv.as_str(ctx).map(str::to_string))
         .transpose()?;
     sculta_core::DecalAnchor::try_new(name, origin, normal, up, size, mode)
-        .map_err(|e| format!("{ctx}: {e}"))
+        .map_err(|e| in_context(ctx, &e))
 }
 
 fn parse_imprint_curves(
@@ -9451,7 +9455,7 @@ fn parse_imprint_curves(
     match val {
         Val::Mesh(m) => {
             let segs = sculta_core::ops::extract_mesh_imprint_segments(m)
-                .map_err(|e| format!("{ctx}: {e}"))?;
+                .map_err(|e| in_context(ctx, &e))?;
             Ok(vec![ImprintCurve::Segments2D(segs)])
         }
         Val::List(items) => {
@@ -9474,7 +9478,7 @@ fn parse_imprint_curves(
                     match item {
                         Val::Mesh(m) => {
                             let segs = sculta_core::ops::extract_mesh_imprint_segments(m)
-                                .map_err(|e| format!("{ctx}: {e}"))?;
+                                .map_err(|e| in_context(ctx, &e))?;
                             out.push(ImprintCurve::Segments2D(segs));
                         }
                         Val::List(sub) => {
@@ -9553,7 +9557,7 @@ fn eval_fillet2d_per_corner(
         }
     }
     let out = sculta_core::curves::fillet_2d_per_corner(&pts_r, segs, closed)
-        .map_err(|e| format!("{ctx}: {e}"))?;
+        .map_err(|e| in_context(ctx, &e))?;
     Ok(Some(loop_2d_to_val(out)))
 }
 
@@ -9575,7 +9579,7 @@ fn eval_map_surface_pipe_op(
     };
     let mode = match kw.get("mode").or_else(|| pos.get(1)) {
         Some(v) => sculta_core::deform::SurfaceMapMode::parse(v.as_str(ctx)?)
-            .map_err(|e| format!("{ctx}: {e}"))?,
+            .map_err(|e| in_context(ctx, &e))?,
         None => sculta_core::deform::SurfaceMapMode::Project,
     };
     let dir = match kw.get_any(&["dir", "normal", "side"]) {
@@ -9590,7 +9594,7 @@ fn eval_map_surface_pipe_op(
         .unwrap_or(0.0);
     let anchor = match kw.get("anchor") {
         Some(v) => sculta_core::deform::SurfaceAnchor::parse(v.as_str(ctx)?)
-            .map_err(|e| format!("{ctx}: {e}"))?,
+            .map_err(|e| in_context(ctx, &e))?,
         None => sculta_core::deform::SurfaceAnchor::Base,
     };
     let angle_deg = kw
@@ -9620,7 +9624,7 @@ fn eval_map_surface_pipe_op(
         span_deg,
         subdivs,
     };
-    sculta_core::deform::map_surface(mesh, &target, &params, op_id).map_err(|e| format!("{ctx}: {e}"))
+    sculta_core::deform::map_surface(mesh, &target, &params, op_id).map_err(|e| in_context(ctx, &e))
 }
 
 #[inline(never)]
@@ -9651,7 +9655,7 @@ fn extrude_on_plane(
     ctx: &str,
 ) -> Result<PolyMesh, String> {
     let mut mesh = sculta_core::sketch2d::extrude_loops_2d(loops, holes, d0, d1, op_id)
-        .map_err(|e| format!("{ctx}: {e}"))?;
+        .map_err(|e| in_context(ctx, &e))?;
     mesh.flatten_polygon_walls(|r, width| polygons.has_wall(r, width));
     sculta_core::curves::orient_extrude_2d_plane(&mut mesh, plane);
     Ok(mesh)
@@ -9666,7 +9670,7 @@ fn parse_extrude2d_plane_and_bounds(
 ) -> Result<(sculta_core::curves::SketchPlane, f64, f64), String> {
     use sculta_core::curves::SketchPlane;
     let plane = match kw.get("plane") {
-        Some(v) => SketchPlane::parse(v.as_str(ctx)?).map_err(|e| format!("{ctx}: {e}"))?,
+        Some(v) => SketchPlane::parse(v.as_str(ctx)?).map_err(|e| in_context(ctx, &e))?,
         None => SketchPlane::Xy,
     };
     match plane {
@@ -9812,7 +9816,7 @@ fn load_texture_asset(
 ) -> Result<sculta_core::Texture, String> {
     let bytes = scene
         .read_sandboxed_asset_bytes(path_or_key)
-        .map_err(|e| format!("{ctx}: {e}"))?;
+        .map_err(|e| in_context(ctx, &e))?;
     let mime: &'static str = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         "image/png"
     } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {

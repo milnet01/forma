@@ -614,7 +614,7 @@ fn closest_surfaces_with_bvh(
         for (i, ta) in a.iter().enumerate() {
             order.push((aabb_dist_sq(&ta.aabb, bounds_b), i as u32));
         }
-        order.sort_unstable_by(|x, y| x.0.total_cmp(&y.0));
+        order.sort_shared_by(|x, y| x.0.total_cmp(&y.0));
         let mut best = (f64::INFINITY, Vec3::ZERO, Vec3::ZERO);
         for &(lb, ai) in &order {
             if lb >= best.0 {
