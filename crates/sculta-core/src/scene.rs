@@ -945,6 +945,18 @@ impl Scene {
             for (_, _, mesh) in &mut parts {
                 mesh.scale(Vec3::new(scale, scale, scale));
             }
+            for cam in &mut warnings.cameras {
+                let look = cam.target - cam.eye;
+                cam.eye = cam.eye * scale;
+                cam.target = cam.eye + look;
+                cam.znear *= scale;
+                cam.zfar = cam.zfar.map(|z| z * scale);
+            }
+            for light in &mut warnings.lights {
+                let look = light.target - light.pos;
+                light.pos = light.pos * scale;
+                light.target = light.pos + look;
+            }
         }
         Ok(parts)
     }
@@ -965,7 +977,7 @@ impl Scene {
         )
     }
 
-    /// Place a GLB scene and report discarded texture features.
+    /// Place a GLB scene with its cameras and lights, and report the features not kept.
     pub fn import_glb_scene_with_warnings(
         &mut self,
         path: &str,
@@ -974,6 +986,7 @@ impl Scene {
         warnings: &mut GlbImportWarnings,
     ) -> Result<Vec<String>, SceneError> {
         let mut frames = crate::import::GroupFrames::new();
+        warnings.keep_views = true;
         let parts = self
             .read_scene_parts(path, yup, keep_frames.then_some(&mut frames), warnings)
             .map_err(SceneError::OpFailed)?;
@@ -1016,6 +1029,12 @@ impl Scene {
         if !frames.is_empty() {
             Arc::make_mut(&mut self.meta.group_frames).extend(frames);
         }
+        // As with parts, an incoming camera or light replaces the one of its name.
+        let (cameras, lights) = (&warnings.cameras, &warnings.lights);
+        self.meta.cameras.retain(|old| cameras.iter().all(|new| new.name != old.name));
+        self.meta.lights.retain(|old| lights.iter().all(|new| new.name != old.name));
+        self.meta.cameras.append(&mut warnings.cameras);
+        self.meta.lights.append(&mut warnings.lights);
         Ok(names)
     }
 

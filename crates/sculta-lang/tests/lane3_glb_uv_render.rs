@@ -1,3 +1,4 @@
+use sculta_core::math::Vec3;
 use sculta_core::{MeshInvariants, Scene};
 use sculta_lang::{eval_script_typed, Dialect};
 
@@ -116,6 +117,45 @@ light("point", at=(-2, 2, 3), color=(0.4, 0.6, 1.0), intensity=15.0, name="fill_
     assert!(root["extensionsUsed"]
         .as_array()
         .is_some_and(|a| a.iter().any(|v| v == "KHR_lights_punctual")));
+}
+
+/// load_scene() used to drop the cameras and lights that the same scene had exported.
+#[test]
+fn load_scene_keeps_cameras_and_lights() {
+    let script = r#"
+units("mm")
+a = box(10, 10, 10)
+camera(eye=(40, -50, 30), target=(0, 0, 5), fov=35, znear=1, zfar=900, name="hero_cam")
+sun(at=(50, -50, 80), color=(1.0, 0.95, 0.85), intensity=3.0, name="key_sun")
+light("spot", at=(-20, 20, 30), intensity=15.0, inner_cone=10, outer_cone=25, name="spot_a")
+"#;
+    let mut first = Scene::new();
+    eval_script_typed(&mut first, Dialect::Pipe, script).expect("script");
+    let glb = first.export_scene_bytes("glb").expect("glb export");
+
+    let mut again = Scene::new();
+    again.insert_asset("first.glb", glb);
+    // Loading twice replaces each camera and light, as it does each part.
+    let load = "units(\"mm\")\nload_scene(\"first.glb\")\nload_scene(\"first.glb\")";
+    eval_script_typed(&mut again, Dialect::Pipe, load).expect("reload");
+    let near = |a: Vec3, b: Vec3| (a - b).len_sq() < 1e-12;
+
+    assert_eq!(again.cameras().len(), 1);
+    let (old, new) = (&first.cameras()[0], &again.cameras()[0]);
+    assert_eq!(new.name, "hero_cam");
+    assert!(near(new.eye, old.eye), "{new:?}");
+    assert!(near(new.target - new.eye, (old.target - old.eye).normalized()), "{new:?}");
+    assert!((new.fov_deg - 35.0).abs() < 1e-9 && (new.znear - 1.0).abs() < 1e-9, "{new:?}");
+    assert!((new.zfar.expect("zfar") - 900.0).abs() < 1e-6, "{new:?}");
+
+    assert_eq!(again.lights().len(), 2);
+    for (old, new) in first.lights().iter().zip(again.lights()) {
+        assert_eq!((&new.name, new.kind, new.color, new.intensity), (&old.name, old.kind, old.color, old.intensity));
+        assert!(near(new.pos, old.pos), "{new:?}");
+        assert!(near(new.target - new.pos, (old.target - old.pos).normalized()), "{new:?}");
+    }
+    let spot = &again.lights()[1];
+    assert!((spot.inner_cone_deg - 10.0).abs() < 1e-9 && (spot.outer_cone_deg - 25.0).abs() < 1e-9);
 }
 
 /// Regression for #473: importing a GLB with Draco/meshopt in `extensionsRequired` returns a

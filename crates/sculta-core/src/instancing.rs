@@ -13,7 +13,7 @@
 
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 /// glTF-ready Translation / Rotation (unit quaternion `[x,y,z,w]`) / Scale transform.
@@ -713,6 +713,28 @@ pub struct DeduplicatedScene<'a> {
     pub stats: DedupStats,
 }
 
+/// The path of a node: its group and its name, joined by single slashes.
+pub(crate) fn node_path(group: Option<&str>, name: &str) -> String {
+    let segments = group.into_iter().flat_map(|g| g.split('/')).chain([name]);
+    let clean: Vec<&str> = segments.map(str::trim).filter(|s| !s.is_empty()).collect();
+    clean.join("/")
+}
+
+/// Every group path in use, with the groups above it. A part of such a path is the group's own
+/// node in glTF.
+pub(crate) fn parent_paths<'a>(groups: impl Iterator<Item = &'a str>) -> BTreeSet<String> {
+    let mut paths = BTreeSet::new();
+    for group in groups {
+        let mut path = node_path(None, "");
+        for segment in group.split('/') {
+            path = node_path(Some(&path), segment);
+            paths.insert(path.clone());
+        }
+    }
+    paths.remove("");
+    paths
+}
+
 /// Deduplicate scene nodes in O(N * V) by structural signature + exact TRS recovery.
 pub fn deduplicate_scene_nodes<'a>(nodes: &[SceneExportNode<'a>]) -> DeduplicatedScene<'a> {
     struct ProtoEntry<'a> {
@@ -733,10 +755,14 @@ pub fn deduplicate_scene_nodes<'a>(nodes: &[SceneExportNode<'a>]) -> Deduplicate
     let mut ptr_to_sig: HashMap<usize, MeshSignature> = HashMap::new();
     let mut buckets: HashMap<MeshSignature, Vec<ProtoEntry<'a>>> = HashMap::new();
 
+    let parents = parent_paths(nodes.iter().filter_map(|n| n.group));
+
     for node in nodes {
         if node.mesh.faces.is_empty() || node.mesh.verts.is_empty() {
             continue;
         }
+        // Reusing a moved or scaled mesh would move everything the node holds.
+        let is_parent = !parents.is_empty() && !node.name.contains('/') && parents.contains(&node_path(node.group, node.name));
         let ptr = Arc::as_ptr(node.mesh) as usize;
 
         // O(1) pointer fast path (explicit `inst(...)` shares the exact Arc<PolyMesh>!)
@@ -767,6 +793,7 @@ pub fn deduplicate_scene_nodes<'a>(nodes: &[SceneExportNode<'a>]) -> Deduplicate
             }
             if let Some((recovered, kind)) =
                 solve_trs_between(entry.mesh, entry.diag, &mut entry.frame, node.mesh)
+                    .filter(|(trs, _)| !is_parent || *trs == Trs::IDENTITY)
             {
                 if let Some(combined) = node.trs.compose(&recovered) {
                     match kind {

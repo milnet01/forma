@@ -137,9 +137,13 @@ Omitting it leaves the setting alone.
 - `"center"` and `"base"` use the centre or bottom centre of the world-axis bounding box of all descendant parts and instances at export.
 - `(x, y, z)` sets a world point in model units, for example a door hinge.
 
+A part whose own path is a group's path is that group's node: `body`, with `body_LOD1 | group("body")`, exports `body` with its mesh and `body_LOD1` under it.
+If that part has a pivot, give the group the same `(x, y, z)` point. Otherwise the group keeps an empty node of its own.
+
 Group origins change only the exported translations.
 Children keep their world positions and part pivots, and group pivots alone allow mesh sharing.
 `load_scene()` bakes transforms into geometry.
+It also adds the file's perspective cameras and its lights to the scene. A camera or light of the same name is replaced.
 To preserve rigid parent frames as well, use `load_scene("cabinet.glb", frames=true)`.
 Mesh edits still use world coordinates.
 A group pivot changes the world point while keeping the imported axes.
@@ -152,7 +156,7 @@ A default `load_scene` clears imported frames and their overrides on incoming gr
 Plain authored pivots are unaffected.
 A framed import with a conflicting frame on the same path fails.
 
-Use distinct group paths of named, mesh-free parents with rigid TRS or matrix transforms.
+Use distinct group paths of named parents with rigid TRS or matrix transforms.
 Anonymous parents, names containing slashes, scaled, mirrored or sheared groups and GPU-instanced inputs are unsupported with `frames=true`.
 Mesh origins and animation are not preserved.
 
@@ -245,7 +249,8 @@ Sculta exports `.3mf` for slicers. To load the geometry back into Sculta at the 
 | Analytic B-Rep & quad topology (`extras.sculta_surfaces`, `sculta_tri_surfaces`, `quad_tris`) | Yes | Yes | Preserves analytic surface tags (including revolved `Sphere` and `Torus` arcs) and polygonal quad pairs across Sculta ↔ Hullyeah `.glb` handoffs. |
 | Normals (`NORMAL`) & tangents (`TANGENT`) | Dropped | Recomputed on export | By default, angle-weighted normals smooth edges under 35 degrees. Use `\| smooth(angle)` or `\| flat()` on a part. A standalone `smooth(...)` or `flat()` sets the scene default. Primitives with UVs get tangents, including those with imported UVs. Use `\| unwrap(...)` or `\| tangents(...)` to generate them. |
 | Vertex colors (`COLOR_0`) | Yes | Yes, for parts that have them | `\| vcolor(...)` paints per-corner colors. Moving, rotating, scaling, `smooth()`, `mirror()`, `decimate()` and booleans (`add`, `cut`, `intersect`) preserve them. Booleans interpolate colors on split faces. Faces from an unpainted part keep their material color. |
-| Skeletons, skin weights (`JOINTS_0`/`WEIGHTS_0`), morph targets, animations, cameras & lights | Dropped | Not exported | Handled downstream in Blender or dedicated companion tools. |
+| Cameras and lights (`cameras`, `KHR_lights_punctual`) | By `load_scene()` only | Yes | `camera()`, `light()` and `sun()` also make them. An orthographic camera and a light's `range` are dropped with a warning. |
+| Skeletons, skin weights (`JOINTS_0`/`WEIGHTS_0`), morph targets, animations | Dropped | Not exported | Handled downstream in Blender or dedicated companion tools. |
 
 Import safety budgets (`crates/sculta-core/src/import.rs`): 32 MB max file size, 200,000 faces per import (1,000,000 over all placed copies in 3MF and DAE), 4,096 mesh instances, and 16,384 node visits.
 

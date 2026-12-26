@@ -6,6 +6,7 @@
 use crate::formats::check_face_corners;
 use crate::math::{Aabb, Vec3};
 use crate::mesh::{Material, PolyMesh, Tag, Texture};
+use crate::scene::{SceneCamera, SceneLight, SceneLightKind};
 use crate::units::Unit;
 use serde_json::Value;
 use smallvec::SmallVec;
@@ -1795,15 +1796,98 @@ fn rigid_frame(m: [[f64; 4]; 4], yup: bool) -> Option<crate::instancing::Trs> {
     Some(frame)
 }
 
-/// Distinct texture losses from the primitives actually loaded, in encounter order.
+/// What an import reports beside its meshes: the features it did not keep, each once and in
+/// encounter order, and the cameras and lights the file places (in metres, Z-up).
 #[derive(Default)]
-pub struct GlbImportWarnings(Vec<&'static str>);
+pub struct GlbImportWarnings {
+    lost: Vec<&'static str>,
+    /// Collect cameras and lights at all; only a scene import has a place for them.
+    pub(crate) keep_views: bool,
+    pub(crate) cameras: Vec<SceneCamera>,
+    pub(crate) lights: Vec<SceneLight>,
+}
 
 impl GlbImportWarnings {
     fn record(&mut self, kind: &'static str) {
-        if !self.0.contains(&kind) {
-            self.0.push(kind);
+        if !self.lost.contains(&kind) {
+            self.lost.push(kind);
         }
+    }
+
+    /// Keep the camera and the light a node holds. Both look along the node's own -Z.
+    /// Their names are charged to `budget`, since many nodes can share one definition.
+    fn view(
+        &mut self,
+        gltf: &Value,
+        node: &Value,
+        world: &[[f64; 4]; 4],
+        yup: bool,
+        budget: &mut usize,
+    ) -> Result<(), String> {
+        let lights = &gltf["extensions"]["KHR_lights_punctual"]["lights"];
+        // A missing or bad index reads as null, which is no object.
+        let used = |list: &'_ Value, index: &Value| -> Option<usize> {
+            let i = usize::try_from(index.as_u64()?).ok()?;
+            list[i].is_object().then_some(i)
+        };
+        let camera = used(&gltf["cameras"], &node["camera"]).map(|i| &gltf["cameras"][i]);
+        let light = used(lights, &node["extensions"]["KHR_lights_punctual"]["light"]).map(|i| &lights[i]);
+        let to_zup = |v: Vec3| if yup { Vec3::new(v.x, -v.z, v.y) } else { v };
+        let eye = to_zup(mat4_transform_pt(world, Vec3::ZERO));
+        let look = to_zup(mat4_transform_dir(world, -Vec3::Z)).normalized();
+        let up = to_zup(mat4_transform_dir(world, Vec3::Y)).normalized();
+        // A node scaled to nothing shows nothing.
+        if !eye.len_sq().is_finite() || !(look.len_sq() > 0.5 && look.len_sq() < 2.0) {
+            return Ok(());
+        }
+        let mut name = |def: &Value, fallback: &str, n: usize| {
+            let own = [&node["name"], &def["name"]].into_iter().find_map(Value::as_str);
+            let len = own.map_or(0, str::len);
+            *budget = budget
+                .checked_sub(len + 1)
+                .ok_or("GLB camera and light names exceed the import size budget")?;
+            Ok::<_, String>(own.map_or_else(|| format!("loaded_{fallback}_{n}"), str::to_owned))
+        };
+        let num = |v: &Value, default: f64| v.as_f64().unwrap_or(default);
+        if let Some(def) = camera {
+            let lens = &def["perspective"];
+            let fov_deg = num(&lens["yfov"], 0.0).to_degrees();
+            if fov_deg > 0.0 && fov_deg < 180.0 {
+                self.cameras.push(SceneCamera {
+                    name: name(def, "camera", self.cameras.len())?,
+                    eye,
+                    target: eye + look,
+                    up,
+                    fov_deg,
+                    znear: num(&lens["znear"], 0.01),
+                    zfar: lens["zfar"].as_f64(),
+                });
+            } else {
+                self.record("cameras without perspective");
+            }
+        }
+        if let Some(def) = light {
+            let kind = match def["type"].as_str() {
+                Some("directional") => SceneLightKind::Directional,
+                Some("spot") => SceneLightKind::Spot,
+                _ => SceneLightKind::Point,
+            };
+            if def.get("range").is_some() {
+                self.record("light ranges");
+            }
+            let cone = &def["spot"];
+            self.lights.push(SceneLight {
+                name: name(def, kind.as_str(), self.lights.len())?,
+                kind,
+                color: [0, 1, 2].map(|k| num(&def["color"][k], 1.0)),
+                intensity: num(&def["intensity"], 1.0),
+                pos: eye,
+                target: eye + look,
+                inner_cone_deg: num(&cone["innerConeAngle"], 0.0).to_degrees(),
+                outer_cone_deg: num(&cone["outerConeAngle"], std::f64::consts::FRAC_PI_4).to_degrees(),
+            });
+        }
+        Ok(())
     }
 
     fn material(&mut self, mat: &Value) {
@@ -1831,8 +1915,8 @@ impl GlbImportWarnings {
 
     /// Format one diagnostic after a successful import.
     pub fn message(&self) -> Option<String> {
-        (!self.0.is_empty())
-            .then(|| format!("GLB features not kept on import: {}", self.0.join(", ")))
+        (!self.lost.is_empty())
+            .then(|| format!("GLB features not kept on import: {}", self.lost.join(", ")))
     }
 }
 
@@ -2192,6 +2276,9 @@ fn read_gltf_document(
             }
             let local = node_local_matrix(&nodes[ni]);
             let world = mat4_mul(&parent_m, &local);
+            if warnings.keep_views {
+                warnings.view(gltf, &nodes[ni], &world, convert_yup, &mut path_budget)?;
+            }
             if let Some(mi) = nodes[ni].get("mesh").and_then(|v| v.as_u64()) {
                 if mesh_instances.len() >= MAX_GLB_MESH_INSTANCES {
                     return Err(format!(
@@ -2230,9 +2317,6 @@ fn read_gltf_document(
                         .map(str::trim)
                         .filter(|n| !n.is_empty() && !n.contains('/'))
                         .ok_or("frames=true needs named parents without '/'")?;
-                    if nodes[ni].get("mesh").is_some() {
-                        return Err("frames=true needs mesh-free parents".into());
-                    }
                     let prefix = group.map_or("", |i: usize| frame_paths[i].as_str());
                     path_budget = path_budget
                         .checked_sub(prefix.len() + 1 + segment.len())

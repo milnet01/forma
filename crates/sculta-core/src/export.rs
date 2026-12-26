@@ -2398,6 +2398,8 @@ pub(crate) fn write_grouped_scene_glb(
         parent_idx
     };
 
+    let parents = crate::instancing::parent_paths(instances.iter().filter_map(|inst| inst.group));
+
     let push_child_node =
         |node_obj: GlbNode,
          group: Option<&str>,
@@ -2405,6 +2407,22 @@ pub(crate) fn write_grouped_scene_glb(
          root_nodes: &mut Vec<usize>,
          group_map: &mut HashMap<String, usize>,
          children_map: &mut BTreeMap<usize, Vec<usize>>| {
+            let own_path = crate::instancing::node_path(group, &node_obj.name);
+            let mergeable = node_obj.gpu_ext.is_none() && !node_obj.name.contains('/');
+            if mergeable && parents.contains(&own_path) {
+                let at = ensure_group(&own_path, gltf_nodes, root_nodes, group_map, children_map);
+                if let Some(holder) = at.and_then(|i| gltf_nodes.get_mut(i)) {
+                    // The children were placed from the holder, so it may not move with the mesh.
+                    if holder.mesh.is_none()
+                        && holder.translation == node_obj.translation
+                        && holder.rotation == node_obj.rotation
+                        && node_obj.scale.is_none()
+                    {
+                        holder.mesh = node_obj.mesh;
+                        return;
+                    }
+                }
+            }
             let parent = group
                 .and_then(|g| ensure_group(g, gltf_nodes, root_nodes, group_map, children_map));
             let node_idx = gltf_nodes.len();
