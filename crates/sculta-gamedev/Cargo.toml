@@ -1,0 +1,21 @@
+[package]
+name = "sculta-gamedev"
+version = "0.1.0"
+edition = "2021"
+description = "Opt-in pure-Rust game-asset compiler for Sculta: world-scale UV0, lightmap UV1, MikkTSpace tangents, raycast AO/toon COLOR_0, Forsyth vertex cache optimization, CoACD-style convex colliders, LODs, engine GLB packing, and QA gate"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+sculta-core = { path = "../sculta-core" }
+sculta-lang = { path = "../sculta-lang" }
+sculta-texture = { path = "../sculta-texture" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+smallvec = { version = "1", features = ["serde"] }
+thiserror = "2"
+
+[dev-dependencies]
+png = "0.18"
+
+[lints]
+workspace = true

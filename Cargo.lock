@@ -172,6 +172,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "sculta-gamedev"
+version = "0.1.0"
+dependencies = [
+ "png",
+ "sculta-core",
+ "sculta-lang",
+ "sculta-texture",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "thiserror",
+]
+
+[[package]]
 name = "sculta-lang"
 version = "0.5.1"
 dependencies = [

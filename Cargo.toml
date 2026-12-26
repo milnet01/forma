@@ -12,6 +12,7 @@ members = [
     "crates/sculta-texture",
     "crates/sculta-sheet",
     "crates/sculta-fem",
+    "crates/sculta-gamedev",
 ]
 exclude = ["crates/sculta-core/vendor/ttf-parser"]
 default-members = [
