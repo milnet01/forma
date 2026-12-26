@@ -1013,7 +1013,7 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Source: review-code-2026-12-24.
   Priority: 3 — bevel(seam) can round edges that are not a cut.
 
-- 📋 [FORMA-0089] **Colour the walls of a cut the same way every time.**
+- ✅ [FORMA-0089] **Colour the walls of a cut the same way every time.**
   With an unpainted cutter, a hole in a red part has red walls when it is round
   and grey ones when both shapes are boxes. Recommended rule: a cut shows the
   part's own colour, an added part keeps its own. Read, not yet run.
@@ -1022,6 +1022,8 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   colour.
   User decision 2026-12-24: cut walls take the part's own colour. No
   longer waiting on the user.
+  2026-12-26: done for every cut, intersection and join, smooth ones
+  too. A painted cutter still paints the walls.
   **Layman:** Makes holes in coloured parts look the same whatever their shape.
   Kind: fix.
   Source: review-code-2026-12-24.
@@ -1035,7 +1037,7 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Source: review-code-2026-12-24.
   Priority: 3 — A tight fit can read as clear.
 
-- 📋 [FORMA-0091] **Write a multi-colour solid to 3MF as a closed mesh.**
+- ✅ [FORMA-0091] **Write a multi-colour solid to 3MF as a closed mesh.**
   crates/sculta-print/src/export_3mf.rs writes one object per material, each
   with only that material's faces. Reproduced 2026-12-24: a cube with one red
   face gives two objects with 4 open edges each. Recommended: split only when
@@ -1048,6 +1050,8 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   that work today.
   User decision 2026-12-24: install PrusaSlicer and test 3MF colours in
   it. No longer waiting on the user.
+  2026-12-26: done; three test files slice in PrusaSlicer 2.9.8 with
+  every colour. Not tried in Bambu Studio or OrcaSlicer.
   **Layman:** Exports models with several colours that slicers accept without repair.
   Kind: fix.
   Source: review-code-2026-12-24.
