@@ -10,6 +10,7 @@ pub mod pipeline;
 pub mod project;
 pub mod render;
 pub mod roots;
+mod shading;
 pub mod sniff;
 pub mod texset;
 

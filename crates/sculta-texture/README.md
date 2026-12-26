@@ -106,6 +106,9 @@ add-on converts for you.
 - A material's keys are `base`, `normal`, `orm`, `emissive`, `project`,
   `axis`, `tile` and `alpha`. Every map is optional. `orm` packs three
   maps in one picture: red is occlusion, green roughness, blue metallic.
+  The model's own settings multiply it, and metallic is 0 unless set, so give
+  the material `mat("name", metallic=1, roughness=1)` to see the picture's
+  values unchanged.
   `emissive` is the glow picture.
 - `alpha` makes a cut-out: `{"mode": "mask", "cutoff": 0.5}`. `mask` is the
   only mode; pixels whose alpha is below `cutoff` (0 to 1, default 0.5)
@@ -142,8 +145,8 @@ whole script. Programs that do not speak MCP run the command line instead.
 
 ## Limits of the preview
 
-The preview shows base colour and emissive maps, cut-outs and decals. Normal
-and ORM maps, and the metallic and roughness settings, have no effect on it.
-See-through (`BLEND`) materials draw as solid. With `--render`, an image
+The preview shows every map, the metallic and roughness settings, cut-outs
+and decals, lit by a fixed studio. Parts cast no shadows and do not reflect
+each other. See-through (`BLEND`) materials draw as solid. With `--render`, an image
 wider or taller than 8192 pixels is refused, since the preview must decode
 it.

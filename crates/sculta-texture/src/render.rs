@@ -1,9 +1,11 @@
 //! Textured perspective preview (spec §4.6). Renders the patched `.glb` itself, so the
-//! picture shows exactly what was exported: base colour maps, `MASK` cut-outs, emissive
-//! maps and decals. Normal and ORM maps, and the metallic and roughness factors, have no
-//! effect on it.
+//! picture shows exactly what was exported: base colour, normal, ORM and emissive maps, the
+//! metallic and roughness factors, `MASK` cut-outs and decals. `shading` lights it.
 
-use crate::glb::{cross, dot, list, normalize, scale, sub, Glb, WRAP_CLAMP, WRAP_REPEAT};
+use crate::glb::{
+    add, compute_tangents, cross, dot, list, normalize, scale, sub, Glb, WRAP_CLAMP, WRAP_REPEAT,
+};
+use crate::shading::{shade, tone_map, Surface};
 use serde_json::Value;
 
 /// Largest picture the preview will decode, per side (spec §4.7).
@@ -11,6 +13,8 @@ pub const MAX_DECODED_SIDE: u32 = 8192;
 /// Preview size range in pixels (spec §4.4).
 pub const SIZE_RANGE: (u32, u32) = (16, 4096);
 
+/// glTF's value for a material that gives none.
+const DEFAULT_IOR: f64 = 1.5;
 const BACKGROUND: [u8; 3] = [40, 44, 52];
 const WRAP_MIRROR: u64 = 33648;
 
@@ -146,6 +150,8 @@ fn to_export(v: [f64; 3], k: f64) -> [f64; 3] {
 struct Vtx {
     p: [f64; 3],
     n: [f64; 3],
+    /// Directions a normal map's red and green channels lean towards; zero without such a map.
+    lean: [[f64; 3]; 2],
     uv: [f64; 2],
 }
 
@@ -172,6 +178,16 @@ struct Shade {
     base_tex: Option<TexRef>,
     emissive: [f64; 3],
     emissive_tex: Option<TexRef>,
+    metallic: f64,
+    roughness: f64,
+    /// Green is roughness, blue is metallic.
+    metal_rough_tex: Option<TexRef>,
+    /// Red is occlusion.
+    occlusion_tex: Option<TexRef>,
+    occlusion_strength: f64,
+    normal_tex: Option<TexRef>,
+    normal_scale: f64,
+    ior: f64,
     mask: Option<f64>,
     double_sided: bool,
 }
@@ -248,6 +264,21 @@ fn collect_triangles(glb: &Glb) -> Result<Vec<Tri>, String> {
                 Some(a) => glb.read_indices(a as usize)?,
                 None => (0..count as u32).collect(),
             };
+            let counts = [nrm.as_ref().map(|n| n.len() / 3), uv.as_ref().map(|t| t.len() / 2)];
+            if counts.iter().flatten().any(|&n| n < count) {
+                return Err("glb: NORMAL or TEXCOORD_0 has fewer entries than POSITION".into());
+            }
+            let normal_mapped = prim["material"]
+                .as_u64()
+                .is_some_and(|x| glb.json["materials"][x as usize]["normalTexture"].is_object());
+            let tangents = match (acc("TANGENT"), &nrm, &uv) {
+                (Some(a), _, _) if normal_mapped => Some(glb.read_floats(a, 4)?),
+                (None, Some(n), Some(t)) if normal_mapped => Some(compute_tangents(&pos, n, t, &idx)),
+                _ => None,
+            };
+            if tangents.as_ref().is_some_and(|t| t.len() / 4 < count) {
+                return Err("glb: TANGENT has fewer entries than POSITION".into());
+            }
             let vtx = |i: usize| -> Vtx {
                 let p = [
                     f64::from(pos[3 * i]),
@@ -264,7 +295,17 @@ fn collect_triangles(glb: &Glb) -> Result<Vec<Tri>, String> {
                 let t = uv
                     .as_ref()
                     .map_or([0.0; 2], |t| [f64::from(t[2 * i]), f64::from(t[2 * i + 1])]);
+                let lean = tangents.as_ref().map_or([[0.0; 3]; 2], |t| {
+                    let along = [
+                        f64::from(t[4 * i]),
+                        f64::from(t[4 * i + 1]),
+                        f64::from(t[4 * i + 2]),
+                    ];
+                    let across = scale(cross(n, along), f64::from(t[4 * i + 3]));
+                    [along, across].map(|d| normalize(m.dir(d)).unwrap_or([0.0; 3]))
+                });
                 Vtx {
+                    lean,
                     p: m.point(p),
                     n: normalize(nm.dir(n)).unwrap_or([0.0; 3]),
                     uv: t,
@@ -276,8 +317,9 @@ fn collect_triangles(glb: &Glb) -> Result<Vec<Tri>, String> {
                 }
                 let mut v = [vtx(t[0] as usize), vtx(t[1] as usize), vtx(t[2] as usize)];
                 if nrm.is_none() {
-                    let face = normalize(cross(sub(v[1].p, v[0].p), sub(v[2].p, v[0].p)))
-                        .unwrap_or([0.0; 3]);
+                    let wound = cross(sub(v[1].p, v[0].p), sub(v[2].p, v[0].p));
+                    let outward = scale(wound, if mirrored { -1.0 } else { 1.0 });
+                    let face = normalize(outward).unwrap_or([0.0; 3]);
                     for x in &mut v {
                         x.n = face;
                     }
@@ -293,13 +335,16 @@ fn collect_triangles(glb: &Glb) -> Result<Vec<Tri>, String> {
     Ok(tris)
 }
 
-/// Decode only the images a base colour or emissive slot uses, each once.
+/// Decode only the images a material slot uses, each once.
 fn decode_images(glb: &Glb) -> Result<(Vec<Image>, Vec<Option<usize>>), String> {
     let n_images = list(&glb.json, "images").len();
     let mut used = vec![false; n_images];
     for m in list(&glb.json, "materials") {
         for slot in [
             &m["pbrMetallicRoughness"]["baseColorTexture"],
+            &m["pbrMetallicRoughness"]["metallicRoughnessTexture"],
+            &m["occlusionTexture"],
+            &m["normalTexture"],
             &m["emissiveTexture"],
         ] {
             if let Some(src) = slot["index"]
@@ -411,11 +456,27 @@ fn shade_of(glb: &Glb, m: &Value, image_of: &[Option<usize>]) -> Shade {
     let em = &m["emissiveFactor"];
     let mask =
         (m["alphaMode"].as_str() == Some("MASK")).then(|| m["alphaCutoff"].as_f64().unwrap_or(0.5));
+    let ext = &m["extensions"];
+    let glow = ext["KHR_materials_emissive_strength"]["emissiveStrength"]
+        .as_f64()
+        .unwrap_or(1.0);
     Shade {
         base: [f(bc, 0, 1.0), f(bc, 1, 1.0), f(bc, 2, 1.0), f(bc, 3, 1.0)],
         base_tex: tex_ref(&pbr["baseColorTexture"]),
-        emissive: [f(em, 0, 0.0), f(em, 1, 0.0), f(em, 2, 0.0)],
+        emissive: [0, 1, 2].map(|k| f(em, k, 0.0) * glow),
         emissive_tex: tex_ref(&m["emissiveTexture"]),
+        metallic: pbr["metallicFactor"].as_f64().unwrap_or(1.0),
+        roughness: pbr["roughnessFactor"].as_f64().unwrap_or(1.0),
+        metal_rough_tex: tex_ref(&pbr["metallicRoughnessTexture"]),
+        occlusion_tex: tex_ref(&m["occlusionTexture"]),
+        occlusion_strength: m["occlusionTexture"]["strength"].as_f64().unwrap_or(1.0),
+        normal_tex: tex_ref(&m["normalTexture"]),
+        normal_scale: m["normalTexture"]["scale"].as_f64().unwrap_or(1.0),
+        ior: ext["KHR_materials_ior"]["ior"]
+            .as_f64()
+            // 0 is glTF's code for a surface that reflects everything.
+            .filter(|&x| x >= 1.0 || x == 0.0)
+            .unwrap_or(DEFAULT_IOR),
         mask,
         double_sided: m["doubleSided"].as_bool().unwrap_or(false),
     }
@@ -451,7 +512,7 @@ impl View {
                 // Far enough that the bounding sphere fits the view, with 5% margin.
                 let dist = radius / (DEFAULT_FOV.to_radians() / 2.0).sin() * 1.05;
                 (
-                    crate::glb::add(center, scale(dir, dist)),
+                    add(center, scale(dir, dist)),
                     center,
                     DEFAULT_FOV,
                     to_export(preset.up, 1.0),
@@ -495,7 +556,7 @@ fn bounds(tris: &[Tri]) -> ([f64; 3], f64) {
     if !lo[0].is_finite() {
         return ([0.0; 3], 1.0);
     }
-    let center = scale(crate::glb::add(lo, hi), 0.5);
+    let center = scale(add(lo, hi), 0.5);
     let radius = (dot(sub(hi, lo), sub(hi, lo)).sqrt() / 2.0).max(1e-6);
     (center, radius)
 }
@@ -505,14 +566,17 @@ fn bounds(tris: &[Tri]) -> ([f64; 3], f64) {
 struct Clip {
     p: [f64; 3],
     n: [f64; 3],
+    lean: [[f64; 3]; 2],
     uv: [f64; 2],
 }
 
 fn lerp_clip(a: &Clip, b: &Clip, t: f64) -> Clip {
     let l = |x: f64, y: f64| x + (y - x) * t;
+    let l3 = |x: [f64; 3], y: [f64; 3]| [l(x[0], y[0]), l(x[1], y[1]), l(x[2], y[2])];
     Clip {
-        p: [l(a.p[0], b.p[0]), l(a.p[1], b.p[1]), l(a.p[2], b.p[2])],
-        n: [l(a.n[0], b.n[0]), l(a.n[1], b.n[1]), l(a.n[2], b.n[2])],
+        p: l3(a.p, b.p),
+        n: l3(a.n, b.n),
+        lean: [l3(a.lean[0], b.lean[0]), l3(a.lean[1], b.lean[1])],
         uv: [l(a.uv[0], b.uv[0]), l(a.uv[1], b.uv[1])],
     }
 }
@@ -533,13 +597,6 @@ fn clip_near(poly: &[Clip], near: f64) -> Vec<Clip> {
     }
     out
 }
-
-// Lights in view space, pointing from the surface toward the light.
-const KEY: [f64; 3] = [-0.4508, 0.6011, -0.6603];
-const FILL: [f64; 3] = [0.5985, -0.0998, -0.7948];
-const AMBIENT: f64 = 0.22;
-const KEY_GAIN: f64 = 0.7;
-const FILL_GAIN: f64 = 0.25;
 
 struct Target {
     size: u32,
@@ -565,6 +622,7 @@ impl Target {
             .map(|v| Clip {
                 p: view.to_view(v.p),
                 n: view.dir_to_view(v.n),
+                lean: v.lean.map(|d| view.dir_to_view(d)),
                 uv: v.uv,
             })
             .collect();
@@ -686,7 +744,7 @@ fn shade_pixel(
     pc: [f64; 3],
     uv: [f64; 2],
     front: bool,
-    shade: Option<&Shade>,
+    material: Option<&Shade>,
     images: &[Image],
 ) -> Option<[u8; 3]> {
     let default = Shade {
@@ -694,13 +752,23 @@ fn shade_pixel(
         base_tex: None,
         emissive: [0.0; 3],
         emissive_tex: None,
+        metallic: 0.0,
+        roughness: 0.65,
+        metal_rough_tex: None,
+        occlusion_tex: None,
+        occlusion_strength: 1.0,
+        normal_tex: None,
+        normal_scale: 1.0,
+        ior: DEFAULT_IOR,
         mask: None,
         double_sided: false,
     };
-    let s = shade.unwrap_or(&default);
+    let s = material.unwrap_or(&default);
+    let color_map = |t: &TexRef| sample(&images[t.image], uv, t.wrap, srgb8_to_linear);
+    let data_map = |t: &TexRef| sample(&images[t.image], uv, t.wrap, |c| f64::from(c) / 255.0);
     let mut base = s.base;
     if let Some(t) = &s.base_tex {
-        let texel = sample(&images[t.image], uv, t.wrap);
+        let texel = color_map(t);
         for k in 0..4 {
             base[k] *= texel[k];
         }
@@ -710,22 +778,51 @@ fn shade_pixel(
     }
     let mut emissive = s.emissive;
     if let Some(t) = &s.emissive_tex {
-        let texel = sample(&images[t.image], uv, t.wrap);
+        let texel = color_map(t);
         for k in 0..3 {
             emissive[k] *= texel[k];
         }
     }
-    let n_raw = [0, 1, 2].map(|k| pc[0] * v[0].n[k] + pc[1] * v[1].n[k] + pc[2] * v[2].n[k]);
-    let mut n = normalize(n_raw).unwrap_or([0.0, 0.0, -1.0]);
+    let (mut metallic, mut roughness) = (s.metallic, s.roughness);
+    if let Some(t) = &s.metal_rough_tex {
+        let texel = data_map(t);
+        roughness *= texel[1];
+        metallic *= texel[2];
+    }
+    let occlusion = s.occlusion_tex.as_ref().map_or(1.0, |t| {
+        1.0 + s.occlusion_strength * (data_map(t)[0] - 1.0)
+    });
+    let blend = |a: [f64; 3], b: [f64; 3], c: [f64; 3]| {
+        [0, 1, 2].map(|k| pc[0] * a[k] + pc[1] * b[k] + pc[2] * c[k])
+    };
+    let to_eye = normalize(blend(v[0].p, v[1].p, v[2].p)).map_or([0.0, 0.0, -1.0], |d| scale(d, -1.0));
+    let mut n = normalize(blend(v[0].n, v[1].n, v[2].n)).unwrap_or(to_eye);
+    if let Some(t) = &s.normal_tex {
+        let texel = data_map(t);
+        let lean = |axis: usize| {
+            let along = blend(v[0].lean[axis], v[1].lean[axis], v[2].lean[axis]);
+            scale(along, (2.0 * texel[axis] - 1.0) * s.normal_scale)
+        };
+        let bumped = add(add(lean(0), lean(1)), scale(n, 2.0 * texel[2] - 1.0));
+        n = normalize(bumped).unwrap_or(n);
+    }
     if !front {
         n = scale(n, -1.0);
     }
-    let light = AMBIENT + KEY_GAIN * dot(n, KEY).max(0.0) + FILL_GAIN * dot(n, FILL).max(0.0);
-    Some([0, 1, 2].map(|k| linear_to_srgb8(base[k] * light + emissive[k])))
+    let surface = Surface {
+        base: [base[0], base[1], base[2]],
+        metallic,
+        roughness,
+        occlusion,
+        ior: s.ior,
+        emissive,
+    };
+    Some(shade(&surface, n, to_eye).map(|c| linear_to_srgb8(tone_map(c))))
 }
 
-/// Bilinear sample in linear space, honouring the sampler's wrap modes.
-fn sample(img: &Image, uv: [f64; 2], wrap: [u64; 2]) -> [f64; 4] {
+/// Bilinear sample honouring the sampler's wrap modes. `decode` turns a stored red, green or
+/// blue byte into the number to blend: a colour is stored as sRGB, other data as it is.
+fn sample(img: &Image, uv: [f64; 2], wrap: [u64; 2], decode: impl Fn(u8) -> f64) -> [f64; 4] {
     let x = uv[0] * f64::from(img.w) - 0.5;
     let y = uv[1] * f64::from(img.h) - 0.5;
     let (x0, y0) = (x.floor(), y.floor());
@@ -736,9 +833,9 @@ fn sample(img: &Image, uv: [f64; 2], wrap: [u64; 2]) -> [f64; 4] {
         let at = ((ty * i64::from(img.w) + tx) * 4) as usize;
         let c = &img.rgba[at..at + 4];
         [
-            srgb8_to_linear(c[0]),
-            srgb8_to_linear(c[1]),
-            srgb8_to_linear(c[2]),
+            decode(c[0]),
+            decode(c[1]),
+            decode(c[2]),
             f64::from(c[3]) / 255.0,
         ]
     };

@@ -221,9 +221,11 @@ whole script. `tools/list` stays at or below 400 o200k tokens (INV-11).
   crates.
 - `base` is sampled bilinearly in linear space, using each sampler's wrap
   mode. `MASK` discards texels below the cutoff. `emissive` adds light.
-- Lighting is a key light, a fill light and an ambient term. The `normal`
-  and `orm` maps, and the metallic and roughness factors, have no effect on
-  the preview.
+- Lighting is glTF's metal and roughness model (GGX) under a key light, a
+  fill light and a painted studio surrounding, then a filmic tone curve. The
+  `normal` and `orm` maps and the metallic, roughness, index-of-refraction
+  and emissive-strength factors all apply. Occlusion darkens the
+  surroundings' light only. There are no cast shadows.
 - Untextured materials draw in their factor colour.
 - Output is an 8-bit RGB PNG.
 
@@ -353,13 +355,15 @@ whole script. `tools/list` stays at or below 400 o200k tokens (INV-11).
   from `tests/e2e/helpers.py`.
   *Breaks when:* the tool description grows past the budget.
 
-- **INV-12** — The preview uses a true perspective camera, and samples
-  textures with `MASK`.
+- **INV-12** — The preview uses a true perspective camera, samples textures
+  with `MASK`, and lights by the `normal` and `orm` maps.
   *Test:* `crates/sculta-texture/tests/render.rs` renders a 1 × 1 × 1 cube
   at 512 px with `eye` [6,0,0], `target` the origin and `fov` 40 (vertical).
   The near face is 5.5 units from the eye, so its rendered width must be
   512 / (2 · 5.5 · tan 20°) ≈ 128 px, ±2 px. A red and blue 2 × 2 checker `base` must give both colours in the
-  image. A mask decal over a half-transparent image must leave the cube
+  image. An `orm` map must give the pixel that equal factors give, and a
+  `normal` map leaning up or right must be lighter than one leaning down or
+  left on each side of the cube. A mask decal over a half-transparent image must leave the cube
   colour visible in the transparent half. With an orthographic projection
   the width would not depend on distance, so the distance term isolates
   perspective.
@@ -421,7 +425,6 @@ whole script. `tools/list` stays at or below 400 o200k tokens (INV-11).
 
 - Generating textures: brick, stone, wood, noise, printed text labels
   (phase 3) — deferred; not yet queued.
-- Normal and ORM maps in the preview (§4.6) — deferred; not yet queued.
 - A second UV set (lightmaps), LOD export and collision hulls (Vestige, UT
   Ants) — planned upstream in `contribute/forma-ue.md`; not queued here.
 - Rigging and animation (UT Ants weapons) — out of Sculta's scope per
