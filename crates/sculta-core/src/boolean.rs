@@ -4623,7 +4623,7 @@ fn split_touching_solids_impl(
         if fan.len() != group.len() {
             continue;
         }
-        fan.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.2.cmp(&b.2)));
+        fan.sort_shared_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.2.cmp(&b.2)));
         let m = fan.len();
         let start = if fan[0].1 { 0 } else { 1 };
         // Faces must alternate solid-after / solid-before and direction, at distinct angles.

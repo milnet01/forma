@@ -1956,7 +1956,7 @@ impl Scene {
             Some((name.as_str(), first.mesh.triangle_count().saturating_mul(set.len())))
         });
         let mut counts: Vec<_> = parts.chain(sets).collect();
-        counts.sort_by_key(|&(_, n)| std::cmp::Reverse(n));
+        counts.sort_shared_by_key(|&(_, n)| std::cmp::Reverse(n));
         counts
     }
 
@@ -2529,7 +2529,7 @@ impl Scene {
             keep(newest, true);
         }
         let mut saved: Vec<(&String, &Arc<SceneSnapshot>)> = self.history.snapshots.iter().collect();
-        saved.sort_by_key(|(_, snap)| std::cmp::Reverse(snap.saved_seq));
+        saved.sort_shared_by_key(|(_, snap)| std::cmp::Reverse(snap.saved_seq));
         let mut old_tags: Vec<String> = Vec::new();
         for (i, (tag, snap)) in saved.into_iter().enumerate() {
             if !keep(snap, i == 0) {

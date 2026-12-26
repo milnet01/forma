@@ -166,7 +166,7 @@ pub fn extrude_faces(
                 bucket[j] = cur;
             }
         } else {
-            bucket.sort_unstable_by_key(|&(v, _)| v);
+            bucket.sort_shared_by_key(|&(v, _)| v);
         }
         let mut i = 0;
         let len = bucket.len();
@@ -4096,7 +4096,7 @@ fn catmull_clark_first_step(
                 bucket[j] = cur;
             }
         } else {
-            bucket.sort_unstable_by_key(|&(v, fi, _)| (v, fi));
+            bucket.sort_shared_by_key(|&(v, fi, _)| (v, fi));
         }
 
         let pu = mesh.verts[u];
@@ -4296,7 +4296,7 @@ fn catmull_clark_quad_step(
                 bucket[j] = cur;
             }
         } else {
-            bucket.sort_unstable_by_key(|&(v, fi, _)| (v, fi));
+            bucket.sort_shared_by_key(|&(v, fi, _)| (v, fi));
         }
 
         let pu = input.verts[u];

@@ -730,7 +730,7 @@ fn group_islands(
     };
 
     let mut by_area: Vec<usize> = (0..rings.len()).collect();
-    by_area.sort_by(|&a, &b| areas[b].total_cmp(&areas[a]).then(a.cmp(&b)));
+    by_area.sort_shared_by(|&a, &b| areas[b].total_cmp(&areas[a]).then(a.cmp(&b)));
     let mut island_of: Vec<Option<usize>> = vec![None; rings.len()];
     let mut near: Vec<u32> = Vec::new();
     for inner in by_area {
@@ -745,7 +745,7 @@ fn group_islands(
         near.retain(|&o| {
             areas[o as usize] > areas[inner] && boxes[o as usize].overlaps(&boxes[inner], pad)
         });
-        near.sort_unstable_by(|&a, &b| areas[a as usize].total_cmp(&areas[b as usize]).then(a.cmp(&b)));
+        near.sort_shared_by(|&a, &b| areas[a as usize].total_cmp(&areas[b as usize]).then(a.cmp(&b)));
         // Smallest first: the first that holds the loop is the one right around it.
         let around = near.iter().map(|&o| o as usize).find(|&o| {
             let cost = (rings[o].len() + rings[inner].len()) as u64;
@@ -860,7 +860,7 @@ fn fill_around_islands(
     let (mut outlines, mut holes): (Vec<HoleLoop2d>, Vec<HoleLoop2d>) =
         traced.partition(|(p, _)| poly_area_2d(p) > 0.0);
     // Smallest first: a piece ringed by islands lies inside the outline of the piece around it.
-    outlines.sort_by(|a, b| poly_area_2d(&a.0).total_cmp(&poly_area_2d(&b.0)));
+    outlines.sort_shared_by(|a, b| poly_area_2d(&a.0).total_cmp(&poly_area_2d(&b.0)));
     let reach = size * view.scale;
     let mut tris = Vec::new();
     for (outline_pts, outline) in &outlines {

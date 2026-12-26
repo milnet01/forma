@@ -2,6 +2,7 @@
 //! + Plane Bisect (`bisect_mesh`).
 
 use crate::boolean::{boolean_op, BoolOp};
+use crate::sorting::SharedSort;
 use crate::invariants::MeshInvariants;
 use crate::math::Vec3;
 use crate::mesh::{PolyMesh, Tag};
@@ -186,7 +187,7 @@ fn remesh_voxel_once(mesh: &PolyMesh, requested_h: f64, op_id: u32) -> Result<Po
             if xs.len() < 2 {
                 continue;
             }
-            xs.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+            xs.sort_shared_by(|a, b| a.0.total_cmp(&b.0));
             let base = (iz * ny + iy) * nx;
             let mut winding = 0i32;
             for k in 0..(xs.len() - 1) {

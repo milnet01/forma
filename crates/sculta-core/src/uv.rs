@@ -685,7 +685,7 @@ fn solve_chart_lscm(mesh: &PolyMesh, prep: &UvMeshPrep, faces: &[usize]) -> Char
                 for (&c, &v) in acc_cols.iter().zip(&acc_vals) {
                     acc_pairs.push((c, v));
                 }
-                acc_pairs.sort_unstable_by_key(|&(c, _)| c);
+                acc_pairs.sort_shared_by_key(|&(c, _)| c);
                 for &(c, sum) in &acc_pairs {
                     if c as usize == r {
                         inv_diag[r] = 1.0 / sum;

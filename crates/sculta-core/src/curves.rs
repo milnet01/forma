@@ -1076,7 +1076,7 @@ fn insert_crossings(ring: Vec<Pt2>) -> Vec<Pt2> {
     let mut out = Vec::with_capacity(n);
     for (p, mut c) in ring.into_iter().zip(cuts) {
         out.push(p);
-        c.sort_by(|x, y| x.0.total_cmp(&y.0));
+        c.sort_shared_by(|x, y| x.0.total_cmp(&y.0));
         out.extend(c.into_iter().map(|(_, q)| q));
     }
     out

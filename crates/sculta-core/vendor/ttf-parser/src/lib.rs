@@ -1236,15 +1236,6 @@ impl<'a> Face<'a> {
             hmtx::Table::parse(hhea.number_of_metrics, maxp.number_of_glyphs, data)
         });
 
-        let vhea = raw_tables.vhea.and_then(vhea::Table::parse);
-        let vmtx = if let Some(vhea) = vhea {
-            raw_tables.vmtx.and_then(|data| {
-                hmtx::Table::parse(vhea.number_of_metrics, maxp.number_of_glyphs, data)
-            })
-        } else {
-            None
-        };
-
         let loca = raw_tables.loca.and_then(|data| {
             loca::Table::parse(maxp.number_of_glyphs, head.index_to_location_format, data)
         });
@@ -1256,77 +1247,42 @@ impl<'a> Face<'a> {
             None
         };
 
-        let bdat = if let Some(bloc) = raw_tables.bloc.and_then(cblc::Table::parse) {
-            raw_tables
-                .bdat
-                .and_then(|data| cbdt::Table::parse(bloc, data))
-        } else {
-            None
-        };
-
-        let cbdt = if let Some(cblc) = raw_tables.cblc.and_then(cblc::Table::parse) {
-            raw_tables
-                .cbdt
-                .and_then(|data| cbdt::Table::parse(cblc, data))
-        } else {
-            None
-        };
-
-        let ebdt = if let Some(eblc) = raw_tables.eblc.and_then(cblc::Table::parse) {
-            raw_tables
-                .ebdt
-                .and_then(|data| cbdt::Table::parse(eblc, data))
-        } else {
-            None
-        };
-
-        let cpal = raw_tables.cpal.and_then(cpal::Table::parse);
-        let colr = if let Some(cpal) = cpal {
-            raw_tables
-                .colr
-                .and_then(|data| colr::Table::parse(cpal, data))
-        } else {
-            None
-        };
-
+        // Sculta draws outlines only. Bitmap, color, name and vertical tables are never read, so
+        // their readers are left out of the program.
         Ok(FaceTables {
             head,
             hhea,
             maxp,
 
-            bdat,
-            cbdt,
+            bdat: None,
+            cbdt: None,
             cff: raw_tables.cff.and_then(cff::Table::parse),
             cmap: raw_tables.cmap.and_then(cmap::Table::parse),
-            colr,
-            ebdt,
+            colr: None,
+            ebdt: None,
             glyf,
             hmtx,
             kern: raw_tables.kern.and_then(kern::Table::parse),
-            name: raw_tables.name.and_then(name::Table::parse),
+            name: None,
             os2: raw_tables.os2.and_then(os2::Table::parse),
-            post: raw_tables.post.and_then(post::Table::parse),
-            sbix: raw_tables
-                .sbix
-                .and_then(|data| sbix::Table::parse(maxp.number_of_glyphs, data)),
-            stat: raw_tables.stat.and_then(stat::Table::parse),
-            svg: raw_tables.svg.and_then(svg::Table::parse),
-            vhea: raw_tables.vhea.and_then(vhea::Table::parse),
-            vmtx,
-            vorg: raw_tables.vorg.and_then(vorg::Table::parse),
+            post: None,
+            sbix: None,
+            stat: None,
+            svg: None,
+            vhea: None,
+            vmtx: None,
+            vorg: None,
 
             #[cfg(feature = "opentype-layout")]
-            gdef: raw_tables.gdef.and_then(gdef::Table::parse),
+            gdef: None,
             #[cfg(feature = "opentype-layout")]
             gpos: raw_tables
                 .gpos
                 .and_then(opentype_layout::LayoutTable::parse),
             #[cfg(feature = "opentype-layout")]
-            gsub: raw_tables
-                .gsub
-                .and_then(opentype_layout::LayoutTable::parse),
+            gsub: None,
             #[cfg(feature = "opentype-layout")]
-            math: raw_tables.math.and_then(math::Table::parse),
+            math: None,
 
             #[cfg(feature = "apple-layout")]
             ankr: raw_tables
@@ -1358,7 +1314,7 @@ impl<'a> Face<'a> {
             #[cfg(feature = "variable-fonts")]
             mvar: raw_tables.mvar.and_then(mvar::Table::parse),
             #[cfg(feature = "variable-fonts")]
-            vvar: raw_tables.vvar.and_then(vvar::Table::parse),
+            vvar: None,
         })
     }
 

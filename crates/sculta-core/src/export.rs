@@ -4,6 +4,8 @@
 //! analytic B-Rep `.step`/`.stp`, and optional Blender CLI bridge (`.blend`/`.fbx`).
 
 use crate::analytic::ortho_ref_dir;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::sorting::SharedSort;
 use crate::math::Vec3;
 use crate::mesh::{Material, PolyMesh, TangentMode, Texture};
 use crate::units::Unit;
@@ -5093,7 +5095,7 @@ pub fn write_grouped_scene_step_bytes_with_unit(
         // Schedule heaviest parts first (descending face count) so large flanges run concurrently
         // on separate threads while remaining threads sweep all lighter parts without tail stalls.
         let mut schedule: Vec<usize> = (0..n_parts).collect();
-        schedule.sort_unstable_by(|&a, &b| non_empty[b].2.faces.len().cmp(&non_empty[a].2.faces.len()));
+        schedule.sort_shared_by(|&a, &b| non_empty[b].2.faces.len().cmp(&non_empty[a].2.faces.len()));
         let cursor = AtomicUsize::new(0);
         let parts_ref = &non_empty;
         let sched_ref = &schedule;

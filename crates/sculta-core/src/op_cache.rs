@@ -10,6 +10,7 @@
 //! Off by default. [`crate::Scene::enable_op_cache`] turns it on.
 
 use crate::boolean::OverlapCheck;
+use crate::sorting::SharedSort;
 use crate::mesh::{GeomHasher, PolyMesh};
 use crate::scene::PartChecks;
 use crate::spatial::ContactKind;
@@ -106,7 +107,7 @@ impl OpKeyBuilder {
     pub(crate) fn finish(mut self, base: u32) -> Option<OpKey> {
         // The ids' relative order, and which one is the "no operation" id 0.
         let mut order: Vec<usize> = (0..self.ids.len()).collect();
-        order.sort_unstable_by_key(|&i| self.ids[i]);
+        order.sort_shared_by_key(|&i| self.ids[i]);
         for i in order {
             let id = self.ids[i];
             self.hash.word(((i as u64) << 1) | u64::from(id == 0));

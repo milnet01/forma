@@ -17,6 +17,7 @@ use crate::analytic::{
     SurfaceRef,
 };
 use crate::export::{push_fixed10_str, push_fixed8_str, push_usize_str};
+use crate::sorting::SharedSort;
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
 use smallvec::SmallVec;
@@ -1949,7 +1950,7 @@ fn append_analytic_step_shell_inner(
                     bucket[j] = cur;
                 }
             } else {
-                bucket.sort_unstable_by_key(|e| e.v);
+                bucket.sort_shared_by_key(|e| e.v);
             }
         }
         b_start = b_end;
@@ -2926,7 +2927,7 @@ fn seam_free_surface_for_region(
     if angles.len() < 3 {
         return None;
     }
-    angles.sort_by(|a, b| a.total_cmp(b));
+    angles.sort_shared_by(|a, b| a.total_cmp(b));
     let mut max_gap = 0.0_f64;
     let mut gap_mid = 0.0_f64;
     for i in 0..angles.len() {

@@ -7,6 +7,7 @@
 //! surface projection for smooth organic/cast fillets without external dependencies.
 
 use crate::boolean::{main_color, merge_palettes, remap_material, BoolOp};
+use crate::sorting::SharedSort;
 use crate::bvh4::Bvh4;
 use crate::invariants::MeshInvariants;
 use crate::math::{Aabb, Vec3};
@@ -237,7 +238,7 @@ fn rasterize_inside_grid(
             if xs.len() < 2 {
                 continue;
             }
-            xs.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+            xs.sort_shared_by(|a, b| a.0.total_cmp(&b.0));
             let base = (iz * ny + iy) * nx;
             let mut winding = 0i32;
             for k in 0..(xs.len() - 1) {

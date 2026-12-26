@@ -536,7 +536,7 @@ pub fn solidify_mesh(
                 bucket[j] = cur;
             }
         } else {
-            bucket.sort_unstable_by_key(|&(v, _)| v);
+            bucket.sort_shared_by_key(|&(v, _)| v);
         }
         let mut i = 0;
         let len = bucket.len();

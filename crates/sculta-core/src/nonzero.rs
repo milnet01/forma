@@ -4,6 +4,7 @@
 //! (outlines counter-clockwise, holes clockwise).
 
 use std::collections::{HashMap, HashSet};
+use crate::sorting::SharedSort;
 
 type Pt = (f64, f64);
 type Key = (i64, i64);
@@ -35,7 +36,7 @@ pub(crate) fn untangle(contours: &[Vec<Pt>], eps: f64, steps: &mut u64) -> Optio
     // below are measured from the same lines they are tested against.
     let mut pieces: Vec<(Key, Key)> = Vec::new();
     for (&(a, b), mut c) in edges.iter().zip(cuts) {
-        c.sort_by(|x, y| x.0.total_cmp(&y.0));
+        c.sort_shared_by(|x, y| x.0.total_cmp(&y.0));
         let mut prev = snap(a);
         for k in c.into_iter().map(|(_, p)| snap(p)).chain([snap(b)]) {
             if k != prev {
@@ -192,7 +193,7 @@ fn find_cuts(edges: &[(Pt, Pt)], eps: f64, steps: &mut u64) -> Option<Cuts> {
         |e: &(Pt, Pt)| e.0 .1.max(e.1 .1),
     );
     let mut order: Vec<usize> = (0..n).collect();
-    order.sort_by(|&i, &j| x_lo(i).total_cmp(&x_lo(j)));
+    order.sort_shared_by(|&i, &j| x_lo(i).total_cmp(&x_lo(j)));
     let mut cuts: Cuts = vec![Vec::new(); n];
     // Real glyphs cross a handful of times; a crafted one could cross n^2 / 2 times.
     let max_cuts = 4 * n + 1_000;

@@ -4,6 +4,7 @@
 //! - `align_mesh` & `place_on_mesh`: relational placement eliminating manual offset arithmetic.
 
 use crate::analytic::{ortho_ref_dir, AnalyticSurface};
+use crate::sorting::SharedSort;
 use crate::bvh4::Bvh4;
 use crate::features::{cylinder_axial_span, group_cylinder_faces};
 use crate::math::{Aabb, Vec3};
@@ -1818,7 +1819,7 @@ pub fn section_z(mesh: &PolyMesh, z: f64) -> SectionReport {
             .enumerate()
             .map(|(idx, s)| (s.0 .0, idx))
             .collect();
-        by_x.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        by_x.sort_shared_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
         for start in 0..segs.len() {
             if used[start] {
                 continue;

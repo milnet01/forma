@@ -1,6 +1,7 @@
 //! Non-mutating soft-selection proximity weights for proportional mesh editing (#907).
 
 use crate::mesh::PolyMesh;
+use crate::sorting::SharedSort;
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
@@ -132,7 +133,7 @@ impl PolyMesh {
                     }
                 }
                 for nbrs in &mut adj {
-                    nbrs.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+                    nbrs.sort_shared_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
                     nbrs.dedup_by_key(|x| x.0);
                 }
 

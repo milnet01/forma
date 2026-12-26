@@ -2664,7 +2664,7 @@ impl Framebuffer {
         p1: [f32; 3],
         p2: [f32; 3],
         vp: (i32, i32, i32, i32),
-        mut shade: impl FnMut() -> [u8; 3],
+        shade: &mut dyn FnMut() -> [u8; 3],
     ) {
         let (p0, p1, p2, _) = order_verts(p0, p1, p2);
         let area = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p2[0] - p0[0]) * (p1[1] - p0[1]);
@@ -2788,7 +2788,7 @@ impl Framebuffer {
                                 basis.dz_dx,
                                 dz_dx4,
                                 &mut color,
-                                &mut shade,
+                                &mut *shade,
                             );
                         }
                     }
@@ -2846,7 +2846,7 @@ impl Framebuffer {
         p1: [f32; 3],
         p2: [f32; 3],
         vp: (i32, i32, i32, i32),
-        mut shade: impl FnMut(u8) -> [[f32; 3]; 3],
+        shade: &mut dyn FnMut(u8) -> [[f32; 3]; 3],
     ) {
         let (p0, p1, p2, rot) = order_verts(p0, p1, p2);
         let area = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p2[0] - p0[0]) * (p1[1] - p0[1]);
@@ -5234,7 +5234,7 @@ mod quad_pool {
                 let p2 = [q2[0] - ox_f, q2[1] - oy_f, q2[2]];
                 let flip = if back_facing { -1.0 } else { 1.0 };
                 if g.is_smooth() {
-                    fb.raster_tri_gouraud_lazy(None, p0, p1, p2, local_vp, |rot| {
+                    fb.raster_tri_gouraud_lazy(None, p0, p1, p2, local_vp, &mut |rot| {
                         let s = &shades[ti];
                         if g.uniform_base() {
                             let pbr = PbrMat::new(s.base[0], s.emissive, s.metallic, s.roughness);
@@ -5258,14 +5258,14 @@ mod quad_pool {
                         }
                     });
                 } else if g.uniform_base() {
-                    fb.raster_tri_lazy(p0, p1, p2, local_vp, || {
+                    fb.raster_tri_lazy(p0, p1, p2, local_vp, &mut || {
                         let s = &shades[ti];
                         let n = norm3(v3_f32(g.face_n * flip));
                         PbrMat::new(s.base[0], s.emissive, s.metallic, s.roughness)
                             .shade_u8(n, view_v, &rig)
                     });
                 } else {
-                    fb.raster_tri_gouraud_lazy(None, p0, p1, p2, local_vp, |rot| {
+                    fb.raster_tri_gouraud_lazy(None, p0, p1, p2, local_vp, &mut |rot| {
                         let s = &shades[ti];
                         let n = norm3(v3_f32(g.face_n * flip));
                         let col = |base: [f32; 3]| {
@@ -5948,7 +5948,7 @@ fn render_framebuffer(
                 // Back-to-front alpha-blended translucent pass (tested against opaque zbuf)
                 if !translucent_indices.is_empty() {
                     fb.mark_row_rect(ssao_vp.0, ssao_vp.1, ssao_vp.2, ssao_vp.3);
-                    translucent_indices.sort_unstable_by(|a, b| {
+                    translucent_indices.sort_shared_by(|a, b| {
                         // Keep each patch together even when several share a depth.
                         b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)).then_with(|| a.2.cmp(&b.2))
                     });
@@ -8727,7 +8727,7 @@ fn clip_edges_hlr(
             visible_out.push((a3, b3));
             continue;
         }
-        occluded.sort_unstable_by(|x, y| x.0.total_cmp(&y.0));
+        occluded.sort_shared_by(|x, y| x.0.total_cmp(&y.0));
         let mut cur = 0.0f64;
         let mut m_start = occluded[0].0;
         let mut m_end = occluded[0].1;
@@ -9529,7 +9529,7 @@ mod camera_tests {
         let mut fb_wide = Framebuffer::empty();
         fb_wide.reset_for_frame(32, 32, true, false, true);
         for &(p0, p1, p2, cols) in tris {
-            fb_fast.raster_tri_gouraud_lazy(None, p0, p1, p2, vp, |rot| {
+            fb_fast.raster_tri_gouraud_lazy(None, p0, p1, p2, vp, &mut |rot| {
                 rotate_rgb(cols[0], cols[1], cols[2], rot)
             });
             let (q0, q1, q2, rot) = order_verts(p0, p1, p2);
