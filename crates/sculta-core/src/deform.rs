@@ -300,23 +300,27 @@ pub fn solidify_mesh(
     // Compute angle-weighted vertex pseudonormals & even-thickness miter scale factor
     let nv = mesh.verts.len();
     let mut v_norm = vec![Vec3::ZERO; nv];
-    let mut v_face_normals: Vec<Vec<Vec3>> = vec![Vec::new(); nv];
+    let mut v_face_normals: Vec<SmallVec<[Vec3; 6]>> = vec![SmallVec::new(); nv];
+    let mut keep_normals: Vec<Vec3> = Vec::with_capacity(keep_faces.len());
 
     for &fi in &keep_faces {
         let f = &mesh.faces[fi];
         let fnrm = mesh.face_normal(fi);
+        keep_normals.push(fnrm);
         if fnrm.len_sq() < 1e-12 { continue; }
         let k = f.verts.len();
-        for ci in 0..k {
-            let vi = f.verts[ci];
-            let p = mesh.verts[vi];
-            let prev = mesh.verts[f.verts[(ci + k - 1) % k]];
-            let next = mesh.verts[f.verts[(ci + 1) % k]];
-            let e1 = (prev - p).normalized();
-            let e2 = (next - p).normalized();
-            let ang = e1.dot(e2).clamp(-1.0, 1.0).acos().max(1e-4);
-            v_norm[vi] += fnrm * ang;
-            v_face_normals[vi].push(fnrm);
+        if k >= 3 {
+            let mut e1 = (mesh.verts[f.verts[k - 1]] - mesh.verts[f.verts[0]]).normalized();
+            for ci in 0..k {
+                let vi = f.verts[ci];
+                let p = mesh.verts[vi];
+                let next = mesh.verts[f.verts[if ci + 1 < k { ci + 1 } else { 0 }]];
+                let e2 = (next - p).normalized();
+                let ang = e1.dot(e2).clamp(-1.0, 1.0).acos().max(1e-4);
+                v_norm[vi] += fnrm * ang;
+                v_face_normals[vi].push(fnrm);
+                e1 = -e2;
+            }
         }
     }
 
@@ -344,6 +348,8 @@ pub fn solidify_mesh(
     let inner_fac = (off - 1.0) * 0.5;
 
     let mut out = PolyMesh::new();
+    out.verts.reserve(nv * 2);
+    out.faces.reserve(keep_faces.len() * 2 + 16);
     out.materials = mesh.materials.clone();
     out.smooth_angle_deg = mesh.smooth_angle_deg;
     out.weighted_normals = mesh.weighted_normals;
@@ -385,12 +391,15 @@ pub fn solidify_mesh(
         }
     }
 
-    // Track directed boundary edges of the kept face set so we bridge the rim deterministically
-    let mut dir_count: std::collections::BTreeMap<(usize, usize), usize> =
-        std::collections::BTreeMap::new();
+    // Track directed boundary edges of the kept face set via O(V + E) counting buckets (zero BTreeMap).
+    let outer_tag = crate::mesh::Tag::from("outer");
+    let cavity_tag = crate::mesh::Tag::from("cavity");
+    let rim_tag = crate::mesh::Tag::from("rim");
+    let mut edge_counts = vec![0u32; nv];
+    let mut total_he = 0usize;
     let mut has_pinched_face = false;
     let mut turned_inside_out = false;
-    for &fi in &keep_faces {
+    for (kfi, &fi) in keep_faces.iter().enumerate() {
         let f = &mesh.faces[fi];
         let k = f.verts.len();
         // Outer shell face (original winding)
@@ -400,7 +409,7 @@ pub fn solidify_mesh(
             ov.push(outer_map[vi].expect("kept-face vertex mapped to outer shell"));
             iv.push(inner_map[vi].expect("kept-face vertex mapped to inner shell"));
         }
-        let ofi = out.add_face(ov, op_id, Some("outer"));
+        let ofi = out.add_face_with_tag(ov, op_id, Some(&outer_tag));
         out.faces[ofi].mat_id = f.mat_id;
         for t in &f.tags { out.faces[ofi].add_tag(t.clone()); }
         if let Some(sr) = f.surface {
@@ -416,7 +425,7 @@ pub fn solidify_mesh(
 
         // Inner shell face (reversed winding)
         iv.reverse();
-        let ifi = out.add_face(iv, op_id, Some("cavity"));
+        let ifi = out.add_face_with_tag(iv, op_id, Some(&cavity_tag));
         out.faces[ifi].mat_id = f.mat_id;
         if let Some(sr) = f.surface {
             let iid = if sr.same_sense {
@@ -430,7 +439,7 @@ pub fn solidify_mesh(
         }
 
         // Guard against excessive thickness folding/inverting outer or inner offset faces
-        let orig_n = mesh.face_normal(fi);
+        let orig_n = keep_normals[kfi];
         if orig_n.len_sq() > 1e-12 {
             let out_n = out.face_normal(ofi);
             let in_n = out.face_normal(ifi);
@@ -469,8 +478,9 @@ pub fn solidify_mesh(
 
         for ci in 0..k {
             let a = f.verts[ci];
-            let b = f.verts[(ci + 1) % k];
-            *dir_count.entry((a, b)).or_insert(0) += 1;
+            let b = f.verts[if ci + 1 < k { ci + 1 } else { 0 }];
+            edge_counts[a.min(b)] += 1;
+            total_he += 1;
 
             // A rim can fold past the axis without flipping a face normal or
             // producing a detectable intersection. Check before welding changes
@@ -486,16 +496,81 @@ pub fn solidify_mesh(
         }
     }
 
-    // Bridge every naked boundary half-edge (a -> b where (b -> a) is absent) with a rim quad
-    for (&(a, b), &cnt) in &dir_count {
-        if cnt == 1 && !dir_count.contains_key(&(b, a)) {
-            let oa = outer_map[a].expect("boundary vertex mapped to outer shell");
-            let ob = outer_map[b].expect("boundary vertex mapped to outer shell");
-            let ib = inner_map[b].expect("boundary vertex mapped to inner shell");
-            let ia = inner_map[a].expect("boundary vertex mapped to inner shell");
-            // Outer face uses (oa -> ob), inner reversed face uses (ib -> ia), so rim uses (ob -> oa -> ia -> ib)
-            out.add_face(smallvec![ob, oa, ia, ib], op_id, Some("rim"));
+    // Bridge every naked boundary half-edge (a -> b used once where b -> a is absent) in ascending (a, b) order.
+    let mut fill = vec![0u32; nv];
+    let mut acc = 0u32;
+    for u in 0..nv {
+        fill[u] = acc;
+        acc += edge_counts[u];
+    }
+    let mut grouped: Vec<(u32, u8)> = vec![(0, 0); total_he];
+    for &fi in &keep_faces {
+        let fv = &mesh.faces[fi].verts;
+        let k = fv.len();
+        for ci in 0..k {
+            let a = fv[ci];
+            let b = fv[if ci + 1 < k { ci + 1 } else { 0 }];
+            let (u, v, dir_bit) = if a <= b { (a, b, 1u8) } else { (b, a, 2u8) };
+            let pos = fill[u] as usize;
+            fill[u] = (pos + 1) as u32;
+            grouped[pos] = (v as u32, dir_bit);
         }
+    }
+    let mut rim_edges: Vec<(usize, usize)> = Vec::new();
+    let mut start = 0usize;
+    for (u, &end_u32) in fill.iter().enumerate() {
+        let end = end_u32 as usize;
+        let bucket = &mut grouped[start..end];
+        start = end;
+        if bucket.is_empty() {
+            continue;
+        }
+        if bucket.len() <= 16 {
+            for idx in 1..bucket.len() {
+                let cur = bucket[idx];
+                let mut j = idx;
+                while j > 0 && bucket[j - 1].0 > cur.0 {
+                    bucket[j] = bucket[j - 1];
+                    j -= 1;
+                }
+                bucket[j] = cur;
+            }
+        } else {
+            bucket.sort_unstable_by_key(|&(v, _)| v);
+        }
+        let mut i = 0;
+        let len = bucket.len();
+        while i < len {
+            let v = bucket[i].0 as usize;
+            let mut fwd = 0u32;
+            let mut rev = 0u32;
+            let mut j = i;
+            while j < len && bucket[j].0 as usize == v {
+                if bucket[j].1 == 1 {
+                    fwd += 1;
+                } else {
+                    rev += 1;
+                }
+                j += 1;
+            }
+            if u != v {
+                if fwd == 1 && rev == 0 {
+                    rim_edges.push((u, v));
+                } else if rev == 1 && fwd == 0 {
+                    rim_edges.push((v, u));
+                }
+            }
+            i = j;
+        }
+    }
+    rim_edges.sort_unstable();
+    for (a, b) in rim_edges {
+        let oa = outer_map[a].expect("boundary vertex mapped to outer shell");
+        let ob = outer_map[b].expect("boundary vertex mapped to outer shell");
+        let ib = inner_map[b].expect("boundary vertex mapped to inner shell");
+        let ia = inner_map[a].expect("boundary vertex mapped to inner shell");
+        // Outer face uses (oa -> ob), inner reversed face uses (ib -> ia), so rim uses (ob -> oa -> ia -> ib)
+        out.add_face_with_tag(smallvec![ob, oa, ia, ib], op_id, Some(&rim_tag));
     }
 
     if has_pinched_face {
@@ -504,10 +579,13 @@ pub fn solidify_mesh(
     }
 
     out.ensure_outward_winding();
-    if out.faces.len() <= 8_000 && crate::boolean::has_self_intersections(&out) {
-        return Err(format!(
-            "solidify thickness ({thickness}) produces a self-intersecting shell; reduce thickness"
-        ));
+    if out.faces.len() <= 8_000 {
+        if crate::boolean::has_self_intersections(&out) {
+            return Err(format!(
+                "solidify thickness ({thickness}) produces a self-intersecting shell; reduce thickness"
+            ));
+        }
+        out.add_certificates(true, false);
     }
     if turned_inside_out {
         return Err(format!(
@@ -973,6 +1051,8 @@ fn solidify_trimmed_z_caps(
     }
 
     let mut out = PolyMesh::new();
+    out.verts.reserve(nv * 2);
+    out.faces.reserve(keep_faces.len() * 2 + 16);
     out.materials = mesh.materials.clone();
     out.smooth_angle_deg = mesh.smooth_angle_deg;
     out.weighted_normals = mesh.weighted_normals;
@@ -1121,7 +1201,65 @@ fn restore_deformed_shell_winding(mesh: &mut PolyMesh, pre_shells: &[(Vec<usize>
     }
 }
 
-/// Non-linear Simple Deform modifiers (`bend`, `twist`, `taper`) matching Blender's SimpleDeform math.
+/// Linear affine shear along `axis`, displacing vertices along `dir` by `(coord(axis) - min_axis) * factor`.
+/// Keeps the `min_axis` face planted while leaning the part along `dir`, preserving volume and watertightness.
+pub fn deform_shear(
+    mesh: &PolyMesh,
+    axis: char,
+    dir: char,
+    factor: f64,
+    subdivs: usize,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    check_axis(axis)?;
+    check_axis(dir)?;
+    let ax = axis.to_ascii_lowercase();
+    let dr = dir.to_ascii_lowercase();
+    if ax == dr {
+        return Err(format!(
+            "deform('shear'): shear direction '{dir}' must differ from axis '{axis}'"
+        ));
+    }
+    if !factor.is_finite() {
+        return Err(format!(
+            "deform('shear'): factor must be finite (got {factor})"
+        ));
+    }
+    if mesh.faces.is_empty() {
+        return Err("deform: empty mesh".into());
+    }
+    let mut out = if subdivs > 0 {
+        subdivide_across_axis(mesh, axis, subdivs.clamp(2, 24), op_id)
+    } else {
+        let mut cloned = mesh.clone();
+        cloned.clear_surfaces();
+        cloned
+    };
+    let pre_shells = capture_shell_signs(&out);
+    let bb = out.aabb();
+    let min_t = match ax {
+        'x' => bb.min.x,
+        'y' => bb.min.y,
+        _ => bb.min.z,
+    };
+    for v in &mut out.verts {
+        let t = match ax {
+            'x' => v.x,
+            'y' => v.y,
+            _ => v.z,
+        };
+        let shift = (t - min_t) * factor;
+        match dr {
+            'x' => v.x += shift,
+            'y' => v.y += shift,
+            _ => v.z += shift,
+        }
+    }
+    restore_deformed_shell_winding(&mut out, &pre_shells);
+    Ok(out)
+}
+
+/// Non-linear Simple Deform modifiers (`bend`, `twist`, `taper`, `shear`) matching Blender's SimpleDeform math.
 pub fn deform_simple(
     mesh: &PolyMesh,
     mode: &str,
@@ -1131,6 +1269,13 @@ pub fn deform_simple(
     subdivs: usize,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
+    if mode.eq_ignore_ascii_case("shear") {
+        let default_dir = match axis.to_ascii_lowercase() {
+            'x' | 'y' => 'z',
+            _ => 'x',
+        };
+        return deform_shear(mesh, axis, default_dir, factor, subdivs, op_id);
+    }
     check_axis(axis)?;
     if mesh.faces.is_empty() {
         return Err("deform: empty mesh".into());
@@ -1220,7 +1365,7 @@ pub fn deform_simple(
                 }
             }
         }
-        other => return Err(format!("deform: unknown mode '{other}' (expected bend|twist|taper|curve|lattice)")),
+        other => return Err(format!("deform: unknown mode '{other}' (expected bend|twist|taper|shear|curve|lattice)")),
     }
 
     restore_deformed_shell_winding(&mut out, &pre_shells);

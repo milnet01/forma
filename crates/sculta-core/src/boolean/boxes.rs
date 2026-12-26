@@ -243,7 +243,7 @@ pub(super) fn combine(
     for index in uncut {
         keep_face(&mut out, &source[index], &verts, colors_for(index));
     }
-    split_touching_solids(&mut out);
+    split_touching_solids(&mut out, &super::NO_FROZEN);
     Some(out)
 }
 

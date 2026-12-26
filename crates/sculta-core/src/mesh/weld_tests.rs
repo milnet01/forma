@@ -78,6 +78,25 @@ fn padded(points: &[Vec3], before: usize, total: usize) -> Vec<Vec3> {
 }
 
 #[test]
+fn weld_order_matches_total_cmp_at_sign_and_payload_boundaries() {
+    let xs = [
+        f64::from_bits(0x7ff8_0000_0000_0002),
+        -0.0,
+        f64::NEG_INFINITY,
+        f64::from_bits(1),
+        f64::from_bits(0xfff8_0000_0000_0001),
+        0.0,
+        f64::from_bits(0x7ff8_0000_0000_0001),
+        -f64::from_bits(1),
+        f64::INFINITY,
+        f64::from_bits(0xfff8_0000_0000_0002),
+    ];
+    // Distinct y coordinates keep every position observable after welding.
+    let points: Vec<_> = xs.iter().enumerate().map(|(i, &x)| Vec3::new(x, i as f64, 0.0)).collect();
+    check(&points, 1e-6);
+}
+
+#[test]
 fn latest_representative_wins_not_nearest() {
     let points = [
         Vec3::new(0.0, -0.6, 0.0),
@@ -141,6 +160,28 @@ fn all_nine_neighbor_cells_preserve_candidates() {
             }
         }
     }
+}
+
+#[test]
+fn y_search_does_not_skip_matches_across_overlapping_x_groups() {
+    // Y restarts from zero in the next group, even when the X values compare equal.
+    for (x, next) in [(-0.0, 0.0), (8.0, 8.5), (8.0, 9.0)] {
+        let points = [
+            Vec3::new(-5.0, 0.0, 0.0),
+            Vec3::new(x, 0.0, 0.0),
+            Vec3::new(x, 100.0, 0.0),
+            Vec3::new(next, 0.0, 0.0),
+        ];
+        let (_, remap) = check(&points, 1.0);
+        assert_eq!(remap[1], remap[3]);
+    }
+}
+
+#[test]
+fn isolated_plane_respects_underflow_in_squared_distance() {
+    let points = [Vec3::ZERO, Vec3::new(0.0, 2e-200, 0.0)];
+    let (_, remap) = check(&points, 1e-200);
+    assert_eq!(remap[0], remap[1]);
 }
 
 #[test]
@@ -330,6 +371,23 @@ fn fixed_seed_plane_slab_volume_clusters_and_duplicates() {
         indexed_cases > 0,
         "differential corpus must exercise the index"
     );
+}
+
+#[test]
+fn cleanup_keeps_corner_attributes_aligned_after_multiple_collapses() {
+    let mut mesh = PolyMesh::new();
+    mesh.verts = vec![Vec3::ZERO, Vec3::X, Vec3::X + Vec3::Y, Vec3::Y];
+    let mut face = Face::new(vec![0, 0, 1, 1, 1, 2, 3, 3, 0], 17, 0);
+    face.uvs = (0..9).map(|i| [i as f32, 0.0]).collect();
+    face.colors = (0..9).map(|i| [i as f32 / 8.0; 4]).collect();
+    mesh.faces = vec![Face::new(vec![0, 0, 1], 16, 0), face];
+    mesh.weld_and_clean(1e-6);
+    assert_eq!(mesh.faces.len(), 1);
+    let kept = &mesh.faces[0];
+    assert_eq!(kept.lineage, 17);
+    assert_eq!(kept.verts.as_slice(), &[0, 2, 3, 1]);
+    assert_eq!(kept.uvs, [0, 2, 5, 6].map(|i| [i as f32, 0.0]));
+    assert_eq!(kept.colors, [0, 2, 5, 6].map(|i| [i as f32 / 8.0; 4]));
 }
 
 #[test]

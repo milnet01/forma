@@ -1,5 +1,6 @@
 //! sculta: Unix-composable headless 3D modeling CLI for AI agents.
 
+use sculta_core::render::{render_view_bytes, PreviewFormat};
 use sculta_core::{LintOptions, LintProfile, MeshInvariants, Scene, Unit};
 use sculta_lang::{
     eval_script_typed, spec_topic, Dialect, SPEC_COMPACT, SPEC_PIPE, SPEC_PIPE_GBNF,
@@ -26,22 +27,23 @@ pub(crate) fn write_stdout_line(line: &str) -> bool {
         }
     }
 }
-
 const SCRIPT_OPTIONS: &str = "[--dialect|-d pipe|compact] [--unit|-u UNIT] [--chord-tol LEN] [--strict|--no-strict] [--no-fs] [--allow-import-dir|--fs-root DIR] [--json] [--critique] [--profile general|mechanical|print] [--raw-box] [--contact-tolerance LEN] [--report-disjoint] [--scene] [--max-tris N] [--pivot origin|center|base] [--smooth DEG]";
 const PREVIEW_OPTIONS: &str =
     "[--size PX] [--view quad|front|back|right|left|top|iso] [--mode shaded|section|wire|scale] [--aa]";
 const DRAW_OPTIONS: &str = "[--callouts] [--fit SPEC]";
 
+const IMAGE: &str = if PreviewFormat::JPEG_ENABLED { "PNG|JPG|JPEG" } else { "PNG" };
+
 fn command_usage(cmd: &str) -> Option<String> {
     let options = match cmd {
         "eval" | "lint" => format!(
-            "{SCRIPT_OPTIONS} [--out|-o FILE] [--render PNG] [--draw SVG] {DRAW_OPTIONS} {PREVIEW_OPTIONS} [file|-]"
+            "{SCRIPT_OPTIONS} [--out|-o FILE] [--render {IMAGE}] [--draw SVG] {DRAW_OPTIONS} {PREVIEW_OPTIONS} [file|-]"
         ),
         "render" => format!(
-            "{SCRIPT_OPTIONS} (--out|-o|--render) PNG [--draw SVG] {DRAW_OPTIONS} [{PREVIEW_OPTIONS} | --camera FILE] [file|-]"
+            "{SCRIPT_OPTIONS} (--out|-o|--render) {IMAGE} [--draw SVG] {DRAW_OPTIONS} [{PREVIEW_OPTIONS} | --camera FILE] [file|-]"
         ),
         "draw" => format!(
-            "{SCRIPT_OPTIONS} (--out|-o|--draw) SVG {DRAW_OPTIONS} [--render PNG] {PREVIEW_OPTIONS} [file|-]"
+            "{SCRIPT_OPTIONS} (--out|-o|--draw) SVG {DRAW_OPTIONS} [--render {IMAGE}] {PREVIEW_OPTIONS} [file|-]"
         ),
         "inspect" => "[--unit|-u m|cm|mm|um|in|ft] [--yup|--no-yup] [--json] <file.(glb|gltf|obj|stl|3mf|ply|off|usda|usdz|dae|amf|x3d|wrl|fbx|vox|dxf|svg)>".into(),
         "convert" => "[--from FMT] [--to FMT] [--dialect|-d pipe|compact] [--from-unit UNIT] [--to-unit|--unit|-u UNIT] [--from-up auto|y|z] [--to-up auto|y|z] [--merge] [--repair] [--ascii|--binary] [--extrude DEPTH] [--section Z] [--voxel-res N] [--pivot origin|center|base] [--smooth DEG] [--size PX] [--view quad|front|back|right|left|top|iso] [--json] [--out|-o FILE]... <input> [output]".into(),
@@ -71,12 +73,12 @@ fn print_help() {
          KEY OPTIONS:\n\
            --scene               Export/render/draw ALL named parts together\n\
                                  (default without --scene exports ONLY the last-modified part)\n\
-           --out, -o FILE        Write a mesh or PNG. Repeat or separate paths with commas for eval and lint.\n\
-           --render PNG          Render studio preview PNG (combine with --scene for full assembly)\n\
+           --out, -o FILE        Write a mesh or {IMAGE}. Repeat or separate paths with commas for eval and lint.\n\
+           --render {IMAGE}          Render studio preview (combine with --scene for full assembly)\n\
            --view VIEW           Preview angle: quad|front|back|right|left|top|iso (default: quad)\n\
            --mode MODE           Preview mode: shaded|section|wire|scale (default: shaded)\n\
            --aa                  Enable 2x supersampled antialiasing on PNG previews\n\
-           --size PX             Preview PNG size in pixels (default: 512; max 16384, set SCULTA_MAX_RENDER_SIZE to change)\n\
+           --size PX             Preview image size in pixels (default: 512; max 16384, set SCULTA_MAX_RENDER_SIZE to change)\n\
            --camera FILE         Render one JSON camera frame (eye, target, up, width, height,\n\
                                  and ortho_height or fov_y_degrees)\n\
            --draw SVG            Emit 3-view orthographic blueprint SVG (combine with --scene for full assembly)\n\
@@ -791,7 +793,7 @@ fn main() {
             }
             "--render" => {
                 if option_value(&args, i).is_none() {
-                    eprintln!("ERR: --render requires PNG path");
+                    eprintln!("ERR: --render requires {IMAGE} path");
                     process::exit(2);
                 }
                 render_paths.push(PathBuf::from(&args[i + 1]));
@@ -859,12 +861,6 @@ fn main() {
                 if render_size == 0 {
                     eprintln!("ERR: invalid --size '0': expected positive integer");
                     process::exit(2);
-                }
-                if !(128..=2048).contains(&render_size) {
-                    eprintln!(
-                        "WARN: --size {render_size} clamped to {} (supported range 128..=2048)",
-                        render_size.clamp(128, 2048)
-                    );
                 }
                 i += 2;
             }
@@ -1047,8 +1043,13 @@ fn main() {
         process::exit(2);
     }
     if turntable_frames.is_none() {
-        for png in &render_paths {
-            require_extension(if is_render_cmd { "--out" } else { "--render" }, png, "png");
+        for path in &render_paths {
+            if PreviewFormat::from_path(path).is_none() {
+                let flag = if is_render_cmd { "--out" } else { "--render" };
+                let extra = if PreviewFormat::JPEG_ENABLED { " or a .jpg/.jpeg path" } else { "" };
+                eprintln!("ERR: {flag} expects a .png path{extra} (got '{}')", path.display());
+                process::exit(2);
+            }
         }
     }
     for draw_path in &draw_paths {
@@ -1182,10 +1183,7 @@ fn main() {
             // Reject an unsupported later format before replacing any earlier output.
             if out_paths.len() > 1 {
                 for out in &out_paths {
-                    if out
-                        .extension()
-                        .is_some_and(|e| e.eq_ignore_ascii_case("png"))
-                    {
+                    if PreviewFormat::from_path(out).is_some() {
                         continue; // CLI previews use the renderer, even for single parts.
                     }
                     if let Err(err) = sculta_core::export::validate_export_path(out, export_scene) {
@@ -1208,33 +1206,37 @@ fn main() {
                 render_paths.clear();
             }
             for out in out_paths.iter().chain(render_paths.iter()) {
-                if out
-                    .extension()
-                    .is_some_and(|e| e.eq_ignore_ascii_case("png"))
-                {
+                if let Some(format) = PreviewFormat::from_path(out) {
                     let preview_opts = sculta_core::render::PreviewOptions {
                         mode: render_mode,
                         aa: render_aa,
+                        unit_label: Some(scene.unit.symbol()),
                         ..Default::default()
                     };
                     let res = if let Some(ref path) = camera_path {
-                        camera::render(&scene, export_scene, path, out)
+                        let mesh = if export_scene { scene.scene_mesh_view() } else { scene.mesh_view(None) }
+                            .unwrap_or_else(|e| fail_output(format!("render failed: {e}")));
+                        camera::render(&mesh, path, format)
                     } else if export_scene {
-                        scene.render_preview_scene_view_with_options(
-                            out,
-                            render_size,
-                            &render_view,
-                            preview_opts,
-                        )
+                        scene
+                            .render_scene_preview(render_size, &render_view, preview_opts, format)
+                            .map_err(|e| e.to_string())
                     } else {
-                        scene.render_preview_view_with_options(
-                            out,
-                            None,
-                            render_size,
-                            &render_view,
-                            preview_opts,
-                        )
-                    };
+                        let mesh = scene
+                            .mesh_view(None)
+                            .unwrap_or_else(|e| fail_output(format!("render failed: {e}")));
+                        if format == PreviewFormat::Png {
+                            sculta_core::render::render_view_png_with_options(
+                                &mesh,
+                                render_size,
+                                &render_view,
+                                preview_opts,
+                            )
+                        } else {
+                            render_view_bytes(&mesh, render_size, &render_view, format)
+                        }
+                    }
+                    .and_then(|bytes| std::fs::write(out, bytes).map_err(|e| format!("write {}: {e}", out.display())));
                     if let Err(e) = res {
                         fail_output(format!("render failed: {e}"));
                     }
@@ -1348,20 +1350,5 @@ fn main() {
             }
             process::exit(1);
         }
-    }
-}
-
-/// Exit with a usage error unless `path` ends in `.{ext}` (any case): the render path always
-/// gets PNG bytes and the draw path always gets SVG, whatever the file is called.
-fn require_extension(flag: &str, path: &Path, ext: &str) {
-    if !path
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case(ext))
-    {
-        eprintln!(
-            "ERR: {flag} expects a .{ext} path (got '{}')",
-            path.display()
-        );
-        process::exit(2);
     }
 }

@@ -13,19 +13,23 @@ use crate::export_opts::{
 use crate::features::{extract_features, MeshFeatures};
 use crate::import::GlbImportWarnings;
 use crate::instancing::{GlbSceneOptions, SceneExportNode, Trs};
-use crate::invariants::{DisplayVolume, MeshInvariants};
+use crate::invariants::MeshInvariants;
 use crate::math::{Aabb, Vec3};
 use crate::mesh::{Pivot, PolyMesh};
 use crate::op_cache::{OpCache, OpKey, OpKeyBuilder, PartVerdict};
 use crate::ops;
 use crate::primitives;
 use crate::selector::{EdgeSelector, FaceSelector};
+use crate::render::{PreviewFormat, PreviewOptions};
 use crate::units::Unit;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 use thiserror::Error;
+
+mod preview;
 
 /// What to do about overlapping shells. Only `mirror`, `array` and `radial` take `union=`.
 const OVERLAP_HINT: &str =
@@ -95,13 +99,11 @@ impl CachedPart {
         overlap: Option<OverlapCheck>,
         self_ix: Option<OverlapCheck>,
     ) -> Self {
-        let checks = PartChecks::default();
-        if let Some(ov) = overlap {
-            let _ = checks.overlap.set(ov);
-        }
-        if let Some(si) = self_ix {
-            let _ = checks.self_ix.set(si);
-        }
+        let checks = PartChecks {
+            overlap: overlap.map_or_else(OnceLock::new, OnceLock::from),
+            self_ix: self_ix.map_or_else(OnceLock::new, OnceLock::from),
+            ..PartChecks::default()
+        };
         Self {
             mesh,
             inv,
@@ -134,6 +136,9 @@ impl CachedPart {
 
     fn self_ix_check(&self) -> OverlapCheck {
         *self.checks.self_ix.get_or_init(|| {
+            if self.certs.0 {
+                return OverlapCheck::Clear;
+            }
             crate::boolean::check_self_intersections(
                 &self.mesh,
                 crate::boolean::SELF_INTERSECTION_BUDGET,
@@ -158,7 +163,8 @@ struct ContactMesh<'a> {
     transform: Option<Trs>,
     bounds: Aabb,
     content: Option<u128>,
-    transformed: std::cell::OnceCell<PolyMesh>,
+    transformed: std::sync::OnceLock<PolyMesh>,
+    accel: std::sync::OnceLock<crate::spatial::ContactAccel>,
 }
 
 impl ContactMesh<'_> {
@@ -168,6 +174,38 @@ impl ContactMesh<'_> {
                 .transformed
                 .get_or_init(|| trs.transform_mesh(self.source)),
             None => self.source,
+        }
+    }
+
+    fn accel(&self) -> &crate::spatial::ContactAccel {
+        self.accel
+            .get_or_init(|| crate::spatial::ContactAccel::build(self.mesh(), self.bounds))
+    }
+}
+
+/// Lightweight copy-only invariant snapshot for `Scene::observe_with_snapshot`, avoiding deep
+/// `BTreeMap<String, usize>` tag cloning on every incremental script evaluation.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy)]
+pub struct PartObserveSnap {
+    pub volume: f64,
+    pub faces: usize,
+    pub verts: usize,
+    pub components: usize,
+    pub bbox_min: [f64; 3],
+    pub bbox_max: [f64; 3],
+}
+
+impl PartObserveSnap {
+    #[inline]
+    fn from_inv(inv: &MeshInvariants) -> Self {
+        Self {
+            volume: inv.volume,
+            faces: inv.faces,
+            verts: inv.verts,
+            components: inv.components,
+            bbox_min: inv.bbox_min,
+            bbox_max: inv.bbox_max,
         }
     }
 }
@@ -215,8 +253,9 @@ pub struct SceneLight {
     pub outer_cone_deg: f64,
 }
 
+#[doc(hidden)]
 #[derive(Debug, Clone)]
-struct SceneSnapshot {
+pub struct SceneSnapshot {
     boolean_approximate: bool,
     parts: BTreeMap<String, Arc<CachedPart>>,
     part_groups: BTreeMap<String, String>,
@@ -253,10 +292,16 @@ fn stored_meshes<'a>(
     parts.values().map(|p| &p.mesh).chain(protos.map(|inst| &inst.mesh))
 }
 
+enum ObservePrev<'a> {
+    None,
+    Snap(&'a [(String, PartObserveSnap)]),
+    Map(&'a BTreeMap<String, Arc<CachedPart>>),
+}
+
 #[derive(Debug, Clone, Default)]
 struct SceneHistory {
-    snapshots: BTreeMap<String, SceneSnapshot>,
-    undo_stack: Vec<SceneSnapshot>,
+    snapshots: BTreeMap<String, Arc<SceneSnapshot>>,
+    undo_stack: Vec<Arc<SceneSnapshot>>,
     /// Undo steps taken off the old end to fit the face budget. `commit_transaction` needs it to
     /// tell them from steps the script undid.
     trimmed_steps: usize,
@@ -266,7 +311,7 @@ struct SceneHistory {
 /// so in-script `undo()`, `rollback()`, and `checkpoint()` cannot corrupt error recovery.
 #[derive(Debug, Clone)]
 pub struct SceneTransaction {
-    pre_snapshot: SceneSnapshot,
+    pre_snapshot: Arc<SceneSnapshot>,
     pre_revision: u64,
     pre_warnings: Vec<String>,
     pre_notes: Vec<String>,
@@ -332,6 +377,9 @@ struct SceneMeta {
 #[derive(Debug, Clone)]
 pub struct Scene {
     parts: BTreeMap<String, Arc<CachedPart>>,
+    // Derived data stays out of checkpoints and undo history.
+    glb_cache: OnceLock<Arc<crate::export::SceneGlbCache>>,
+    preview_cache: OnceLock<Arc<preview::PreviewCache>>,
     instances: BTreeMap<String, Vec<SceneInstance>>,
     /// Live part names in assignment order, newest last.
     part_order: Vec<String>,
@@ -387,6 +435,8 @@ impl Scene {
     pub fn new() -> Self {
         Self {
             parts: BTreeMap::new(),
+            glb_cache: OnceLock::new(),
+            preview_cache: OnceLock::new(),
             instances: BTreeMap::new(),
             part_order: Vec::new(),
             meta: Box::new(SceneMeta::default()),
@@ -1181,7 +1231,7 @@ impl Scene {
         part_opt: Option<&str>,
         size: usize,
     ) -> Result<(), SceneError> {
-        let mesh = self.merged_mesh(part_opt)?;
+        let mesh = self.mesh_view(part_opt)?;
         crate::render::render_quad_png(&mesh, path, size).map_err(SceneError::OpFailed)
     }
 
@@ -1192,14 +1242,13 @@ impl Scene {
         size: usize,
         view: &str,
     ) -> Result<(), SceneError> {
-        let mesh = self.merged_mesh(part_opt)?;
+        let mesh = self.mesh_view(part_opt)?;
         crate::render::render_view_png(&mesh, path, size, view).map_err(SceneError::OpFailed)
     }
 
     /// Render a 2x2 studio quad preview PNG of ALL named parts in the scene combined.
     pub fn render_preview_scene(&self, path: &Path, size: usize) -> Result<(), SceneError> {
-        let mesh = self.merged_scene_mesh()?;
-        crate::render::render_quad_png(&mesh, path, size).map_err(SceneError::OpFailed)
+        self.render_preview_scene_view(path, size, "quad")
     }
 
     /// Render a named view (`quad|front|back|right|left|top|iso`) of ALL named parts in the scene combined.
@@ -1209,8 +1258,9 @@ impl Scene {
         size: usize,
         view: &str,
     ) -> Result<(), SceneError> {
-        let mesh = self.merged_scene_mesh()?;
-        crate::render::render_view_png(&mesh, path, size, view).map_err(SceneError::OpFailed)
+        let bytes = self.render_preview_scene_view_bytes(size, view)?;
+        std::fs::write(path, bytes)
+            .map_err(|e| SceneError::OpFailed(format!("create {}: {e}", path.display())))
     }
 
     /// Render a named view with explicit [`crate::render::RenderMode`] to a PNG file.
@@ -1329,14 +1379,13 @@ impl Scene {
         size: usize,
         view: &str,
     ) -> Result<Vec<u8>, SceneError> {
-        let mesh = self.merged_mesh(part_opt)?;
+        let mesh = self.mesh_view(part_opt)?;
         crate::render::render_view_png_bytes(&mesh, size, view).map_err(SceneError::OpFailed)
     }
 
     /// Render a 2x2 studio quad preview PNG of ALL named parts in the scene directly to in-memory bytes.
     pub fn render_preview_scene_bytes(&self, size: usize) -> Result<Vec<u8>, SceneError> {
-        let mesh = self.merged_scene_mesh()?;
-        crate::render::render_quad_png_bytes(&mesh, size).map_err(SceneError::OpFailed)
+        self.render_preview_scene_view_bytes(size, "quad")
     }
 
     /// Render a named view (`quad|front|back|right|left|top|iso`) of ALL named parts in the scene to PNG bytes.
@@ -1345,8 +1394,7 @@ impl Scene {
         size: usize,
         view: &str,
     ) -> Result<Vec<u8>, SceneError> {
-        let mesh = self.merged_scene_mesh()?;
-        crate::render::render_view_png_bytes(&mesh, size, view).map_err(SceneError::OpFailed)
+        self.render_scene_preview(size, view, PreviewOptions::default(), PreviewFormat::Png)
     }
 
     /// Export a vector PDF 1.4 blueprint of a single part (or last modified part) (#338).
@@ -1400,7 +1448,7 @@ impl Scene {
         part_opt: Option<&str>,
         opts: &crate::render::BlueprintOptions,
     ) -> Result<(), SceneError> {
-        let mesh = self.merged_mesh(part_opt)?;
+        let mesh = self.mesh_view(part_opt)?;
         let title = part_opt
             .or_else(|| self.last_part_name())
             .unwrap_or("sculta_part");
@@ -1422,7 +1470,7 @@ impl Scene {
         path: &Path,
         opts: &crate::render::BlueprintOptions,
     ) -> Result<(), SceneError> {
-        let mesh = self.merged_scene_mesh()?;
+        let mesh = self.scene_mesh_view()?;
         crate::render::write_blueprint_svg_with_options(
             &mesh,
             "sculta_scene",
@@ -1445,7 +1493,7 @@ impl Scene {
         &self,
         opts: &crate::render::BlueprintOptions,
     ) -> Result<String, SceneError> {
-        let mesh = self.merged_scene_mesh()?;
+        let mesh = self.scene_mesh_view()?;
         crate::render::render_blueprint_svg_string_with_options(
             &mesh,
             "sculta_scene",
@@ -1714,7 +1762,7 @@ impl Scene {
                 self.part_list_str(),
             ));
         }
-        let mesh = self.merged_scene_mesh()?;
+        let mesh = self.scene_mesh_view()?;
         self.export_mesh_bytes(&mesh, "glb")
             .map_err(SceneError::OpFailed)
     }
@@ -1788,6 +1836,7 @@ impl Scene {
             self.unit,
             opts,
             &self.group_transforms(),
+            Some(self.glb_cache.get_or_init(Arc::default)),
         )
         .map_err(SceneError::OpFailed)?;
         let extras: Vec<(&str, serde_json::Value)> = self
@@ -2009,7 +2058,7 @@ impl Scene {
                     .map_err(SceneError::OpFailed)
             }
             "stl" => {
-                let merged = self.merged_scene_mesh()?;
+                let merged = self.scene_mesh_view()?;
                 crate::export::write_stl_binary_bytes(&merged).map_err(SceneError::OpFailed)
             }
             "ply" => {
@@ -2255,19 +2304,28 @@ impl Scene {
         (total_omitted > 0).then_some((last, omitted, total_omitted))
     }
 
+    pub fn has_part(&self, name: &str) -> bool {
+        self.parts.contains_key(name)
+    }
+
+    pub fn try_get_part(&self, name: &str) -> Option<&Arc<PolyMesh>> {
+        self.parts.get(name).map(|e| &e.mesh)
+    }
+
     pub fn get_part(&self, name: &str) -> Result<&Arc<PolyMesh>, SceneError> {
+        Ok(&self.part_entry(name)?.mesh)
+    }
+
+    fn part_entry(&self, name: &str) -> Result<&CachedPart, SceneError> {
         self.parts
             .get(name)
-            .map(|entry| &entry.mesh)
+            .map(Arc::as_ref)
             .ok_or_else(|| SceneError::UnknownPart(name.to_string(), self.part_list_str()))
     }
 
     /// Return cached `MeshInvariants` for a named part without recomputing.
     pub fn get_invariants(&self, name: &str) -> Result<&MeshInvariants, SceneError> {
-        self.parts
-            .get(name)
-            .map(|entry| &entry.inv)
-            .ok_or_else(|| SceneError::UnknownPart(name.to_string(), self.part_list_str()))
+        Ok(&self.part_entry(name)?.inv)
     }
 
     /// Return `MeshInvariants` for a named part or lightweight instance node (`"s_0"`, #809).
@@ -2293,7 +2351,11 @@ impl Scene {
         map
     }
 
-    fn capture_snapshot(&self) -> SceneSnapshot {
+    fn capture_snapshot(&self) -> Arc<SceneSnapshot> {
+        Arc::new(self.capture_snapshot_raw(0))
+    }
+
+    fn capture_snapshot_raw(&self, saved_seq: u64) -> SceneSnapshot {
         SceneSnapshot {
             boolean_approximate: self.boolean_approximate,
             parts: self.parts.clone(),
@@ -2311,11 +2373,12 @@ impl Scene {
             chord_cap_exceeded: self.meta.chord_cap_exceeded,
             cameras: self.meta.cameras.clone(),
             lights: self.meta.lights.clone(),
-            saved_seq: 0,
+            saved_seq,
         }
     }
 
-    fn restore_snapshot(&mut self, snap: SceneSnapshot) {
+    fn restore_snapshot(&mut self, snap: Arc<SceneSnapshot>) {
+        let snap = Arc::unwrap_or_clone(snap);
         self.boolean_approximate = snap.boolean_approximate;
         self.parts = snap.parts;
         self.meta.part_groups = snap.part_groups;
@@ -2344,6 +2407,27 @@ impl Scene {
             Ok(val) => {
                 self.commit_transaction(tx);
                 Ok(val)
+            }
+            Err(err) => {
+                self.abort_transaction(tx);
+                Err(err)
+            }
+        }
+    }
+
+    /// Like [`Self::with_transaction`], also returning the pre-transaction snapshot for zero-copy
+    /// diff observation via [`Self::observe_with_pre_snapshot`].
+    #[doc(hidden)]
+    pub fn with_transaction_observe<T, E>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<T, E>,
+    ) -> Result<(T, Arc<SceneSnapshot>), E> {
+        let tx = self.begin_transaction();
+        let pre = Arc::clone(&tx.pre_snapshot);
+        match f(self) {
+            Ok(val) => {
+                self.commit_transaction(tx);
+                Ok((val, pre))
             }
             Err(err) => {
                 self.abort_transaction(tx);
@@ -2444,7 +2528,7 @@ impl Scene {
         if let Some(newest) = undo.last() {
             keep(newest, true);
         }
-        let mut saved: Vec<(&String, &SceneSnapshot)> = self.history.snapshots.iter().collect();
+        let mut saved: Vec<(&String, &Arc<SceneSnapshot>)> = self.history.snapshots.iter().collect();
         saved.sort_by_key(|(_, snap)| std::cmp::Reverse(snap.saved_seq));
         let mut old_tags: Vec<String> = Vec::new();
         for (i, (tag, snap)) in saved.into_iter().enumerate() {
@@ -2503,8 +2587,7 @@ impl Scene {
             .max()
             .unwrap_or(0)
             + 1;
-        let mut snap = self.capture_snapshot();
-        snap.saved_seq = next_seq;
+        let snap = Arc::new(self.capture_snapshot_raw(next_seq));
         self.history.snapshots.insert(name.to_string(), snap);
         self.trim_history();
     }
@@ -2772,6 +2855,27 @@ impl Scene {
         self.set_named_part(name.into(), mesh, known_certs, (None, None))
     }
 
+    /// Like [`Self::set_part_certified`], skipping both `MeshInvariants::clone` (its `BTreeMap` of
+    /// tags) when the caller doesn't need the returned invariants and redundant `geometry_fingerprint`
+    /// stamping when `certs_already_stamped` is true (e.g. fresh primitives / metadata-only pipes).
+    pub fn set_part_certified_stamped(
+        &mut self,
+        name: impl Into<String>,
+        mesh: PolyMesh,
+        known_certs: Option<(bool, bool)>,
+        certs_already_stamped: bool,
+    ) -> Result<(), SceneError> {
+        self.set_named_part_impl(
+            name.into(),
+            mesh,
+            known_certs,
+            (None, None),
+            certs_already_stamped,
+            false,
+        )
+        .map(|_| ())
+    }
+
     /// Like [`set_part_certified`], also seeding cached `(overlap, self_ix)` verdicts carried from
     /// an intersection-preserving transform such as translation, rotation, or uniform scale (#830).
     #[doc(hidden)]
@@ -2789,16 +2893,32 @@ impl Scene {
     fn set_named_part(
         &mut self,
         name: String,
-        mut mesh: PolyMesh,
+        mesh: PolyMesh,
         known_certs: Option<(bool, bool)>,
         known_checks: (Option<OverlapCheck>, Option<OverlapCheck>),
     ) -> Result<MeshInvariants, SceneError> {
+        let stamped = known_certs.is_none();
+        self.set_named_part_impl(name, mesh, known_certs, known_checks, stamped, true)
+            .map(|inv| inv.expect("clone_inv=true returns invariants"))
+    }
+
+    fn set_named_part_impl(
+        &mut self,
+        name: String,
+        mut mesh: PolyMesh,
+        known_certs: Option<(bool, bool)>,
+        known_checks: (Option<OverlapCheck>, Option<OverlapCheck>),
+        certs_already_stamped: bool,
+        clone_inv: bool,
+    ) -> Result<Option<MeshInvariants>, SceneError> {
         self.require_unperturbed_session()?;
-        if let Some(set) = self.instance_set_with_node(&name) {
-            return Err(SceneError::OpFailed(format!(
-                "part '{name}' has the name of a node of instance set '{set}'. \
-                 Pick another part name or another inst(..., name=)"
-            )));
+        if !self.instances.is_empty() {
+            if let Some(set) = self.instance_set_with_node(&name) {
+                return Err(SceneError::OpFailed(format!(
+                    "part '{name}' has the name of a node of instance set '{set}'. \
+                     Pick another part name or another inst(..., name=)"
+                )));
+            }
         }
         if self.max_faces_per_part > 0 && mesh.faces.len() > self.max_faces_per_part {
             return Err(SceneError::OpFailed(format!(
@@ -2819,7 +2939,7 @@ impl Scene {
             if let Some(&certs) = known.checks.mesh_certs.get() {
                 mesh.copy_certificates(certs);
             }
-            let inv = known.inv.clone();
+            let inv_out = clone_inv.then(|| known.inv.clone());
             self.insert_part(
                 name,
                 CachedPart {
@@ -2830,10 +2950,10 @@ impl Scene {
                     content: key.map(|k| k.hash()),
                 },
             );
-            return Ok(inv);
+            return Ok(inv_out);
         }
         let mut flipped = false;
-        let mut certs_stamped = known_certs.is_none();
+        let mut certs_stamped = certs_already_stamped || known_certs.is_none();
         // One fingerprint pass (or zero when `known_certs` is supplied) answers both certificates.
         let (mut si_ok, mut manifold_ok) = known_certs.unwrap_or_else(|| mesh.certificates());
         let mut inv = MeshInvariants::compute_known(&mesh, manifold_ok);
@@ -2873,11 +2993,16 @@ impl Scene {
             } else {
                 known_checks.0
             };
-            ((si_ok, manifold_ok), (ov, known_checks.1))
+            let si = if si_ok {
+                Some(OverlapCheck::Clear)
+            } else {
+                known_checks.1
+            };
+            ((si_ok, manifold_ok), (ov, si))
         };
         let mut entry = CachedPart::new(
             Arc::new(mesh),
-            inv.clone(),
+            inv,
             final_certs,
             cached_overlap,
             cached_self_ix,
@@ -2888,25 +3013,29 @@ impl Scene {
             let _ = entry.checks.mesh_certs.set(entry.mesh.raw_certificates());
             if let Some(mut cache) = self.lock_op_cache() {
                 let verdict = PartVerdict {
-                    inv: inv.clone(),
+                    inv: entry.inv.clone(),
                     certs: entry.certs,
                     checks: Arc::clone(&entry.checks),
                 };
                 cache.put_part(&key, verdict);
             }
         }
+        let inv_out = clone_inv.then(|| entry.inv.clone());
         self.insert_part(name, entry);
-        Ok(inv)
+        Ok(inv_out)
     }
 
     fn insert_part(&mut self, name: String, entry: CachedPart) {
-        if self.parts.contains_key(&name) {
+        if !self.meta.scalars.is_empty() {
+            self.meta.scalars.remove(&name);
+        }
+        if !self.meta.consumed_operands.is_empty() {
+            self.meta.consumed_operands.remove(&name);
+        }
+        if self.parts.insert(name.clone(), Arc::new(entry)).is_some() {
             self.part_order.retain(|part| part != &name);
         }
-        self.part_order.push(name.clone());
-        self.meta.scalars.remove(&name);
-        self.meta.consumed_operands.remove(&name);
-        self.parts.insert(name, Arc::new(entry));
+        self.part_order.push(name);
         self.revision += 1;
     }
 
@@ -3751,49 +3880,81 @@ impl Scene {
         self.set_reported_part(target, res, None, &events)
     }
 
-    /// Combine ALL named scene parts into a single `PolyMesh`, preserving every part's materials and colors.
-    pub fn merged_scene_mesh(&self) -> Result<PolyMesh, SceneError> {
+    /// Read all parts and instances in world space. A single untransformed
+    /// node can be borrowed. Appending a second node requires owned storage.
+    pub fn scene_mesh_view(&self) -> Result<Cow<'_, PolyMesh>, SceneError> {
         self.require_unperturbed_session()?;
-        if self.parts.is_empty() && self.instances.is_empty() {
-            return Err(SceneError::EmptyScene);
-        }
         self.check_placed_budget()?;
-        let mut out: Option<PolyMesh> = None;
-        for p in self.parts.values() {
-            match &mut out {
-                None => out = Some((*p.mesh).clone()),
-                Some(acc) => acc.append_mesh(&p.mesh),
+        let mut meshes = self.placed_nodes().map(|node| node.world_mesh());
+        let mut out = meshes.next().ok_or(SceneError::EmptyScene)?;
+        for mesh in meshes {
+            out.to_mut().append_mesh(&mesh);
+        }
+        Ok(out)
+    }
+
+    /// Combine all named parts and instances into an independent, editable mesh.
+    pub fn merged_scene_mesh(&self) -> Result<PolyMesh, SceneError> {
+        self.scene_mesh_view().map(Cow::into_owned)
+    }
+
+    /// Borrow the requested named part, resolve a lightweight instance node (`"s_0"`), or
+    /// borrow the last modified part. Scenes containing only instances fall back to their
+    /// combined world-space geometry.
+    pub fn mesh_view(&self, part: Option<&str>) -> Result<Cow<'_, PolyMesh>, SceneError> {
+        self.require_unperturbed_session()?;
+        if let Some(name) = part {
+            if let Some(entry) = self.parts.get(name) {
+                return Ok(Cow::Borrowed(&entry.mesh));
+            }
+            if let Some(mesh) = self.resolve_instance_mesh(name) {
+                return Ok(Cow::Owned(mesh));
+            }
+            return Err(SceneError::UnknownPart(
+                name.to_string(),
+                self.part_list_str(),
+            ));
+        }
+        match self.last_part_name().and_then(|name| self.parts.get(name)) {
+            Some(entry) => Ok(Cow::Borrowed(&entry.mesh)),
+            None => self.scene_mesh_view(),
+        }
+    }
+
+    /// Read the same geometry as [`Self::mesh_view`] and its matching checks.
+    /// Only named parts have cached invariants. Instances need world-space checks.
+    pub fn mesh_view_with_invariants(
+        &self,
+        part: Option<&str>,
+    ) -> Result<(Cow<'_, PolyMesh>, Cow<'_, MeshInvariants>), SceneError> {
+        self.require_unperturbed_session()?;
+        if let Some(name) = part {
+            if let Some(entry) = self.parts.get(name) {
+                return Ok((Cow::Borrowed(&entry.mesh), Cow::Borrowed(&entry.inv)));
+            }
+            if let Some(mesh) = self.resolve_instance_mesh(name) {
+                let inv = MeshInvariants::compute(&mesh);
+                return Ok((Cow::Owned(mesh), Cow::Owned(inv)));
+            }
+            return Err(SceneError::UnknownPart(
+                name.to_string(),
+                self.part_list_str(),
+            ));
+        }
+        match self.last_part_name().and_then(|name| self.parts.get(name)) {
+            Some(entry) => Ok((Cow::Borrowed(&entry.mesh), Cow::Borrowed(&entry.inv))),
+            None => {
+                let mesh = self.scene_mesh_view()?;
+                let inv = MeshInvariants::compute(&mesh);
+                Ok((mesh, Cow::Owned(inv)))
             }
         }
-        for inst_list in self.instances.values() {
-            for inst in inst_list {
-                let transformed = inst.trs.transform_mesh(&inst.mesh);
-                match &mut out {
-                    None => out = Some(transformed),
-                    Some(acc) => acc.append_mesh(&transformed),
-                }
-            }
-        }
-        out.ok_or(SceneError::EmptyScene)
     }
 
     /// Return the requested named part or lightweight instance node (`"s_0"`), or the last
     /// modified part (avoiding exporting leaked temp operands).
     pub fn merged_mesh(&self, part_opt: Option<&str>) -> Result<PolyMesh, SceneError> {
-        self.require_unperturbed_session()?;
-        if let Some(p) = part_opt {
-            if let Some(entry) = self.parts.get(p) {
-                return Ok((*entry.mesh).clone());
-            }
-            if let Some(mesh) = self.resolve_instance_mesh(p) {
-                return Ok(mesh);
-            }
-            return Err(SceneError::UnknownPart(p.to_string(), self.part_list_str()));
-        }
-        if let Some(entry) = self.last_part_name().and_then(|last| self.parts.get(last)) {
-            return Ok((*entry.mesh).clone());
-        }
-        self.merged_scene_mesh()
+        self.mesh_view(part_opt).map(Cow::into_owned)
     }
 
     pub fn export(
@@ -3834,10 +3995,42 @@ impl Scene {
             }
             return Ok(inv);
         }
-        let mesh = self.merged_scene_mesh()?;
+        let mesh = self.scene_mesh_view()?;
         export_mesh_with_options(&mesh, path, &self.glb_options(true))
             .map_err(SceneError::OpFailed)?;
         Ok(MeshInvariants::compute(&mesh))
+    }
+
+    /// Snapshot minimal per-part invariant metrics in sorted part-name order for
+    /// [`Self::observe_with_snapshot`] without cloning `MeshInvariants::tags`.
+    #[doc(hidden)]
+    pub fn observe_snapshot(&self) -> Vec<(String, PartObserveSnap)> {
+        self.parts
+            .iter()
+            .map(|(k, v)| (k.clone(), PartObserveSnap::from_inv(&v.inv)))
+            .collect()
+    }
+
+    /// Build a compact (~80-150 token) spatial & topological observation of the scene against a
+    /// pre-transaction [`SceneSnapshot`] without allocating an intermediate `observe_snapshot` vec.
+    #[doc(hidden)]
+    pub fn observe_with_pre_snapshot(
+        &self,
+        elapsed_ms: f64,
+        prev: &SceneSnapshot,
+    ) -> Observation {
+        self.observe_impl(elapsed_ms, ObservePrev::Map(&prev.parts))
+    }
+
+    /// Build a compact (~80-150 token) spatial & topological observation of the scene against a
+    /// lightweight [`Self::observe_snapshot`] diff baseline.
+    #[doc(hidden)]
+    pub fn observe_with_snapshot(
+        &self,
+        elapsed_ms: f64,
+        prev: &[(String, PartObserveSnap)],
+    ) -> Observation {
+        self.observe_impl(elapsed_ms, ObservePrev::Snap(prev))
     }
 
     /// Build a compact (~80-150 token) spatial & topological observation of the scene.
@@ -3846,6 +4039,21 @@ impl Scene {
         elapsed_ms: f64,
         prev: Option<&BTreeMap<String, MeshInvariants>>,
     ) -> Observation {
+        let owned_snap: Option<Vec<(String, PartObserveSnap)>> = prev.map(|pm| {
+            pm.iter()
+                .map(|(k, v)| (k.clone(), PartObserveSnap::from_inv(v)))
+                .collect()
+        });
+        let prev_mode = match owned_snap.as_deref() {
+            Some(s) => ObservePrev::Snap(s),
+            None => ObservePrev::None,
+        };
+        self.observe_impl(elapsed_ms, prev_mode)
+    }
+
+    fn observe_impl(&self, elapsed_ms: f64, prev: ObservePrev<'_>) -> Observation {
+        use std::fmt::Write as _;
+        let has_prev = !matches!(prev, ObservePrev::None);
         let mut invs = BTreeMap::new();
         let mut warnings = self.eval_warnings.clone();
         if self.boolean_approximate
@@ -3855,12 +4063,30 @@ impl Scene {
         {
             warnings.push(format!("{BOOLEAN_APPROXIMATE_CODE}: scene history includes a Boolean with a shifted tool. Individual affected parts are unknown."));
         }
-        let mut lines = vec![String::new()];
+        let mut body = String::with_capacity(self.parts.len().min(256) * 140 + 64);
 
         let mut all_manifold = true;
-        let collapse_unchanged = prev.is_some() && self.parts.len() > 1;
+        let collapse_unchanged = has_prev && self.parts.len() > 1;
         let mut unchanged_names: Vec<&str> = Vec::new();
         let mut has_open_surface = false;
+        // Both `self.parts` (`BTreeMap`) and `prev` are sorted by part name: merge in O(N),
+        // collecting any removed part names inline without a second O(N log N) `contains_key` pass.
+        let mut prev_cursor = 0usize;
+        let mut prev_map_iter = match prev {
+            ObservePrev::Map(m) => Some(m.iter().peekable()),
+            _ => None,
+        };
+        let mut removed_names: smallvec::SmallVec<[&str; 8]> = smallvec::SmallVec::new();
+        let mut diff = String::with_capacity(if has_prev {
+            self.parts.len().min(256) * 24
+        } else {
+            0
+        });
+        let push_diff_sep = |d: &mut String| {
+            if !d.is_empty() {
+                d.push_str("; ");
+            }
+        };
         for (name, entry) in &self.parts {
             let inv = &entry.inv;
             let mut part_has_issue = false;
@@ -3949,127 +4175,217 @@ impl Scene {
                     inv.degenerate_faces
                 ));
             }
-            let part_changed = match prev.and_then(|pm| pm.get(name)) {
-                None => true,
-                Some(old) => {
-                    observed_volume_delta(old.volume, inv.volume) != 0.0
-                        || inv.faces != old.faces
-                        || inv.verts != old.verts
-                        || inv.components != old.components
-                        || (0..3).any(|k| {
+            let (had_old, part_changed, dv, df, bbox_moved) = match prev {
+                ObservePrev::None => (false, true, 0.0, 0i64, false),
+                ObservePrev::Snap(ps) => {
+                    while prev_cursor < ps.len() && ps[prev_cursor].0.as_str() < name.as_str() {
+                        removed_names.push(ps[prev_cursor].0.as_str());
+                        prev_cursor += 1;
+                    }
+                    if prev_cursor < ps.len() && ps[prev_cursor].0.as_str() == name.as_str() {
+                        let old = ps[prev_cursor].1;
+                        prev_cursor += 1;
+                        let dv = observed_volume_delta(old.volume, inv.volume);
+                        let df = inv.faces as i64 - old.faces as i64;
+                        let bbox_moved = (0..3).any(|k| {
                             (inv.bbox_min[k] - old.bbox_min[k]).abs() > 1e-5
                                 || (inv.bbox_max[k] - old.bbox_max[k]).abs() > 1e-5
-                        })
+                        });
+                        let changed = dv != 0.0
+                            || df != 0
+                            || inv.verts != old.verts
+                            || inv.components != old.components
+                            || bbox_moved;
+                        (true, changed, dv, df, bbox_moved)
+                    } else {
+                        (false, true, 0.0, 0i64, false)
+                    }
+                }
+                ObservePrev::Map(_) => {
+                    if let Some(it) = prev_map_iter.as_mut() {
+                        while let Some(&(ok, _)) = it.peek() {
+                            if ok.as_str() < name.as_str() {
+                                removed_names.push(ok.as_str());
+                                it.next();
+                            } else {
+                                break;
+                            }
+                        }
+                        if let Some(&(ok, old_entry)) = it.peek() {
+                            if ok.as_str() == name.as_str() {
+                                let old_entry = Arc::clone(old_entry);
+                                it.next();
+                                if Arc::ptr_eq(&old_entry, entry) {
+                                    (true, false, 0.0, 0i64, false)
+                                } else {
+                                    let old = &old_entry.inv;
+                                    let dv = observed_volume_delta(old.volume, inv.volume);
+                                    let df = inv.faces as i64 - old.faces as i64;
+                                    let bbox_moved = (0..3).any(|k| {
+                                        (inv.bbox_min[k] - old.bbox_min[k]).abs() > 1e-5
+                                            || (inv.bbox_max[k] - old.bbox_max[k]).abs() > 1e-5
+                                    });
+                                    let changed = dv != 0.0
+                                        || df != 0
+                                        || inv.verts != old.verts
+                                        || inv.components != old.components
+                                        || bbox_moved;
+                                    (true, changed, dv, df, bbox_moved)
+                                }
+                            } else {
+                                (false, true, 0.0, 0i64, false)
+                            }
+                        } else {
+                            (false, true, 0.0, 0i64, false)
+                        }
+                    } else {
+                        (false, true, 0.0, 0i64, false)
+                    }
                 }
             };
+            if has_prev {
+                if had_old {
+                    if dv != 0.0 || df != 0 {
+                        push_diff_sep(&mut diff);
+                        diff.push_str(name);
+                        diff.push_str(": vol ");
+                        crate::invariants::push_display_volume_signed(&mut diff, dv);
+                        diff.push_str(" -> ");
+                        crate::invariants::push_display_volume(&mut diff, inv.volume);
+                        diff.push_str(" | F ");
+                        if df >= 0 {
+                            diff.push('+');
+                            crate::export::push_usize_str(&mut diff, df as usize);
+                        } else {
+                            diff.push('-');
+                            crate::export::push_usize_str(&mut diff, df.unsigned_abs() as usize);
+                        }
+                    } else if bbox_moved {
+                        push_diff_sep(&mut diff);
+                        diff.push_str(name);
+                        diff.push_str(": bbox=[");
+                        crate::export::push_fixed2_str(&mut diff, inv.bbox_min[0]);
+                        diff.push(',');
+                        crate::export::push_fixed2_str(&mut diff, inv.bbox_min[1]);
+                        diff.push(',');
+                        crate::export::push_fixed2_str(&mut diff, inv.bbox_min[2]);
+                        diff.push_str("]..[");
+                        crate::export::push_fixed2_str(&mut diff, inv.bbox_max[0]);
+                        diff.push(',');
+                        crate::export::push_fixed2_str(&mut diff, inv.bbox_max[1]);
+                        diff.push(',');
+                        crate::export::push_fixed2_str(&mut diff, inv.bbox_max[2]);
+                        diff.push(']');
+                    }
+                } else {
+                    push_diff_sep(&mut diff);
+                    diff.push('+');
+                    diff.push_str(name);
+                    diff.push_str(" (vol=");
+                    crate::invariants::push_display_volume(&mut diff, inv.volume);
+                    diff.push(')');
+                }
+            }
             if collapse_unchanged && !part_changed && !part_has_issue {
                 unchanged_names.push(name.as_str());
             } else {
-                lines.push(inv.summary_line(name));
+                body.push('\n');
+                inv.push_summary_line(&mut body, name);
             }
             invs.insert(name.clone(), inv.clone());
         }
+        match prev {
+            ObservePrev::None => {}
+            ObservePrev::Snap(ps) => {
+                for (old_name, _) in &ps[prev_cursor..] {
+                    removed_names.push(old_name.as_str());
+                }
+            }
+            ObservePrev::Map(_) => {
+                if let Some(it) = prev_map_iter {
+                    for (old_name, _) in it {
+                        removed_names.push(old_name.as_str());
+                    }
+                }
+            }
+        }
+        for old_name in removed_names {
+            push_diff_sep(&mut diff);
+            diff.push('-');
+            diff.push_str(old_name);
+        }
         if !unchanged_names.is_empty() {
             const MAX_LISTED: usize = 12;
-            let preview = if unchanged_names.len() <= MAX_LISTED {
-                unchanged_names.join(", ")
-            } else {
-                format!(
-                    "{}, +{} more",
-                    unchanged_names[..MAX_LISTED].join(", "),
-                    unchanged_names.len() - MAX_LISTED
-                )
-            };
-            lines.push(format!(
-                "unchanged({}): {} (all WT={})",
-                unchanged_names.len(),
-                preview,
-                if has_open_surface { "ok|open" } else { "ok" }
-            ));
+            body.push_str("\nunchanged(");
+            crate::export::push_usize_str(&mut body, unchanged_names.len());
+            body.push_str("): ");
+            let listed = unchanged_names.len().min(MAX_LISTED);
+            for (idx, &uname) in unchanged_names[..listed].iter().enumerate() {
+                if idx > 0 {
+                    body.push_str(", ");
+                }
+                body.push_str(uname);
+            }
+            if unchanged_names.len() > MAX_LISTED {
+                body.push_str(", +");
+                crate::export::push_usize_str(&mut body, unchanged_names.len() - MAX_LISTED);
+                body.push_str(" more");
+            }
+            body.push_str(if has_open_surface { " (all WT=ok|open)" } else { " (all WT=ok)" });
         }
 
         if !self.instances.is_empty() {
             let total_inst = self.total_instance_count();
-            let summary: Vec<String> = self
-                .instances
-                .iter()
-                .map(|(k, v)| {
-                    if let Some(g) = v.first().and_then(|e| e.group.as_deref()) {
-                        format!("{k} x{} [{g}]", v.len())
-                    } else {
-                        format!("{k} x{}", v.len())
-                    }
-                })
-                .collect();
-            lines.push(format!(
-                "instances: {} ({} proto{}: {})",
-                total_inst,
-                self.instances.len(),
-                if self.instances.len() == 1 { "" } else { "s" },
-                summary.join(", ")
-            ));
+            body.push_str("\ninstances: ");
+            crate::export::push_usize_str(&mut body, total_inst);
+            body.push_str(" (");
+            crate::export::push_usize_str(&mut body, self.instances.len());
+            body.push_str(if self.instances.len() == 1 {
+                " proto: "
+            } else {
+                " protos: "
+            });
+            for (idx, (k, v)) in self.instances.iter().enumerate() {
+                if idx > 0 {
+                    body.push_str(", ");
+                }
+                body.push_str(k);
+                body.push_str(" x");
+                crate::export::push_usize_str(&mut body, v.len());
+                if let Some(g) = v.first().and_then(|e| e.group.as_deref()) {
+                    body.push_str(" [");
+                    body.push_str(g);
+                    body.push(']');
+                }
+            }
+            body.push(')');
         }
 
         let status = if all_manifold { "OK" } else { "ERR" };
-        let inst_suffix = if self.instances.is_empty() {
-            String::new()
-        } else {
-            format!(" insts={}", self.total_instance_count())
-        };
-        lines[0] = if self.unit == Unit::default() {
-            format!(
-                "{status} [{elapsed_ms:.2}ms] parts={}{inst_suffix}",
-                self.parts.len()
-            )
-        } else {
-            format!(
-                "{status} [{elapsed_ms:.2}ms] parts={}{inst_suffix} unit={}",
-                self.parts.len(),
-                self.unit
-            )
-        };
-
-        let mut diff_parts = Vec::new();
-        if let Some(prev_map) = prev {
-            for (name, cur) in &invs {
-                if let Some(old) = prev_map.get(name) {
-                    let dv = observed_volume_delta(old.volume, cur.volume);
-                    let df = cur.faces as i64 - old.faces as i64;
-                    if dv != 0.0 || df != 0 {
-                        diff_parts.push(format!(
-                            "{name}: vol {:+} -> {} | F {df:+}",
-                            DisplayVolume(dv),
-                            DisplayVolume(cur.volume)
-                        ));
-                    } else if (0..3).any(|k| {
-                        (cur.bbox_min[k] - old.bbox_min[k]).abs() > 1e-5
-                            || (cur.bbox_max[k] - old.bbox_max[k]).abs() > 1e-5
-                    }) {
-                        diff_parts.push(format!(
-                            "{name}: bbox=[{:.2},{:.2},{:.2}]..[{:.2},{:.2},{:.2}]",
-                            cur.bbox_min[0],
-                            cur.bbox_min[1],
-                            cur.bbox_min[2],
-                            cur.bbox_max[0],
-                            cur.bbox_max[1],
-                            cur.bbox_max[2],
-                        ));
-                    }
-                } else {
-                    diff_parts.push(format!("+{name} (vol={})", DisplayVolume(cur.volume)));
-                }
-            }
-            for old_name in prev_map.keys() {
-                if !invs.contains_key(old_name) {
-                    diff_parts.push(format!("-{old_name}"));
-                }
-            }
+        let mut text = String::with_capacity(64 + body.len() + diff.len());
+        text.push_str(status);
+        text.push_str(" [");
+        crate::export::push_fixed2_str(&mut text, elapsed_ms);
+        text.push_str("ms] parts=");
+        crate::export::push_usize_str(&mut text, self.parts.len());
+        if !self.instances.is_empty() {
+            text.push_str(" insts=");
+            crate::export::push_usize_str(&mut text, self.total_instance_count());
         }
-        let diff = diff_parts.join("; ");
+        if self.unit != Unit::default() {
+            let _ = write!(text, " unit={}", self.unit);
+        }
+        text.push_str(&body);
+        let prev_had_parts = match prev {
+            ObservePrev::None => false,
+            ObservePrev::Snap(ps) => !ps.is_empty(),
+            ObservePrev::Map(m) => !m.is_empty(),
+        };
         // With no earlier parts every part is new: the text diff would only repeat the part lines.
         // The `diff` field keeps it for JSON readers (CLI --json, sculta-server).
-        if !diff.is_empty() && prev.is_some_and(|p| !p.is_empty()) {
-            lines.push(format!("diff: {diff}"));
+        if !diff.is_empty() && prev_had_parts {
+            text.push_str("\ndiff: ");
+            text.push_str(&diff);
         }
         let chord_features = self.compute_chord_feature_reports();
         let mut chord_ok = !self.meta.chord_cap_exceeded;
@@ -4083,13 +4399,21 @@ impl Scene {
             }
         }
         if !warnings.is_empty() {
-            lines.push(format!("WARN: {}", warnings.join(" | ")));
+            text.push_str("\nWARN: ");
+            for (idx, w) in warnings.iter().enumerate() {
+                if idx > 0 {
+                    text.push_str(" | ");
+                }
+                text.push_str(w);
+            }
         }
         for note in &self.query_notes {
-            lines.push(format!("query: {note}"));
+            text.push_str("\nquery: ");
+            text.push_str(note);
         }
         if let Some(sync) = self.sync_status(true) {
-            lines.push(sync);
+            text.push('\n');
+            text.push_str(&sync);
         }
 
         Observation {
@@ -4101,7 +4425,7 @@ impl Scene {
             warnings,
             sections: self.meta.section_reports.clone(),
             chord_features,
-            text: lines.join("\n"),
+            text,
         }
     }
 
@@ -4129,10 +4453,33 @@ impl Scene {
         Ok(lines.join("\n"))
     }
 
+    /// The contact check unpacks each turned or moved instance once and keeps it until the lint ends.
+    /// Returns how many of the leading `pairs` can be checked before that passes `max_total_faces`,
+    /// or `None` if all can.
+    fn pairs_within_unpack_budget(
+        &self,
+        entries: &[ContactMesh<'_>],
+        pairs: &[(usize, usize)],
+    ) -> Option<usize> {
+        if self.max_total_faces == 0 {
+            return None;
+        }
+        let mut unpacked = vec![false; entries.len()];
+        let mut unpacked_faces = 0usize;
+        pairs.iter().position(|&(ia, ib)| {
+            for i in [ia, ib] {
+                if entries[i].transform.is_some() && !std::mem::replace(&mut unpacked[i], true) {
+                    unpacked_faces = unpacked_faces.saturating_add(entries[i].source.faces.len());
+                }
+            }
+            unpacked_faces > self.max_total_faces
+        })
+    }
+
     /// Run deterministic Layer A geometric craftsmanship lint & pairwise assembly contact graph.
     pub fn lint(&self, opts: crate::invariants::LintOptions) -> crate::invariants::LintReport {
         use crate::invariants::{lint_part, LintFinding, LintReport, LintSeverity};
-        use crate::spatial::{classify_contact, ContactKind, PartContact};
+        use crate::spatial::{ContactKind, PartContact};
 
         let mut findings: Vec<LintFinding> = Vec::new();
         if self.boolean_approximate {
@@ -4260,6 +4607,7 @@ impl Scene {
                 },
                 content: part.content,
                 transformed: Default::default(),
+                accel: Default::default(),
             });
         }
         for instances in self.instances.values() {
@@ -4275,6 +4623,7 @@ impl Scene {
                     bounds: inst.trs.transform_aabb(local),
                     content: None,
                     transformed: Default::default(),
+                    accel: Default::default(),
                 });
             }
         }
@@ -4348,40 +4697,168 @@ impl Scene {
                 .then_with(|| entries[j1].name.cmp(entries[j2].name))
         });
 
-        let mut contacts = Vec::new();
         let pair_count = candidate_pairs.len();
-        let mut unpacked_faces = 0usize;
-        let mut stopped_at = None;
-        for (checked, (ia, ib)) in candidate_pairs.into_iter().enumerate() {
+        let stopped_at = self.pairs_within_unpack_budget(&entries, &candidate_pairs);
+        if let Some(checked) = stopped_at {
+            candidate_pairs.truncate(checked);
+        }
+        let has_op_cache = self.op_cache.is_some();
+        let pair_key = |ia: usize, ib: usize| {
+            entries[ia]
+                .content
+                .zip(entries[ib].content)
+                .map(|(ka, kb)| {
+                    let tolerance = opts.contact_tolerance.map(f64::to_bits);
+                    (ka, kb, opts.grazing_ratio.to_bits(), tolerance)
+                })
+        };
+        let eval_pair = |ia: usize, ib: usize, exact_disjoint: bool| -> (ContactKind, f64) {
             let a = &entries[ia];
             let b = &entries[ib];
-            // Each instance is unpacked once and kept until the end of the lint.
-            for entry in [a, b] {
-                if entry.transform.is_some() && entry.transformed.get().is_none() {
-                    unpacked_faces = unpacked_faces.saturating_add(entry.source.faces.len());
-                }
+            // Fast AABB-only reject before lazily materializing per-part ContactAccel.
+            let bba = a.bounds;
+            let bbb = b.bounds;
+            if !bba.is_valid() || !bbb.is_valid() {
+                return (ContactKind::Disjoint, f64::INFINITY);
             }
-            if self.max_total_faces > 0 && unpacked_faces > self.max_total_faces {
-                stopped_at = Some(checked);
-                break;
-            }
-            let key = a.content.zip(b.content).map(|(ka, kb)| {
-                let tolerance = opts.contact_tolerance.map(f64::to_bits);
-                (ka, kb, opts.grazing_ratio.to_bits(), tolerance)
-            });
-            let known = key.and_then(|k| self.lock_op_cache()?.contact(&k));
-            let (kind, dist) = known.unwrap_or_else(|| {
-                let found = classify_contact(
+            let mut union_bb = bba;
+            union_bb.include(bbb.min);
+            union_bb.include(bbb.max);
+            let scale = union_bb.size().len().max(1e-9);
+            let grazing_max = opts
+                .contact_tolerance
+                .map_or(opts.grazing_ratio * scale, |t| t.max(1e-12));
+            let dx = (bba.min.x - bbb.max.x).max(bbb.min.x - bba.max.x).max(0.0);
+            let dy = (bba.min.y - bbb.max.y).max(bbb.min.y - bba.max.y).max(0.0);
+            let dz = (bba.min.z - bbb.max.z).max(bbb.min.z - bba.max.z).max(0.0);
+            let bb_d2 = dx * dx + dy * dy + dz * dz;
+            if bb_d2 > grazing_max * grazing_max {
+                (ContactKind::Disjoint, bb_d2.sqrt())
+            } else {
+                crate::spatial::classify_contact_with_accel(
                     a.mesh(),
+                    a.accel(),
                     b.mesh(),
+                    b.accel(),
                     opts.grazing_ratio,
                     opts.contact_tolerance,
-                );
-                if let Some((k, mut cache)) = key.zip(self.lock_op_cache()) {
+                    exact_disjoint,
+                )
+            }
+        };
+
+        let mut pair_results: Vec<Option<(ContactKind, f64)>> =
+            vec![None; candidate_pairs.len()];
+        let mut miss_indices: Vec<usize> = Vec::new();
+        if has_op_cache {
+            let cache = self.lock_op_cache();
+            for (idx, &(ia, ib)) in candidate_pairs.iter().enumerate() {
+                if let Some(found) = pair_key(ia, ib).and_then(|k| cache.as_ref()?.contact(&k)) {
+                    pair_results[idx] = Some(found);
+                } else {
+                    miss_indices.push(idx);
+                }
+            }
+        } else {
+            miss_indices.extend(0..candidate_pairs.len());
+        }
+
+        let miss_results: Vec<(ContactKind, f64)> = {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let n_miss = miss_indices.len();
+                let n_threads = if n_miss >= 4 {
+                    std::thread::available_parallelism()
+                        .map_or(1, usize::from)
+                        .min(4)
+                        .min(n_miss)
+                } else {
+                    1
+                };
+                if n_threads > 1 {
+                    let next_idx = std::sync::atomic::AtomicUsize::new(0);
+                    let pairs_ref = &candidate_pairs;
+                    let miss_ref = &miss_indices;
+                    let eval_ref = &eval_pair;
+                    let mut per_thread: Vec<Vec<(usize, ContactKind, f64)>> =
+                        vec![Vec::new(); n_threads];
+                    std::thread::scope(|s| {
+                        for slot in &mut per_thread {
+                            s.spawn(|| {
+                                loop {
+                                    let pos = next_idx
+                                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                    if pos >= n_miss {
+                                        break;
+                                    }
+                                    let (ia, ib) = pairs_ref[miss_ref[pos]];
+                                    let exact = opts.report_disjoint
+                                        || (has_op_cache
+                                            && entries[ia].content.is_some()
+                                            && entries[ib].content.is_some());
+                                    let (kind, dist) = eval_ref(ia, ib, exact);
+                                    slot.push((pos, kind, dist));
+                                }
+                            });
+                        }
+                    });
+                    let mut ordered = vec![(ContactKind::Disjoint, f64::INFINITY); n_miss];
+                    for batch in per_thread {
+                        for (pos, kind, dist) in batch {
+                            ordered[pos] = (kind, dist);
+                        }
+                    }
+                    ordered
+                } else {
+                    miss_indices
+                        .iter()
+                        .map(|&idx| {
+                            let (ia, ib) = candidate_pairs[idx];
+                            let exact = opts.report_disjoint
+                                || (has_op_cache
+                                    && entries[ia].content.is_some()
+                                    && entries[ib].content.is_some());
+                            eval_pair(ia, ib, exact)
+                        })
+                        .collect()
+                }
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                miss_indices
+                    .iter()
+                    .map(|&idx| {
+                        let (ia, ib) = candidate_pairs[idx];
+                        let exact = opts.report_disjoint
+                            || (has_op_cache
+                                && entries[ia].content.is_some()
+                                && entries[ib].content.is_some());
+                        eval_pair(ia, ib, exact)
+                    })
+                    .collect()
+            }
+        };
+
+        if has_op_cache {
+            let mut cache = self.lock_op_cache();
+            for (&idx, &found) in miss_indices.iter().zip(&miss_results) {
+                pair_results[idx] = Some(found);
+                let (ia, ib) = candidate_pairs[idx];
+                if let (Some(k), Some(cache)) = (pair_key(ia, ib), cache.as_mut()) {
                     cache.put_contact(k, found);
                 }
-                found
-            });
+            }
+        } else {
+            for (&idx, &found) in miss_indices.iter().zip(&miss_results) {
+                pair_results[idx] = Some(found);
+            }
+        }
+
+        let mut contacts = Vec::new();
+        for (&(ia, ib), res) in candidate_pairs.iter().zip(&pair_results) {
+            let (kind, dist) = res.expect("all candidate pairs evaluated");
+            let a = &entries[ia];
+            let b = &entries[ib];
             if kind != ContactKind::Disjoint || opts.report_disjoint {
                 contacts.push(PartContact {
                     a: a.name.into(),
@@ -4475,6 +4952,91 @@ impl Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn incremental_glb_matches_cold_export_after_edits_and_rollback() {
+        let mut scene = Scene::new();
+        scene.add_box("a", 2.0, 3.0, 4.0, Vec3::ZERO).unwrap();
+        scene.add_box("b", 2.0, 3.0, 4.0, Vec3::new(5.0, 0.0, 0.0)).unwrap();
+        scene.checkpoint("start");
+        let original = scene.export_scene_glb_bytes(true).unwrap();
+        assert_eq!(scene.export_scene_glb_bytes(true).unwrap(), original);
+
+        let compare = |s: &Scene, yup| {
+            let mut cold = s.clone();
+            cold.glb_cache = OnceLock::new();
+            let bytes = s.export_scene_glb_bytes(yup).unwrap();
+            assert_eq!(bytes, cold.export_scene_glb_bytes(yup).unwrap());
+            bytes
+        };
+        // Two initially shared shapes become distinct, then the first
+        // prototype disappears. Neither names nor prototype slots are stable.
+        scene.add_box("b", 1.0, 3.0, 4.0, Vec3::new(5.0, 0.0, 0.0)).unwrap();
+        assert_ne!(compare(&scene, true), original);
+        scene.remove_part("a").unwrap();
+        compare(&scene, true);
+        scene.set_part_group("b", "assembly").unwrap();
+        compare(&scene, true);
+        compare(&scene, false);
+        scene.unit = Unit::Millimeter;
+        compare(&scene, false);
+        scene.export_settings.pivot = Pivot::Base;
+        scene.export_settings.smooth_deg = Some(120.0);
+        compare(&scene, false);
+        scene.rollback("start").unwrap();
+        assert_eq!(compare(&scene, true), original);
+    }
+
+    #[test]
+    fn mesh_views_follow_selection_and_rollback_without_copying_parts() {
+        let mut scene = Scene::new();
+        assert!(matches!(scene.mesh_view(None), Err(SceneError::EmptyScene)));
+        scene.add_box("a", 1.0, 1.0, 1.0, Vec3::ZERO).unwrap();
+        assert!(matches!(scene.scene_mesh_view().unwrap(), Cow::Borrowed(_)));
+        scene.checkpoint("one");
+        scene.add_box("b", 2.0, 2.0, 2.0, Vec3::new(5.0, 0.0, 0.0)).unwrap();
+        for (part, name) in [(Some("a"), "a"), (None, "b")] {
+            let (mesh, inv) = scene.mesh_view_with_invariants(part).unwrap();
+            assert!(std::ptr::eq(mesh.as_ref(), scene.get_part(name).unwrap().as_ref()));
+            assert!(std::ptr::eq(inv.as_ref(), scene.get_invariants(name).unwrap()));
+            assert_eq!(inv.volume, MeshInvariants::compute(&mesh).volume);
+        }
+        assert!(matches!(scene.scene_mesh_view().unwrap(), Cow::Owned(_)));
+        let mut copy = scene.merged_mesh(None).unwrap();
+        copy.verts.clear();
+        assert_eq!(scene.mesh_view(None).unwrap().verts.len(), 8);
+        scene.rollback("one").unwrap();
+        assert_eq!(scene.mesh_view_with_invariants(None).unwrap().1.volume, 1.0);
+        assert!(matches!(scene.mesh_view(Some("b")), Err(SceneError::UnknownPart(..))));
+        scene.boolean_approximate = true;
+        scene.strict_manifold = true;
+        assert!(matches!(scene.mesh_view(Some("a")), Err(SceneError::InvariantViolation { .. })));
+        assert!(matches!(scene.mesh_view_with_invariants(None), Err(SceneError::InvariantViolation { .. })));
+        assert!(matches!(scene.scene_mesh_view(), Err(SceneError::InvariantViolation { .. })));
+    }
+
+    #[test]
+    fn instance_views_use_world_space_and_preserve_the_prototype() {
+        let mut scene = Scene::new();
+        let proto = primitives::make_box(2.0, 2.0, 2.0, 0);
+        scene.add_instances("a", proto.clone(), vec![Trs::IDENTITY], None).unwrap();
+        assert!(matches!(scene.mesh_view(None).unwrap(), Cow::Borrowed(_)));
+        let moved = Trs { translation: [5.0, 0.0, 0.0], scale: [-2.0, 1.0, 1.0], ..Trs::IDENTITY };
+        scene.add_instances("b", proto, vec![moved], None).unwrap();
+        {
+            let (mesh, inv) = scene.mesh_view_with_invariants(None).unwrap();
+            assert!(matches!(mesh, Cow::Owned(_)));
+            assert_eq!(inv.bbox_min, [-1.0; 3]);
+            assert_eq!(inv.bbox_max, [7.0, 1.0, 1.0]);
+            assert_eq!(inv.signed_volume, 24.0);
+        }
+        scene.remove_part("a").unwrap();
+        let (mesh, inv) = scene.mesh_view_with_invariants(None).unwrap();
+        assert!(matches!(mesh, Cow::Owned(_)));
+        assert_eq!(inv.signed_volume, 16.0);
+        assert_eq!(inv.bbox_min, [3.0, -1.0, -1.0]);
+        assert_eq!(scene.instances["b"][0].mesh.verts.len(), 8);
+    }
 
     #[test]
     fn lint_tells_a_sealed_void_from_an_inside_out_shell_outside_the_body() {
@@ -4671,6 +5233,159 @@ mod tests {
         ));
         assert!(s_evict.rollback("ckpt_00").is_ok());
         assert_eq!(s_evict.latest_checkpoint_tag(), Some("ckpt_63"));
+    }
+
+    #[test]
+    fn parallel_lint_contacts_are_deterministic_and_match_reference() {
+        let mut s = Scene::new();
+        // 8 overlapping/near/flush/disjoint curved parts -> >= 4 candidate pairs trigger parallel scope.
+        for i in 0..8 {
+            let mut m = primitives::make_sphere(0.5, 20, 14, (i + 1) as u32);
+            let x = match i {
+                0 => 0.0,
+                1 => 0.75,  // intersecting with 0
+                2 => 1.75,  // flush contact with 1 (dist=0)
+                3 => 2.755, // near gap with 2 (dist=0.005)
+                4 => 4.2,   // disjoint
+                5 => 4.95,  // intersecting with 4
+                6 => 5.955, // near gap with 5
+                _ => 7.5,   // disjoint
+            };
+            m.translate(Vec3::new(x, 0.0, 0.0));
+            s.set_part(format!("p{i}"), m).unwrap();
+        }
+        let r1 = s.lint(crate::invariants::LintOptions::default());
+        let r2 = s.lint(crate::invariants::LintOptions::default());
+        assert_eq!(
+            serde_json::to_vec(&r1).unwrap(),
+            serde_json::to_vec(&r2).unwrap(),
+            "parallel lint must be byte-identical across runs"
+        );
+        // Verify report_disjoint=true returns exact distances matching classify_contact.
+        let opts_all = crate::invariants::LintOptions {
+            report_disjoint: true,
+            ..Default::default()
+        };
+        let r_all = s.lint(opts_all);
+        assert_eq!(r_all.contacts.len(), 28);
+        for c in &r_all.contacts {
+            let ma = s.get_part(&c.a).unwrap();
+            let mb = s.get_part(&c.b).unwrap();
+            let (kind, dist) = crate::spatial::classify_contact(ma, mb, opts_all.grazing_ratio, None);
+            assert_eq!(c.kind, kind, "pair {}<->{}", c.a, c.b);
+            assert!((c.min_distance - dist).abs() <= 1e-12, "dist {}<->{}", c.a, c.b);
+        }
+    }
+
+    #[test]
+    fn cached_part_self_ix_check_uses_certified_fast_path_and_flags_bad_mesh() {
+        let mut s = Scene::new();
+        // Certified translated primitive in non-strict scene clears `self_ix_check()` via `certs.0`.
+        let mut cyl = primitives::make_cylinder(2.0, 5.0, 16, 1);
+        let certs = cyl.translate_certified(Vec3::new(4.0, 2.0, 2.5), Some((true, true)));
+        assert_eq!(certs, (true, true));
+        s.set_part_certified("ok_cyl", cyl, Some(certs)).unwrap();
+        let entry = s.parts.get("ok_cyl").unwrap();
+        assert_eq!(entry.certs, (true, true));
+        assert_eq!(entry.self_ix_check(), OverlapCheck::Clear);
+
+        // Uncertified self-intersecting bowtie must NOT be skipped by `certs.0`.
+        let mut bad = primitives::make_box(2.0, 2.0, 2.0, 2);
+        bad.verts[0].x += 3.0;
+        bad.verts[3].x += 3.0;
+        s.set_part("bad_box", bad).unwrap();
+        let bad_entry = s.parts.get("bad_box").unwrap();
+        assert!(!bad_entry.certs.0);
+        assert_eq!(bad_entry.self_ix_check(), OverlapCheck::Overlap);
+    }
+
+    #[test]
+    fn observe_with_snapshot_matches_observe_byte_for_byte() {
+        let mut s = Scene::new();
+        // 16 initial parts (>12 to exercise `+N more` unchanged truncation).
+        for i in 0..16 {
+            s.add_box(&format!("p{i:02}"), 2.0, 2.0, 2.0, Vec3::new(i as f64 * 4.0, 0.0, 0.0))
+                .unwrap();
+        }
+        let prev_map = s.invariants_map();
+        let prev_snap = s.observe_snapshot();
+
+        // Volume/face edit on p00, bbox-only move on p01, delete p02, add z_new.
+        s.add_box("p00", 2.0, 2.0, 5.0, Vec3::ZERO).unwrap();
+        s.add_box("p01", 2.0, 2.0, 2.0, Vec3::new(4.0, 3.0, 0.0)).unwrap();
+        s.remove_part("p02").unwrap();
+        s.add_cyl("z_new", 1.0, 4.0, 16, Vec3::new(0.0, 10.0, 0.0), 'z').unwrap();
+
+        let obs_ref = s.observe(1.23, Some(&prev_map));
+        let obs_snap = s.observe_with_snapshot(1.23, &prev_snap);
+        assert_eq!(obs_ref.ok, obs_snap.ok);
+        assert_eq!(obs_ref.diff, obs_snap.diff);
+        assert_eq!(obs_ref.warnings, obs_snap.warnings);
+        assert_eq!(obs_ref.text, obs_snap.text);
+        assert!(obs_snap.text.contains("unchanged(13):"));
+        assert!(obs_snap.text.contains("+1 more"));
+        assert!(obs_snap.diff.contains("-p02"));
+        assert!(obs_snap.diff.contains("+z_new"));
+        assert!(obs_snap.diff.contains("p01: bbox="));
+
+        // Verify `with_transaction_observe` + `observe_with_pre_snapshot` (including `Arc::ptr_eq`
+        // fast-path and `Arc<SceneSnapshot>` history undo/rollback) matches `observe` byte-for-byte.
+        let prev_map2 = s.invariants_map();
+        let (_, pre_arc) = s
+            .with_transaction_observe(|sc| -> Result<(), SceneError> {
+                // Shrink p03 (negative vol delta) and delete both a middle part (p04) and the last
+                // sorted part (z_new) to exercise both merge-loop skips and post-loop tail drain.
+                sc.add_box("p03", 1.0, 1.0, 1.0, Vec3::new(12.0, 0.0, 0.0))?;
+                sc.remove_part("p04")?;
+                sc.remove_part("z_new")?;
+                sc.add_box("w_added", 1.0, 1.0, 1.0, Vec3::new(0.0, -5.0, 0.0))?;
+                Ok(())
+            })
+            .unwrap();
+        let obs_ref2 = s.observe(2.5, Some(&prev_map2));
+        let obs_pre2 = s.observe_with_pre_snapshot(2.5, &pre_arc);
+        assert_eq!(obs_ref2.ok, obs_pre2.ok);
+        assert_eq!(obs_ref2.diff, obs_pre2.diff);
+        assert_eq!(obs_ref2.warnings, obs_pre2.warnings);
+        assert_eq!(obs_ref2.text, obs_pre2.text);
+        assert!(obs_pre2.diff.contains("-p04"));
+        assert!(obs_pre2.diff.contains("-z_new"));
+        assert!(obs_pre2.diff.contains("p03: vol -7.000 -> 1.000 | F +0"));
+        s.undo().unwrap();
+        assert!(s.has_part("p04"));
+        assert!(s.has_part("z_new"));
+        assert!(!s.has_part("w_added"));
+    }
+
+    #[test]
+    fn has_part_try_get_part_and_prepopulated_cached_part_cells() {
+        let mut s = Scene::new();
+        assert!(!s.has_part("missing"));
+        assert!(s.try_get_part("missing").is_none());
+        let b = primitives::make_box(2.0, 3.0, 4.0, 1);
+        s.set_part("box1", b).unwrap();
+        assert!(s.has_part("box1"));
+        assert!(s.try_get_part("box1").is_some());
+        assert!(!s.has_part("missing"));
+        assert!(s.try_get_part("missing").is_none());
+        let entry = s.parts.get("box1").unwrap();
+        assert_eq!(entry.overlap_check(), OverlapCheck::Clear);
+        assert_eq!(entry.self_ix_check(), OverlapCheck::Clear);
+
+        // `set_part_certified_stamped` preserves existing certificates without re-stamping and
+        // updates part order cleanly when replacing an existing part name.
+        let prev = s.observe_snapshot();
+        let cyl = primitives::make_cylinder(1.0, 4.0, 24, 2);
+        s.set_part_certified_stamped("cyl1", cyl, Some((true, true)), true)
+            .unwrap();
+        assert!(s.get_part("cyl1").unwrap().manifold_certified());
+        assert!(s.get_part("cyl1").unwrap().self_intersection_certified());
+        let obs = s.observe_with_snapshot(1.0, &prev);
+        assert!(obs.text.contains("+cyl1 (vol="), "obs: {}", obs.text);
+        let cyl2 = primitives::make_cylinder(1.5, 4.0, 24, 3);
+        s.set_part_certified_stamped("box1", cyl2, Some((true, true)), true)
+            .unwrap();
+        assert_eq!(s.part_order.last().map(String::as_str), Some("box1"));
     }
 
     #[test]

@@ -14,16 +14,48 @@ use sculta_core::op_cache::{OpKey, OpKeyBuilder};
 use sculta_core::selector::{EdgeSelector, FaceSelector};
 use sculta_core::{PolyMesh, Scene};
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::f64::consts::PI;
 
 #[derive(Default)]
-struct ArgNames {
-    pos: Vec<Option<String>>,
-    kw: HashMap<String, String>,
-}
+struct KwArgs(Vec<(String, Val)>);
 
-type ParsedCallArgs = (Vec<Val>, HashMap<String, Val>, ArgNames);
+impl KwArgs {
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+    #[inline]
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+    #[inline]
+    fn contains_key(&self, key: &str) -> bool {
+        self.0.iter().any(|(k, _)| k == key)
+    }
+    #[inline]
+    fn get(&self, key: &str) -> Option<&Val> {
+        self.0.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+    }
+    #[inline]
+    fn insert(&mut self, key: String, val: Val) {
+        self.0.push((key, val));
+    }
+    #[inline]
+    fn remove(&mut self, key: &str) -> Option<Val> {
+        let idx = self.0.iter().position(|(k, _)| k == key)?;
+        Some(self.0.swap_remove(idx).1)
+    }
+    #[inline]
+    fn keys(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(|(k, _)| k.as_str())
+    }
+    #[inline]
+    fn values(&self) -> impl Iterator<Item = &Val> {
+        self.0.iter().map(|(_, v)| v)
+    }
+}
 
 /// Lookup of a named argument that has aliases.
 trait NamedArgs {
@@ -31,11 +63,21 @@ trait NamedArgs {
     fn get_any(&self, names: &[&str]) -> Option<&Val>;
 }
 
-impl NamedArgs for HashMap<String, Val> {
+impl NamedArgs for KwArgs {
+    #[inline]
     fn get_any(&self, names: &[&str]) -> Option<&Val> {
         names.iter().find_map(|&name| self.get(name))
     }
 }
+
+#[derive(Default)]
+struct ArgNames {
+    pos: Vec<Option<String>>,
+    kw: HashMap<String, String>,
+}
+
+type ParsedCallArgs = (Vec<Val>, KwArgs, ArgNames);
+type TrackedPipeVal = (Val, Option<(bool, bool)>, CachedChecks, bool);
 
 #[derive(Debug, Clone, PartialEq)]
 enum Tok {
@@ -103,94 +145,96 @@ impl Tok {
 }
 
 fn tokenize(src: &str) -> Result<Vec<(Tok, usize)>, String> {
-    let mut out = Vec::new();
-    let chars: Vec<char> = src.chars().collect();
-    let mut i = 0;
+    let bytes = src.as_bytes();
+    let len = bytes.len();
+    let mut out = Vec::with_capacity(len / 4 + 8);
+    let mut i = 0usize;
     let mut line = 1usize;
     let mut depth = 0i32;
 
-    while i < chars.len() {
-        let c = chars[i];
-        if c == ' ' || c == '\t' || c == '\r' {
+    while i < len {
+        let b = bytes[i];
+        if b == b' ' || b == b'\t' || b == b'\r' {
             i += 1;
             continue;
         }
-        if c == '\\' {
-            if i + 1 < chars.len() && chars[i + 1] == '\n' {
+        if b == b'\\' {
+            if i + 1 < len && bytes[i + 1] == b'\n' {
                 i += 2;
                 line += 1;
                 continue;
             }
-            if i + 2 < chars.len() && chars[i + 1] == '\r' && chars[i + 2] == '\n' {
+            if i + 2 < len && bytes[i + 1] == b'\r' && bytes[i + 2] == b'\n' {
                 i += 3;
                 line += 1;
                 continue;
             }
         }
-        if c == '#' {
-            while i < chars.len() && chars[i] != '\n' {
+        if b == b'#' {
+            while i < len && bytes[i] != b'\n' {
                 i += 1;
             }
             continue;
         }
-        if c == '\n' {
+        if b == b'\n' {
             line += 1;
             i += 1;
             if depth == 0 {
                 // Consume the entire contiguous run of whitespace/newlines/comments in O(N) total
                 // time; if the next real character is '|', suppress the newline (multi-line pipe).
-                while i < chars.len() {
-                    if chars[i] == '\n' {
+                while i < len {
+                    let nb = bytes[i];
+                    if nb == b'\n' {
                         line += 1;
                         i += 1;
-                    } else if chars[i] == ' ' || chars[i] == '\t' || chars[i] == '\r' {
+                    } else if nb == b' ' || nb == b'\t' || nb == b'\r' {
                         i += 1;
-                    } else if chars[i] == '#' {
-                        while i < chars.len() && chars[i] != '\n' {
+                    } else if nb == b'#' {
+                        while i < len && bytes[i] != b'\n' {
                             i += 1;
                         }
                     } else {
                         break;
                     }
                 }
-                if i < chars.len() && chars[i] == '|' {
+                if i < len && bytes[i] == b'|' {
                     continue;
                 }
                 out.push((Tok::Newline, line));
             }
             continue;
         }
-        match c {
-            '(' => {
+        match b {
+            b'(' => {
                 depth += 1;
                 out.push((Tok::LParen, line));
                 i += 1;
             }
-            ')' => {
+            b')' => {
                 depth -= 1;
                 out.push((Tok::RParen, line));
                 i += 1;
             }
-            '[' => {
+            b'[' => {
                 depth += 1;
                 out.push((Tok::LBracket, line));
                 i += 1;
             }
-            ']' => {
+            b']' => {
                 depth -= 1;
                 out.push((Tok::RBracket, line));
                 i += 1;
             }
-            ',' => {
+            b',' => {
                 out.push((Tok::Comma, line));
                 i += 1;
             }
-            ':' if depth > 0 => {
+            b':' if depth > 0 => {
                 out.push((Tok::Colon, line));
                 i += 1;
             }
-            '=' => {
-                if i + 1 < chars.len() && chars[i + 1] == '=' {
+            b'=' => {
+                if i + 1 < len && bytes[i + 1] == b'=' {
                     out.push((Tok::EqEq, line));
                     i += 2;
                 } else {
@@ -198,18 +242,23 @@ fn tokenize(src: &str) -> Result<Vec<(Tok, usize)>, String> {
                     i += 1;
                 }
             }
-            '!' => {
-                if i + 1 < chars.len() && chars[i + 1] == '=' {
+            b'!' => {
+                if i + 1 < len && bytes[i + 1] == b'=' {
                     out.push((Tok::BangEq, line));
                     i += 2;
                 } else {
                     return Err(format!(
-                        "line {line}: unexpected character '!' (use '!=' for not-equal)"
+                        "line {line}: unexpected character '!' (use 'not' for negation or '!=' for inequality)"
                     ));
                 }
             }
-            '<' => {
-                if i + 1 < chars.len() && chars[i + 1] == '=' {
+            b'&' => {
+                return Err(format!(
+                    "line {line}: unexpected character '&' (use 'and' for logical AND)"
+                ));
+            }
+            b'<' => {
+                if i + 1 < len && bytes[i + 1] == b'=' {
                     out.push((Tok::Le, line));
                     i += 2;
                 } else {
@@ -217,8 +266,8 @@ fn tokenize(src: &str) -> Result<Vec<(Tok, usize)>, String> {
                     i += 1;
                 }
             }
-            '>' => {
-                if i + 1 < chars.len() && chars[i + 1] == '=' {
+            b'>' => {
+                if i + 1 < len && bytes[i + 1] == b'=' {
                     out.push((Tok::Ge, line));
                     i += 2;
                 } else {
@@ -226,16 +275,16 @@ fn tokenize(src: &str) -> Result<Vec<(Tok, usize)>, String> {
                     i += 1;
                 }
             }
-            '|' => {
+            b'|' => {
                 out.push((Tok::Pipe, line));
                 i += 1;
             }
-            '+' => {
+            b'+' => {
                 out.push((Tok::Plus, line));
                 i += 1;
             }
-            '-' => {
-                if i + 1 < chars.len() && chars[i + 1] == '>' {
+            b'-' => {
+                if i + 1 < len && bytes[i + 1] == b'>' {
                     out.push((Tok::Arrow, line));
                     i += 2;
                 } else {
@@ -243,8 +292,8 @@ fn tokenize(src: &str) -> Result<Vec<(Tok, usize)>, String> {
                     i += 1;
                 }
             }
-            '*' => {
-                if i + 1 < chars.len() && chars[i + 1] == '*' {
+            b'*' => {
+                if i + 1 < len && bytes[i + 1] == b'*' {
                     out.push((Tok::StarStar, line));
                     i += 2;
                 } else {
@@ -252,8 +301,8 @@ fn tokenize(src: &str) -> Result<Vec<(Tok, usize)>, String> {
                     i += 1;
                 }
             }
-            '/' => {
-                if i + 1 < chars.len() && chars[i + 1] == '/' {
+            b'/' => {
+                if i + 1 < len && bytes[i + 1] == b'/' {
                     if depth == 0 && matches!(out.last(), None | Some((Tok::Newline, _))) {
                         return Err(pipe_expr::line_comment_error(line));
                     }
@@ -264,11 +313,11 @@ fn tokenize(src: &str) -> Result<Vec<(Tok, usize)>, String> {
                     i += 1;
                 }
             }
-            '%' => {
+            b'%' => {
                 out.push((Tok::Percent, line));
                 i += 1;
             }
-            ':' if depth == 0 => {
+            b':' if depth == 0 => {
                 let start = out
                     .iter()
                     .rposition(|(t, _)| matches!(t, Tok::Newline))
@@ -280,46 +329,53 @@ fn tokenize(src: &str) -> Result<Vec<(Tok, usize)>, String> {
                 ) {
                     return Err(pipe_expr::statement_for_error(line));
                 }
+                if matches!(out.get(start), Some((Tok::Ident(kw), _)) if kw == "if")
+                    && !matches!(out.get(start + 1), Some((Tok::Eq, _)))
+                {
+                    return Err(pipe_expr::statement_if_error(line));
+                }
                 return Err(format!("line {line}: unexpected character ':'"));
             }
-            ';' => {
+            b';' => {
                 out.push((Tok::Newline, line));
                 i += 1;
             }
-            '"' | '\'' => {
-                let q = c;
+            b'"' | b'\'' => {
+                let q = b;
                 let start_line = line;
                 i += 1;
-                let mut s = String::new();
-                while i < chars.len() && chars[i] != q {
-                    if chars[i] == '\n' {
+                let str_start = i;
+                while i < len && bytes[i] != q {
+                    if bytes[i] == b'\n' {
                         line += 1;
                     }
-                    s.push(chars[i]);
                     i += 1;
                 }
-                if i >= chars.len() {
+                if i >= len {
                     return Err(format!("line {start_line}: unterminated string literal"));
                 }
+                let s = src[str_start..i].to_string();
                 i += 1;
                 out.push((Tok::Str(s), start_line));
             }
-            c if c.is_ascii_digit()
-                || (c == '.' && i + 1 < chars.len() && chars[i + 1].is_ascii_digit()) =>
-            {
+            b'0'..=b'9' => {
                 let start = i;
-                while i < chars.len()
-                    && (chars[i].is_ascii_digit()
-                        || chars[i] == '.'
-                        || chars[i] == 'e'
-                        || chars[i] == 'E'
-                        || ((chars[i] == '+' || chars[i] == '-')
+                while i < len {
+                    let nb = bytes[i];
+                    if nb.is_ascii_digit()
+                        || nb == b'.'
+                        || nb == b'e'
+                        || nb == b'E'
+                        || ((nb == b'+' || nb == b'-')
                             && i > start
-                            && (chars[i - 1] == 'e' || chars[i - 1] == 'E')))
-                {
-                    i += 1;
+                            && (bytes[i - 1] == b'e' || bytes[i - 1] == b'E'))
+                    {
+                        i += 1;
+                    } else {
+                        break;
+                    }
                 }
-                let s: String = chars[start..i].iter().collect();
+                let s = &src[start..i];
                 let v: f64 = s
                     .parse()
                     .map_err(|_| format!("line {line}: invalid number '{s}'"))?;
@@ -331,15 +387,48 @@ fn tokenize(src: &str) -> Result<Vec<(Tok, usize)>, String> {
                 }
                 out.push((Tok::Num(v), line));
             }
-            c if c.is_ascii_alphabetic() || c == '_' => {
+            b'.' if i + 1 < len && bytes[i + 1].is_ascii_digit() => {
                 let start = i;
-                while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                i += 1;
+                while i < len {
+                    let nb = bytes[i];
+                    if nb.is_ascii_digit()
+                        || nb == b'.'
+                        || nb == b'e'
+                        || nb == b'E'
+                        || ((nb == b'+' || nb == b'-')
+                            && i > start
+                            && (bytes[i - 1] == b'e' || bytes[i - 1] == b'E'))
+                    {
+                        i += 1;
+                    } else {
+                        break;
+                    }
+                }
+                let s = &src[start..i];
+                let v: f64 = s
+                    .parse()
+                    .map_err(|_| format!("line {line}: invalid number '{s}'"))?;
+                if !v.is_finite() {
+                    return Err(format!(
+                        "line {line}: non-finite number '{s}' (out of range)"
+                    ));
+                }
+                out.push((Tok::Num(v), line));
+            }
+            b'a'..=b'z' | b'A'..=b'Z' | b'_' => {
+                let start = i;
+                i += 1;
+                while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
                     i += 1;
                 }
-                let s: String = chars[start..i].iter().collect();
+                let s = src[start..i].to_string();
                 out.push((Tok::Ident(s), line));
             }
-            _ => return Err(format!("line {line}: unexpected character '{c}'")),
+            _ => {
+                let ch = src[i..].chars().next().unwrap_or('\u{FFFD}');
+                return Err(format!("line {line}: unexpected character '{ch}'"));
+            }
         }
     }
     out.push((Tok::Eof, line));
@@ -350,7 +439,6 @@ type CachedChecks = (
     Option<sculta_core::boolean::OverlapCheck>,
     Option<sculta_core::boolean::OverlapCheck>,
 );
-type PipeVal = (Val, Option<(bool, bool)>, CachedChecks);
 type CertifiedMesh = (PolyMesh, Option<(bool, bool)>, CachedChecks);
 
 #[derive(Clone)]
@@ -370,6 +458,9 @@ impl std::fmt::Debug for LambdaDef {
 #[derive(Debug, Clone)]
 pub(crate) enum Val {
     Num(f64),
+    /// Inline numeric 3-tuple `(x, y, z)` / `(r, g, b)` stored inside the existing 32-byte `Val`
+    /// footprint with zero heap allocation.
+    Num3([f64; 3]),
     Bool(bool),
     Str(String),
     /// A selector is string-like, but numeric errors should distinguish x from "x".
@@ -388,6 +479,13 @@ impl Val {
             Val::Num(n) => {
                 key.word(1);
                 key.word(n.to_bits());
+            }
+            Val::Num3([a, b, c]) => {
+                key.word(5 | (3u64 << 8));
+                for n in [a, b, c] {
+                    key.word(1);
+                    key.word(n.to_bits());
+                }
             }
             Val::Bool(b) => key.word(2 | u64::from(*b) << 8),
             Val::Str(s) => {
@@ -437,7 +535,9 @@ impl Val {
         }
     }
     fn as_pivot(&self, ctx: &str) -> Result<sculta_core::Pivot, String> {
-        if let Val::List(_) = self {
+        if let Val::Num3(arr) = *self {
+            Ok(sculta_core::Pivot::Point(arr))
+        } else if let Val::List(_) = self {
             let p = self.as_vec3(ctx)?;
             Ok(sculta_core::Pivot::Point([p.x, p.y, p.z]))
         } else {
@@ -453,6 +553,7 @@ impl Val {
     }
     fn as_vec3(&self, ctx: &str) -> Result<Vec3, String> {
         match self {
+            Val::Num3([x, y, z]) => Ok(Vec3::new(*x, *y, *z)),
             Val::List(v) if v.len() == 3 => Ok(Vec3::new(
                 v[0].as_num(ctx)?,
                 v[1].as_num(ctx)?,
@@ -463,6 +564,7 @@ impl Val {
     }
     fn as_rgba(&self, ctx: &str) -> Result<[f32; 4], String> {
         match self {
+            Val::Num3([r, g, b]) => Ok([*r as f32, *g as f32, *b as f32, 1.0]),
             Val::List(v) if v.len() == 3 => Ok([
                 v[0].as_num(ctx)? as f32,
                 v[1].as_num(ctx)? as f32,
@@ -482,12 +584,13 @@ impl Val {
     }
     fn as_vec3_list(&self, ctx: &str) -> Result<Vec<Vec3>, String> {
         match self {
+            Val::Num3([x, y, z]) => Ok(vec![Vec3::new(*x, *y, *z)]),
             // Three elements with no tuple among them can only be one point, so a wrong
             // element is reported as such, wherever it sits.
             Val::List(v)
                 if v.len() == 3
                     && (matches!(v[0], Val::Num(_))
-                        || !v.iter().any(|e| matches!(e, Val::List(_)))) =>
+                        || !v.iter().any(|e| matches!(e, Val::List(_) | Val::Num3(_)))) =>
             {
                 Ok(vec![self.as_vec3(ctx)?])
             }
@@ -569,6 +672,8 @@ impl Val {
                 (values, depth + 1)
             }
             Val::Str(s) | Val::BareAxis(s) => (1 + s.len() / 32, 0),
+            // A list of three numbers, stored inline.
+            Val::Num3(_) => (4, 1),
             Val::Num(_) | Val::Bool(_) | Val::Mesh(_) | Val::Lambda(_) => (1, 0),
         }
     }
@@ -669,7 +774,7 @@ fn orient_along_axis(m: &mut PolyMesh, axis: Option<&Val>, ctx: &str) -> Result<
             let got = match v {
                 Val::Num(n) => n.to_string(),
                 Val::Bool(b) => b.to_string(),
-                Val::List(_) => "a list".into(),
+                Val::List(_) | Val::Num3(_) => "a list".into(),
                 _ => "a mesh".into(),
             };
             return Err(format!("{ctx}: invalid axis: got {got}, not x, y or z (quote the axis if a variable or part has that name)"));
@@ -701,11 +806,51 @@ fn axis_letter(v: Option<&Val>, ctx: &str) -> Result<char, String> {
         // A bare x, y or z that names a variable or part arrives here as that value.
         Some(Val::Num(n)) => n.to_string(),
         Some(Val::Bool(b)) => b.to_string(),
-        Some(Val::List(_)) => "a list".to_string(),
+        Some(Val::List(_) | Val::Num3(_)) => "a list".to_string(),
         Some(Val::Mesh(_)) => "a mesh".to_string(),
         Some(Val::Lambda(_)) => "a function".to_string(),
     };
     Err(format!("{ctx}: invalid axis: got {got}, not x, y or z (quote the axis if a variable or part has that name)"))
+}
+
+/// The shear displacement direction for `deform("shear", ...)`: defaults to `x` for `axis=z`
+/// and `z` for `axis=x|y`; accepts `x|y|z`, `+x|+y|+z`, or `-x|-y|-z`.
+fn shear_dir(v: Option<&Val>, axis: char, ctx: &str) -> Result<(char, f64), String> {
+    let default_dir = match axis.to_ascii_lowercase() {
+        'x' | 'y' => 'z',
+        _ => 'x',
+    };
+    let got = match v {
+        None => return Ok((default_dir, 1.0)),
+        Some(Val::Str(s) | Val::BareAxis(s)) => {
+            let trimmed = s.trim();
+            let (sign, rest) = if let Some(r) = trimmed.strip_prefix('-') {
+                (-1.0, r)
+            } else if let Some(r) = trimmed.strip_prefix('+') {
+                (1.0, r)
+            } else {
+                (1.0, trimmed)
+            };
+            let ch = rest
+                .chars()
+                .next()
+                .ok_or_else(|| format!("{ctx}: invalid shear dir '{s}' (use x, y, z, -x, -y, -z)"))?;
+            if rest.len() != ch.len_utf8() || !matches!(ch.to_ascii_lowercase(), 'x' | 'y' | 'z') {
+                return Err(format!(
+                    "{ctx}: invalid shear dir '{s}' (use x, y, z, -x, -y, -z)"
+                ));
+            }
+            return Ok((ch.to_ascii_lowercase(), sign));
+        }
+        Some(Val::Num(n)) => n.to_string(),
+        Some(Val::Bool(b)) => b.to_string(),
+        Some(Val::List(_) | Val::Num3(_)) => "a list".to_string(),
+        Some(Val::Mesh(_)) => "a mesh".to_string(),
+        Some(Val::Lambda(_)) => "a function".to_string(),
+    };
+    Err(format!(
+        "{ctx}: invalid shear dir: got {got}, not x, y or z (quote the axis if a variable or part has that name)"
+    ))
 }
 
 /// Result of a new maths function: an error if not finite (as `sqrt`), and `0.0` for `-0.0`.
@@ -766,18 +911,14 @@ fn edit_distance(a: &str, b: &str) -> usize {
 }
 
 fn check_allowed_kwargs(
-    kw: &HashMap<String, Val>,
+    kw: &KwArgs,
     allowed: &[&str],
     ctx: &str,
 ) -> Result<(), String> {
     if kw.is_empty() {
         return Ok(());
     }
-    let mut unknown: Vec<&str> = kw
-        .keys()
-        .map(|k| k.as_str())
-        .filter(|k| !allowed.contains(k))
-        .collect();
+    let mut unknown: Vec<&str> = kw.keys().filter(|k| !allowed.contains(k)).collect();
     if unknown.is_empty() {
         return Ok(());
     }
@@ -1130,7 +1271,7 @@ fn check_positional_count(
 fn check_positional_slots(
     n: usize,
     slots: &[&str],
-    kw: &HashMap<String, Val>,
+    kw: &KwArgs,
     ctx: &str,
 ) -> Result<(), String> {
     if n > slots.len() {
@@ -1140,7 +1281,7 @@ fn check_positional_slots(
             slots.join(", ")
         ));
     }
-    match slots[..n].iter().find(|s| kw.contains_key(**s)) {
+    match slots[..n].iter().find(|s| kw.contains_key(s)) {
         Some(s) => Err(format!(
             "{ctx}: parameter '{s}' passed both positionally and by keyword (positional order: {})",
             slots.join(", ")
@@ -1345,6 +1486,13 @@ const RENDER_SCENE_NAMES: &[&str] = &[
 const RENDER_SCENE_HINT: &str = " (frame a preview with the native CLI `sculta render --camera frame.json --out preview.png scene.sculta`. \
      Add lights in a renderer such as Jolteon)";
 
+/// Tilt/slant/shear verbs can look like typos for unrelated names (`lean` -> `len`, `shear` -> `shell`).
+const LEAN_TRANSFORM_NAMES: &[&str] = &["lean", "tilt", "slant", "skew", "shear"];
+const LEAN_TRANSFORM_HINT: &str = " (use rot(rx, ry, rz) to tilt rigidly, or | deform(\"shear\", axis=z, angle=15, dir=x) / | deform(\"bend\", axis=z, angle=30) to slant or curve geometry)";
+
+/// Deform modes called directly as functions or pipe ops (`bend` -> `bevel` without a hint).
+const DEFORM_MODE_NAMES: &[&str] = &["bend", "twist", "taper"];
+
 /// " — did you mean 'x'?" for the closest known name, plus the full list of accepted names.
 fn unknown_name_hint(name: &str, known: &[&str]) -> String {
     // Meaning beats spelling: `cube` is one edit from `tube`, but it means `box`.
@@ -1356,6 +1504,10 @@ fn unknown_name_hint(name: &str, known: &[&str]) -> String {
     let lower = name.to_lowercase();
     let suggestion = if RENDER_SCENE_NAMES.contains(&lower.as_str()) {
         RENDER_SCENE_HINT.to_string()
+    } else if LEAN_TRANSFORM_NAMES.contains(&lower.as_str()) {
+        LEAN_TRANSFORM_HINT.to_string()
+    } else if DEFORM_MODE_NAMES.contains(&lower.as_str()) {
+        format!(" (use | deform(\"{lower}\", axis=z, ...); run inspect(topic=\"deform\") for options)")
     } else {
         let best = known.iter().map(|k| (edit_distance(&lower, k), *k)).min();
         match best {
@@ -1414,7 +1566,7 @@ fn is_bare_selector_kw(id: &str) -> bool {
 }
 
 /// The `holes=` list of extrude2d() and poly2d().
-fn holes_kw(kw: &HashMap<String, Val>, ctx: &str) -> Result<Vec<Vec<(f64, f64)>>, String> {
+fn holes_kw(kw: &KwArgs, ctx: &str) -> Result<Vec<Vec<(f64, f64)>>, String> {
     match kw.get("holes") {
         None => Ok(Vec::new()),
         Some(Val::List(items)) => items.iter().map(|h| h.as_vec2_list(ctx)).collect(),
@@ -1423,7 +1575,7 @@ fn holes_kw(kw: &HashMap<String, Val>, ctx: &str) -> Result<Vec<Vec<(f64, f64)>>
 }
 
 /// The `uv=` rectangle of card() and poly2d(); the whole picture when absent.
-fn uv_rect_kw(kw: &HashMap<String, Val>, ctx: &str) -> Result<sculta_core::flat::UvRect, String> {
+fn uv_rect_kw(kw: &KwArgs, ctx: &str) -> Result<sculta_core::flat::UvRect, String> {
     match kw.get("uv") {
         None => Ok(sculta_core::flat::FULL_UV),
         Some(Val::List(v)) if v.len() == 4 => {
@@ -1638,8 +1790,8 @@ fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
         "pivot" => &["mode", "at"],
         "solidify" => &["t", "thickness", "offset", "open_top"],
         "deform" => &[
-            "mode", "axis", "path", "corners", "angle", "factor", "subdivs", "amount", "amp",
-            "scale", "octaves", "seed",
+            "mode", "axis", "dir", "path", "corners", "angle", "factor", "subdivs", "amount",
+            "amp", "scale", "octaves", "seed",
         ],
         "unwrap" | "uv" => &["angle", "margin", "fn", "faces", "tag"],
         "tangents" => &["mode", "origin", "at", "axis"],
@@ -1744,7 +1896,10 @@ struct Parser<'a> {
     timer: crate::EvalTimer,
     scene: &'a mut Scene,
     vars: HashMap<String, Val>,
-    macros: HashMap<String, MacroDef>,
+    /// Lexical stack for macro parameters and list-comprehension loop variables, searched in
+    /// reverse before `vars` to avoid `HashMap` insert/remove churn per call.
+    locals: Vec<(String, Val)>,
+    macros: Vec<(String, Rc<MacroDef>)>,
     last_stmt_bare_selector: Option<(usize, String, String)>,
     current_target: Option<String>,
     pending_group: Option<(String, Option<sculta_core::Pivot>)>,
@@ -1754,6 +1909,14 @@ struct Parser<'a> {
     invariant_err: Option<crate::LangError>,
     /// First name-only assignment for each material in this evaluation.
     name_only_mats: HashMap<String, NameOnlyMaterial>,
+    /// Fresh `(si_ok, manifold_ok, already_stamped)` certificates for the mesh just returned by
+    /// `eval_call` / `eval_macro_call`, avoiding redundant `geometry_fingerprint()` passes across
+    /// `prim(...) | mat(...) | move(...)` pipelines.
+    last_fresh_certs: Option<(bool, bool, bool)>,
+    /// Reusable positional-argument buffers to avoid heap alloc/free on every function/pipe/macro call.
+    pos_pool: Vec<Vec<Val>>,
+    /// Reusable keyword-argument buffers to avoid heap alloc/free on `mat(...)` / `cyl(..., segs=...)`.
+    kw_pool: Vec<KwArgs>,
 }
 
 #[inline]
@@ -1767,7 +1930,7 @@ fn val_is_truthy(v: &Val) -> bool {
         Val::Num(n) => *n != 0.0,
         Val::Str(s) => !s.is_empty(),
         Val::List(xs) => !xs.is_empty(),
-        Val::BareAxis(_) | Val::Mesh(_) | Val::Lambda(_) => true,
+        Val::Num3(_) | Val::BareAxis(_) | Val::Mesh(_) | Val::Lambda(_) => true,
     }
 }
 
@@ -1810,6 +1973,10 @@ fn apply_slice(
             let idxs = slice_indices(items.len(), start, stop, step);
             Ok(Val::List(idxs.into_iter().map(|i| items[i].clone()).collect()))
         }
+        Val::Num3(arr) => {
+            let idxs = slice_indices(3, start, stop, step);
+            Ok(Val::List(idxs.into_iter().map(|i| Val::Num(arr[i])).collect()))
+        }
         Val::Str(s) => {
             let chars: Vec<char> = s.chars().collect();
             let idxs = slice_indices(chars.len(), start, stop, step);
@@ -1841,6 +2008,9 @@ fn parse_curve_points(val: &Val, ctx: &str) -> Result<(Vec<Vec3>, bool), String>
                     p[1].as_num(ctx)?,
                     p[2].as_num(ctx)?,
                 ));
+            }
+            Val::Num3([x, y, z]) if !is_2d => {
+                out.push(Vec3::new(*x, *y, *z));
             }
             _ => {
                 return Err(format!(
@@ -1886,6 +2056,14 @@ fn parse_revolve_profile(val: &Val, ctx: &str) -> Result<Vec<(f64, f64)>, String
                 }
                 out.push((p[0].as_num(ctx)?, p[1].as_num(ctx)?));
             }
+            Val::Num3([r, z, z_extra]) => {
+                if z_extra.abs() > 1e-6 {
+                    return Err(format!(
+                        "{ctx}: 3D revolve profile points must lie in the z=0 plane (got z={z_extra})"
+                    ));
+                }
+                out.push((*r, *z));
+            }
             _ => return Err(format!("{ctx}: expected list of (r, z) pairs")),
         }
     }
@@ -1923,6 +2101,10 @@ fn collect_hull_points(val: &Val, out: &mut Vec<Vec3>, ctx: &str) -> Result<(), 
     match val {
         Val::Mesh(m) => {
             out.extend_from_slice(&m.verts);
+            Ok(())
+        }
+        Val::Num3([x, y, z]) => {
+            out.push(Vec3::new(*x, *y, *z));
             Ok(())
         }
         Val::List(items) => {
@@ -2081,6 +2263,34 @@ fn eval_comparison(op: &Tok, lhs: &Val, rhs: &Val, ctx: &str) -> Result<(bool, S
             };
             Ok((ok, format!("expected {a} {sym} {b}")))
         }
+        (Val::Num3(a), Val::Num3(b)) => {
+            let mut eq = true;
+            for i in 0..3 {
+                let (item_eq, _) = eval_comparison(&Tok::EqEq, &Val::Num(a[i]), &Val::Num(b[i]), ctx)?;
+                if !item_eq {
+                    eq = false;
+                    break;
+                }
+            }
+            let ok = match op {
+                Tok::EqEq => eq,
+                Tok::BangEq => !eq,
+                _ => {
+                    return Err(format!(
+                        "{ctx}: operator '{sym}' is not valid for lists (use '==' or '!=')"
+                    ))
+                }
+            };
+            Ok((ok, format!("expected list (len 3) {sym} list (len 3)")))
+        }
+        (Val::Num3(a), Val::List(b)) => {
+            let av = [Val::Num(a[0]), Val::Num(a[1]), Val::Num(a[2])];
+            eval_comparison(op, &Val::List(av.to_vec()), &Val::List(b.clone()), ctx)
+        }
+        (Val::List(a), Val::Num3(b)) => {
+            let bv = [Val::Num(b[0]), Val::Num(b[1]), Val::Num(b[2])];
+            eval_comparison(op, &Val::List(a.clone()), &Val::List(bv.to_vec()), ctx)
+        }
         (Val::List(a), Val::List(b)) => {
             let eq = if a.len() != b.len() {
                 false
@@ -2106,7 +2316,7 @@ fn eval_comparison(op: &Tok, lhs: &Val, rhs: &Val, ctx: &str) -> Result<(bool, S
             };
             Ok((ok, format!("expected list (len {}) {sym} list (len {})", a.len(), b.len())))
         }
-        (Val::Str(a), Val::Str(b)) => {
+        (Val::Str(a) | Val::BareAxis(a), Val::Str(b) | Val::BareAxis(b)) => {
             let ok = match op {
                 Tok::EqEq => a == b,
                 Tok::BangEq => a != b,
@@ -2118,6 +2328,9 @@ fn eval_comparison(op: &Tok, lhs: &Val, rhs: &Val, ctx: &str) -> Result<(bool, S
             };
             Ok((ok, format!("expected \"{a}\" {sym} \"{b}\"")))
         }
+        (Val::Num(_), Val::BareAxis(s)) | (Val::BareAxis(s), Val::Num(_)) => Err(format!(
+            "{ctx}: expected number, got axis name '{s}' (assign a number to '{s}' before use)"
+        )),
         _ => Err(format!(
             "{ctx}: cannot compare incompatible values with '{sym}'"
         )),
@@ -2177,6 +2390,13 @@ impl<'a> Parser<'a> {
     fn line(&self) -> usize {
         self.toks[self.pos].1
     }
+    #[inline(always)]
+    fn advance(&mut self) {
+        if self.pos + 1 < self.toks.len() {
+            self.pos += 1;
+        }
+    }
+    #[inline(always)]
     fn bump(&mut self) -> Tok {
         let t = self.toks[self.pos].0.clone();
         if self.pos + 1 < self.toks.len() {
@@ -2186,7 +2406,7 @@ impl<'a> Parser<'a> {
     }
     fn expect(&mut self, expected: &Tok) -> Result<(), String> {
         if self.peek() == expected {
-            self.bump();
+            self.advance();
             Ok(())
         } else {
             Err(format!(
@@ -2225,23 +2445,26 @@ impl<'a> Parser<'a> {
         self.release(items.iter().map(|v| v.measure().0).sum());
         Val::List(items)
     }
-    // `held_values` counts every variable, and every value that a loop or macro shadows.
+    // `held_values` counts every variable, and every local of a running loop, macro or lambda.
+    fn push_local(&mut self, name: String, val: Val) -> Result<(), String> {
+        self.hold(&val)?;
+        self.locals.push((name, val));
+        Ok(())
+    }
+    /// Drops the locals above the first `keep`.
+    fn drop_locals(&mut self, keep: usize) {
+        let dropped = self.locals.drain(keep..).map(|(_, v)| v.measure().0).sum();
+        self.release(dropped);
+    }
     fn set_var(&mut self, name: String, val: Val) -> Result<(), String> {
         self.take_var(&name);
         self.hold(&val)?;
         self.vars.insert(name, val);
         Ok(())
     }
-    fn take_var(&mut self, name: &str) -> Option<Val> {
-        let old = self.vars.remove(name)?;
-        self.release(old.measure().0);
-        Some(old)
-    }
-    /// Ends a shadowing. The shadowed value was held, and counted, all along.
-    fn restore_var(&mut self, name: String, old: Option<Val>) {
-        self.take_var(&name);
-        if let Some(v) = old {
-            self.vars.insert(name, v);
+    fn take_var(&mut self, name: &str) {
+        if let Some(old) = self.vars.remove(name) {
+            self.release(old.measure().0);
         }
     }
     fn reset_vars_to_scalars(&mut self) {
@@ -2256,7 +2479,7 @@ impl<'a> Parser<'a> {
     fn run_stmts(&mut self) -> Result<(), String> {
         while !matches!(self.peek(), Tok::Eof) {
             while matches!(self.peek(), Tok::Newline) {
-                self.bump();
+                self.advance();
             }
             if matches!(self.peek(), Tok::Eof) {
                 break;
@@ -2278,7 +2501,7 @@ impl<'a> Parser<'a> {
                 ));
             }
             while matches!(self.peek(), Tok::Newline) {
-                self.bump();
+                self.advance();
             }
         }
         Ok(())
@@ -2392,33 +2615,52 @@ impl<'a> Parser<'a> {
         ) {
             return Err(pipe_expr::statement_for_error(stmt_line));
         }
+        if matches!(self.peek(), Tok::Ident(s) if s == "if")
+            && !matches!(self.toks.get(self.pos + 1).map(|t| &t.0), Some(Tok::Eq))
+            && !self.vars.contains_key("if")
+            && self.scene.get_part("if").is_err()
+        {
+            return Err(pipe_expr::statement_if_error(stmt_line));
+        }
         // Check `ID = expr`
-        if let Tok::Ident(name) = self.peek().clone() {
-            if self.pos + 1 < self.toks.len() && matches!(self.toks[self.pos + 1].0, Tok::Eq) {
-                if is_reserved_constant(&name) {
-                    return Err(format!(
-                        "line {stmt_line}: cannot assign to built-in constant '{name}'"
-                    ));
-                }
-                self.bump(); // ident
-                self.bump(); // '='
-                self.current_target = Some(name.clone());
-                let rhs_start = self.pos;
-                let (val, val_certs, val_checks) = self.parse_pipe_certified()?;
-                let rhs_end = self.pos;
-                if rhs_end == rhs_start + 1 {
-                    if let Tok::Ident(ref rhs_id) = self.toks[rhs_start].0 {
-                        if is_bare_selector_kw(rhs_id) && matches!(&val, Val::Str(s) | Val::BareAxis(s) if s == rhs_id)
-                        {
-                            self.last_stmt_bare_selector =
-                                Some((stmt_line, name.clone(), rhs_id.clone()));
-                        }
+        if self.pos + 1 < self.toks.len()
+            && matches!(self.toks[self.pos + 1].0, Tok::Eq)
+            && matches!(self.peek(), Tok::Ident(_))
+        {
+            let Tok::Ident(name) = self.bump() else {
+                unreachable!();
+            };
+            if is_reserved_constant(&name) {
+                return Err(format!(
+                    "line {stmt_line}: cannot assign to built-in constant '{name}'"
+                ));
+            }
+            self.advance(); // '='
+            self.current_target = Some(name.clone());
+            let rhs_start = self.pos;
+            let (val, val_certs, val_checks, val_stamped) = self.parse_pipe_certified_tracked()?;
+            let rhs_end = self.pos;
+            if rhs_end == rhs_start + 1 {
+                if let Tok::Ident(ref rhs_id) = self.toks[rhs_start].0 {
+                    if is_bare_selector_kw(rhs_id)
+                        && matches!(&val, Val::Str(s) | Val::BareAxis(s) if s == rhs_id)
+                    {
+                        self.last_stmt_bare_selector =
+                            Some((stmt_line, name.clone(), rhs_id.clone()));
                     }
                 }
-                let stored_val = match val {
-                    Val::Mesh(mut m) => {
-                        if !name.starts_with('_') {
-                            let ctx = format!("line {stmt_line}");
+            }
+            let stored_val = match val {
+                Val::Mesh(mut m) => {
+                    if !name.starts_with('_') {
+                        let set_res = if val_checks == (None, None) {
+                            self.scene.set_part_certified_stamped(
+                                name.clone(),
+                                Arc::unwrap_or_clone(m),
+                                val_certs,
+                                val_stamped,
+                            )
+                        } else {
                             self.scene
                                 .set_part_with_checks(
                                     name.clone(),
@@ -2426,78 +2668,94 @@ impl<'a> Parser<'a> {
                                     val_certs,
                                     val_checks,
                                 )
-                                .map_err(|e| self.map_scene_err(&ctx, e))?;
-                            if let Some((grp, pivot)) = self.pending_group.take() {
-                                self.scene
-                                    .set_part_group(&name, &grp)
-                                    .map_err(|e| self.map_scene_err(&ctx, e))?;
-                                if let Some(pivot) = pivot {
-                                    self.scene
-                                        .set_group_pivot(&grp, pivot)
-                                        .map_err(|e| self.map_scene_err(&ctx, e))?;
-                                }
-                            }
-                            crate::bare_expr::mark_provenance(
-                                self.scene,
-                                &name,
-                                std::mem::take(&mut self.consumed_reads),
-                                std::mem::take(&mut self.refined_reads),
-                            );
-                            // Keep Parser::vars synced with the winding-corrected mesh stored in Scene.
-                            Val::Mesh(Arc::clone(
-                                self.scene
-                                    .get_part(&name)
-                                    .map_err(|e| format!("line {stmt_line}: {e}"))?,
-                            ))
-                        } else {
-                            if let Some((si, mf)) = val_certs {
-                                if let Some(inner) = Arc::get_mut(&mut m) {
-                                    inner.add_certificates(si, mf);
-                                }
-                            }
-                            self.check_local_faces(&name, &m, stmt_line)?;
-                            Val::Mesh(m)
-                        }
-                    }
-                    Val::Num(n) => {
-                        if !name.starts_with('_') && n.is_finite() {
-                            self.scene.set_scalar(name.clone(), n);
-                        }
-                        Val::Num(n)
-                    }
-                    // #774, #777: a mesh list is a variable, not a part, so a plain name gets a
-                    // warning instead of silently exporting nothing (or an older part).
-                    Val::List(items) if !name.starts_with('_') && items.iter().any(Val::contains_mesh) => {
-                        let earlier = if self.scene.get_part(&name).is_ok() {
-                            format!("; the earlier part '{name}' is still in the scene and will be exported")
-                        } else {
-                            String::new()
+                                .map(|_| ())
                         };
-                        self.scene.push_warning(format!(
-                            "line {stmt_line}: '{name}' holds a list of meshes, which is not a scene part and is not exported; use '{name} = union([...])' for one part, or name it '_{name}' if it is a helper{earlier}"
-                        ));
-                        Val::List(items)
+                        set_res.map_err(|e| {
+                            let ctx = format!("line {stmt_line}");
+                            self.map_scene_err(&ctx, e)
+                        })?;
+                        if let Some((grp, pivot)) = self.pending_group.take() {
+                            self.scene.set_part_group(&name, &grp).map_err(|e| {
+                                let ctx = format!("line {stmt_line}");
+                                self.map_scene_err(&ctx, e)
+                            })?;
+                            if let Some(pivot) = pivot {
+                                self.scene.set_group_pivot(&grp, pivot).map_err(|e| {
+                                    let ctx = format!("line {stmt_line}");
+                                    self.map_scene_err(&ctx, e)
+                                })?;
+                            }
+                        }
+                        crate::bare_expr::mark_provenance(
+                            self.scene,
+                            &name,
+                            std::mem::take(&mut self.consumed_reads),
+                            std::mem::take(&mut self.refined_reads),
+                        );
+                        // Scene already holds the winding-corrected `Arc<PolyMesh>`; only drop any
+                        // stale non-mesh binding in `self.vars` so reads fall through to `scene`.
+                        self.take_var(&name);
+                        return Ok(());
+                    } else {
+                        if let Some((si, mf)) = val_certs {
+                            if let Some(inner) = Arc::get_mut(&mut m) {
+                                inner.add_certificates(si, mf);
+                            }
+                        }
+                        self.check_local_faces(&name, &m, stmt_line)?;
+                        Val::Mesh(m)
                     }
-                    other => other,
-                };
-                self.set_var(name, stored_val)?;
-                return Ok(());
-            }
+                }
+                Val::Num(n) => {
+                    if !name.starts_with('_') && n.is_finite() {
+                        self.scene.set_scalar(name.clone(), n);
+                    }
+                    Val::Num(n)
+                }
+                // #774, #777: a mesh list is a variable, not a part, so a plain name gets a
+                // warning instead of silently exporting nothing (or an older part).
+                Val::List(items) if !name.starts_with('_') && items.iter().any(Val::contains_mesh) => {
+                    let existing = if self.scene.get_part(&name).is_ok() {
+                        format!("; the earlier part '{name}' is still in the scene and will be exported")
+                    } else {
+                        String::new()
+                    };
+                    self.scene.push_warning(format!(
+                        "line {stmt_line}: '{name}' holds a list of meshes, which is not a scene part and is not exported; use '{name} = union([...])' for one part, or name it '_{name}' if it is a helper{existing}"
+                    ));
+                    Val::List(items)
+                }
+                other => other,
+            };
+            self.set_var(name, stored_val)?;
+            return Ok(());
         }
         let expr_start = self.pos;
-        let (val, val_certs, val_checks) = self.parse_pipe_certified()?;
+        let (val, val_certs, val_checks, val_stamped) = self.parse_pipe_certified_tracked()?;
         match val {
             // A single standalone mesh in an empty scene is the implicit result.
             Val::Mesh(m) if self.scene.last_part_name().is_none() => {
-                let ctx = format!("line {stmt_line}");
-                self.scene
-                    .set_part_with_checks(
+                let set_res = if val_checks == (None, None) {
+                    self.scene.set_part_certified_stamped(
                         "result",
                         Arc::unwrap_or_clone(m),
                         val_certs,
-                        val_checks,
+                        val_stamped,
                     )
-                    .map_err(|e| self.map_scene_err(&ctx, e))?;
+                } else {
+                    self.scene
+                        .set_part_with_checks(
+                            "result",
+                            Arc::unwrap_or_clone(m),
+                            val_certs,
+                            val_checks,
+                        )
+                        .map(|_| ())
+                };
+                set_res.map_err(|e| {
+                    let ctx = format!("line {stmt_line}");
+                    self.map_scene_err(&ctx, e)
+                })?;
                 crate::bare_expr::mark_provenance(
                     self.scene,
                     "result",
@@ -2508,7 +2766,7 @@ impl<'a> Parser<'a> {
             Val::Mesh(_) => {
                 let head = match &self.toks[expr_start..self.pos] {
                     // Reading an existing part does not create geometry.
-                    [(Tok::Ident(id), _)] if self.scene.get_part(id).is_ok() => return Ok(()),
+                    [(Tok::Ident(id), _)] if self.scene.has_part(id) => return Ok(()),
                     [(Tok::Ident(id), _), (Tok::Pipe, _), (Tok::Ident(op), _), rest @ ..]
                         if !id.starts_with('_') =>
                     {
@@ -2567,7 +2825,7 @@ impl<'a> Parser<'a> {
 
     fn parse_def_stmt(&mut self) -> Result<(), String> {
         let def_line = self.line();
-        self.bump(); // 'def'
+        self.advance(); // 'def'
         let macro_name = match self.bump() {
             Tok::Ident(s) => s,
             other => {
@@ -2602,7 +2860,7 @@ impl<'a> Parser<'a> {
                 ));
             }
             let default_range = if matches!(self.peek(), Tok::Eq) {
-                self.bump(); // '='
+                self.advance(); // '='
                 let d_start = self.pos;
                 let mut p_depth = 0usize;
                 let mut b_depth = 0usize;
@@ -2620,7 +2878,7 @@ impl<'a> Parser<'a> {
                         Tok::RBracket => b_depth = b_depth.saturating_sub(1),
                         _ => {}
                     }
-                    self.bump();
+                    self.advance();
                 }
                 let d_end = self.pos;
                 if d_start == d_end {
@@ -2643,7 +2901,7 @@ impl<'a> Parser<'a> {
                 default_range,
             });
             if matches!(self.peek(), Tok::Comma) {
-                self.bump();
+                self.advance();
             } else {
                 break;
             }
@@ -2677,7 +2935,7 @@ impl<'a> Parser<'a> {
                 }
                 _ => {}
             }
-            self.bump();
+            self.advance();
         }
         if p_depth != 0 || b_depth != 0 {
             return Err(format!(
@@ -2690,33 +2948,67 @@ impl<'a> Parser<'a> {
                 "line {def_line}: macro '{macro_name}' requires a body expression after '='"
             ));
         }
-        self.macros.insert(
-            macro_name,
-            MacroDef {
-                toks: Arc::clone(&self.toks),
-                params,
-                body_start,
-                body_end,
-            },
-        );
+        let def = Rc::new(MacroDef {
+            toks: Arc::clone(&self.toks),
+            params,
+            body_start,
+            body_end,
+        });
+        if let Some(existing) = self.macros.iter_mut().find(|(k, _)| k == &macro_name) {
+            existing.1 = def;
+        } else {
+            self.macros.push((macro_name, def));
+        }
         Ok(())
+    }
+
+    /// Fast path for simple leaf arguments (`Num`, `Str`, or lexical local `Ident` followed
+    /// immediately by `,` or `)`) to bypass 8 parser call frames on common numeric/color/param args.
+    #[inline(always)]
+    fn parse_arg_expr(&mut self) -> Result<Val, String> {
+        if self.depth < MAX_PARSE_DEPTH
+            && self.pos + 1 < self.toks.len()
+            && matches!(self.toks[self.pos + 1].0, Tok::Comma | Tok::RParen)
+        {
+            match &self.toks[self.pos].0 {
+                Tok::Num(n) => {
+                    let n = *n;
+                    self.advance();
+                    return Ok(Val::Num(n));
+                }
+                Tok::Str(s) => {
+                    let s = s.clone();
+                    self.advance();
+                    return Ok(Val::Str(s));
+                }
+                Tok::Ident(id) => {
+                    if let Some((_, v)) = self.locals.iter().rev().find(|(k, _)| k == id) {
+                        let out = v.clone();
+                        self.advance();
+                        return Ok(out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.parse_pipe()
     }
 
     fn parse_assert_stmt(&mut self) -> Result<(), String> {
         let assert_line = self.line();
         let ctx = format!("line {assert_line}: assert");
-        self.bump(); // 'assert'
-        let (lhs, _, _) = self.parse_pipe_impl(false)?;
+        self.advance(); // 'assert'
+        let (lhs, _, _, _) = self.parse_pipe_impl(false)?;
         let (ok, detail) = if is_cmp_tok(self.peek()) {
             let op = self.bump();
-            let (rhs, _, _) = self.parse_pipe_impl(false)?;
+            let (rhs, _, _, _) = self.parse_pipe_impl(false)?;
             eval_comparison(&op, &lhs, &rhs, &ctx)?
         } else {
             let b = lhs.as_bool(&ctx)?;
             (b, "condition evaluated to false".to_string())
         };
         let custom_msg = if matches!(self.peek(), Tok::Comma) {
-            self.bump();
+            self.advance();
             Some(self.parse_pipe()?.as_str(&ctx)?.to_string())
         } else {
             None
@@ -2739,21 +3031,23 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_pipe(&mut self) -> Result<Val, String> {
-        let (mut val, certs, _) = self.parse_pipe_certified()?;
-        if let (Val::Mesh(ref mut m), Some((si, mf))) = (&mut val, certs) {
-            if let Some(inner) = Arc::get_mut(m) {
-                inner.add_certificates(si, mf);
+        let (mut val, certs, _, stamped) = self.parse_pipe_certified_tracked()?;
+        if !stamped {
+            if let (Val::Mesh(ref mut m), Some((si, mf))) = (&mut val, certs) {
+                if let Some(inner) = Arc::get_mut(m) {
+                    inner.add_certificates(si, mf);
+                }
             }
         }
         Ok(val)
     }
 
     #[inline]
-    fn parse_pipe_certified(&mut self) -> Result<PipeVal, String> {
+    fn parse_pipe_certified_tracked(&mut self) -> Result<TrackedPipeVal, String> {
         self.parse_ternary_certified()
     }
 
-    fn find_ternary_if_else(&self) -> Option<(usize, usize)> {
+    fn find_ternary_if(&self) -> Option<(usize, Option<usize>)> {
         let mut depth = 0usize;
         let mut i = self.pos;
         let mut if_pos = None;
@@ -2769,11 +3063,15 @@ impl<'a> Parser<'a> {
                 Tok::Comma | Tok::Colon | Tok::Newline | Tok::Eof if depth == 0 => break,
                 Tok::Ident(s) if depth == 0 && s == "for" => break,
                 Tok::Ident(s) if depth == 0 && s == "if" && if_pos.is_none() => {
-                    if_pos = Some(i);
+                    if i > self.pos {
+                        if_pos = Some(i);
+                    } else {
+                        break;
+                    }
                 }
                 Tok::Ident(s) if depth == 0 && s == "else" => {
                     if let Some(ip) = if_pos {
-                        return Some((ip, i));
+                        return Some((ip, Some(i)));
                     }
                     break;
                 }
@@ -2781,7 +3079,7 @@ impl<'a> Parser<'a> {
             }
             i += 1;
         }
-        None
+        if_pos.map(|ip| (ip, None))
     }
 
     fn skip_expr_tokens(&mut self) {
@@ -2796,74 +3094,101 @@ impl<'a> Parser<'a> {
                     depth -= 1;
                 }
                 Tok::Comma | Tok::Colon | Tok::Newline | Tok::Eof if depth == 0 => break,
-                Tok::Ident(s) if depth == 0 && matches!(s.as_str(), "for" | "else") => break,
+                Tok::Ident(s) if depth == 0 && s == "for" => break,
                 _ => {}
             }
             self.pos += 1;
         }
     }
 
-    fn parse_ternary_certified(&mut self) -> Result<PipeVal, String> {
-        if let Some((if_pos, else_pos)) = self.find_ternary_if_else() {
-            self.enter()?;
-            let res = (|| {
-                let a_start = self.pos;
-                self.pos = if_pos + 1;
-                let (cond_val, _, _) = self.parse_or_certified()?;
-                if self.pos != else_pos {
-                    return Err(format!(
-                        "line {}: expected 'else' after conditional expression",
-                        self.line()
-                    ));
-                }
-                if val_is_truthy(&cond_val) {
-                    self.pos = a_start;
-                    let then_res = self.parse_or_certified()?;
-                    if self.pos != if_pos {
-                        return Err(format!(
-                            "line {}: unexpected token before 'if'",
-                            self.line()
-                        ));
-                    }
-                    self.pos = else_pos + 1;
-                    self.skip_expr_tokens();
-                    Ok(then_res)
-                } else {
-                    self.pos = else_pos + 1;
-                    self.parse_ternary_certified()
-                }
-            })();
-            self.leave();
-            return res;
+    fn parse_ternary_certified(&mut self) -> Result<TrackedPipeVal, String> {
+        if let Some((if_pos, else_opt)) = self.find_ternary_if() {
+            return self.eval_ternary_certified(if_pos, else_opt);
         }
         self.parse_or_certified()
     }
 
-    fn parse_or_certified(&mut self) -> Result<PipeVal, String> {
+    #[inline(never)]
+    fn eval_ternary_certified(
+        &mut self,
+        if_pos: usize,
+        else_opt: Option<usize>,
+    ) -> Result<TrackedPipeVal, String> {
+        let if_line = self.toks[if_pos].1;
+        let Some(else_pos) = else_opt else {
+            return Err(format!(
+                "line {if_line}: conditional expression 'a if cond else b' is missing 'else'"
+            ));
+        };
+        self.enter()?;
+        let res = (|| {
+            let a_start = self.pos;
+            self.pos = if_pos + 1;
+            let (cond_val, _, _, _) = self.parse_or_certified()?;
+            if self.pos != else_pos {
+                return Err(format!(
+                    "line {}: expected 'else' after conditional expression",
+                    self.line()
+                ));
+            }
+            let else_line = self.toks[else_pos].1;
+            if val_is_truthy(&cond_val) {
+                self.pos = a_start;
+                let then_res = self.parse_or_certified()?;
+                if self.pos != if_pos {
+                    return Err(format!(
+                        "line {}: unexpected token before 'if'",
+                        self.line()
+                    ));
+                }
+                self.pos = else_pos + 1;
+                let else_start = self.pos;
+                self.skip_expr_tokens();
+                if self.pos == else_start {
+                    return Err(format!("line {else_line}: missing expression after 'else'"));
+                }
+                Ok(then_res)
+            } else {
+                self.pos = else_pos + 1;
+                if matches!(
+                    self.peek(),
+                    Tok::Eof | Tok::Newline | Tok::Comma | Tok::Colon | Tok::RParen | Tok::RBracket
+                ) || matches!(self.peek(), Tok::Ident(s) if s == "for")
+                {
+                    return Err(format!("line {else_line}: missing expression after 'else'"));
+                }
+                self.parse_ternary_certified()
+            }
+        })();
+        self.leave();
+        res
+    }
+
+    fn parse_or_certified(&mut self) -> Result<TrackedPipeVal, String> {
         let mut lhs = self.parse_and_certified()?;
         while matches!(self.peek(), Tok::Ident(s) if s == "or") {
-            self.bump();
+            self.advance();
             if val_is_truthy(&lhs.0) {
                 self.skip_bool_rhs(false);
-                lhs = (Val::Bool(true), None, (None, None));
+                lhs = (Val::Bool(true), None, (None, None), false);
             } else {
-                let (rhs, _, _) = self.parse_and_certified()?;
-                lhs = (Val::Bool(val_is_truthy(&rhs)), None, (None, None));
+                let (rhs, _, _, _) = self.parse_and_certified()?;
+                lhs = (Val::Bool(val_is_truthy(&rhs)), None, (None, None), false);
             }
         }
         Ok(lhs)
     }
 
-    fn parse_and_certified(&mut self) -> Result<PipeVal, String> {
+    fn parse_and_certified(&mut self) -> Result<TrackedPipeVal, String> {
         let mut lhs = self.parse_not_certified()?;
         while matches!(self.peek(), Tok::Ident(s) if s == "and") {
-            self.bump();
+            self.advance();
             if !val_is_truthy(&lhs.0) {
                 self.skip_bool_rhs(true);
-                lhs = (Val::Bool(false), None, (None, None));
+                lhs = (Val::Bool(false), None, (None, None), false);
             } else {
-                let (rhs, _, _) = self.parse_not_certified()?;
-                lhs = (Val::Bool(val_is_truthy(&rhs)), None, (None, None));
+                let (rhs, _, _, _) = self.parse_not_certified()?;
+                lhs = (Val::Bool(val_is_truthy(&rhs)), None, (None, None), false);
             }
         }
         Ok(lhs)
@@ -2894,25 +3219,34 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_not_certified(&mut self) -> Result<PipeVal, String> {
+    fn parse_not_certified(&mut self) -> Result<TrackedPipeVal, String> {
         if matches!(self.peek(), Tok::Ident(s) if s == "not")
-            && !matches!(self.toks.get(self.pos + 1).map(|t| &t.0), Some(Tok::LParen | Tok::Eq))
+            && !matches!(self.toks.get(self.pos + 1).map(|t| &t.0), Some(Tok::Eq))
+            && !self.locals.iter().any(|(k, _)| k == "not")
             && !self.vars.contains_key("not")
+            && !self.macros.iter().any(|(k, _)| k == "not")
             && self.scene.get_part("not").is_err()
         {
-            self.bump();
-            let (v, _, _) = self.parse_not_certified()?;
-            return Ok((Val::Bool(!val_is_truthy(&v)), None, (None, None)));
+            self.advance();
+            let (v, _, _, _) = self.parse_not_certified()?;
+            return Ok((Val::Bool(!val_is_truthy(&v)), None, (None, None), false));
         }
         self.parse_pipe_impl(true)
     }
 
-    fn parse_pipe_impl(&mut self, allow_cmp: bool) -> Result<PipeVal, String> {
+    fn parse_pipe_impl(&mut self, allow_cmp: bool) -> Result<TrackedPipeVal, String> {
         self.enter()?;
         let res = (|| {
             let head_start = self.pos;
+            self.last_fresh_certs = None;
             let mut cur = self.parse_add()?;
-            let head_ident = if self.pos == head_start + 1 {
+            let head_certs = if matches!(cur, Val::Mesh(_)) {
+                self.last_fresh_certs.take()
+            } else {
+                self.last_fresh_certs = None;
+                None
+            };
+            let head_ident: Option<String> = if self.pos == head_start + 1 {
                 if let Tok::Ident(ref id) = self.toks[head_start].0 {
                     Some(id.clone())
                 } else {
@@ -2923,7 +3257,8 @@ impl<'a> Parser<'a> {
             };
             let mut used_bool_op = false;
             let mut used_refine_op = false;
-            let mut pipe_certs: Option<(bool, bool)> = None;
+            let mut pipe_certs: Option<(bool, bool)> = head_certs.map(|(s, m, _)| (s, m));
+            let mut certs_stamped = head_certs.is_some_and(|(_, _, st)| st);
             let mut pipe_checks: CachedChecks =
                 if let (Some(id), Val::Mesh(m)) = (head_ident.as_deref(), &cur) {
                     self.scene.part_checks_for_arc(id, m).unwrap_or((None, None))
@@ -2932,9 +3267,9 @@ impl<'a> Parser<'a> {
                 };
             let mut first_pipe = true;
             while matches!(self.peek(), Tok::Pipe) {
-                self.bump();
+                self.advance();
                 let line = self.line();
-                let op_name = match self.bump() {
+                let op_name: String = match self.bump() {
                     Tok::Ident(s) => s,
                     other => {
                         return Err(format!(
@@ -2960,19 +3295,22 @@ impl<'a> Parser<'a> {
                     used_bool_op = true;
                 }
                 let (pos_args, kw_args) = args_res?;
-                if let Some(mdef) = self.macros.get(&op_name).cloned() {
+                if let Some((_, mdef)) = self.macros.iter().find(|(k, _)| k == &op_name) {
+                    let mdef = Rc::clone(mdef);
                     first_pipe = false;
                     pipe_certs = None;
+                    certs_stamped = false;
                     pipe_checks = (None, None);
                     let mut call_pos = Vec::with_capacity(pos_args.len() + 1);
                     call_pos.push(cur);
                     call_pos.extend(pos_args);
-                    cur = self.eval_macro_call(&op_name, mdef, call_pos, kw_args, line)?;
+                    cur = self.eval_macro_call(&op_name, &mdef, call_pos, kw_args, line)?;
                     continue;
                 }
                 if is_sketch_pipe_op(&op_name) {
                     first_pipe = false;
                     pipe_certs = None;
+                    certs_stamped = false;
                     pipe_checks = (None, None);
                     cur = self.apply_sketch_pipe_op(cur, &op_name, pos_args, kw_args, line)?;
                     continue;
@@ -2986,6 +3324,7 @@ impl<'a> Parser<'a> {
                         .map_err(|e| format!("line {line}: | hull(): {e}"))?;
                     first_pipe = false;
                     pipe_certs = Some((true, true));
+                    certs_stamped = false;
                     pipe_checks = (None, None);
                     cur = Val::Mesh(Arc::new(h));
                     continue;
@@ -2996,11 +3335,15 @@ impl<'a> Parser<'a> {
                     let merged = merge_mesh_list(&meshes, &format!("line {line}: | merge()"))?;
                     first_pipe = false;
                     pipe_certs = None;
+                    certs_stamped = false;
                     pipe_checks = (None, None);
                     cur = Val::Mesh(Arc::new(merged));
                     continue;
                 }
-                let base = self.mesh_or_union(cur, &format!("line {line}: pipe into '{op_name}'"))?;
+                let base = match cur {
+                    Val::Mesh(m) => m,
+                    other => self.mesh_or_union(other, &format!("line {line}: pipe into '{op_name}'"))?,
+                };
                 if was_list
                     && pos_args.is_empty()
                     && kw_args.is_empty()
@@ -3008,14 +3351,17 @@ impl<'a> Parser<'a> {
                 {
                     first_pipe = false;
                     pipe_certs = None;
+                    certs_stamped = false;
                     pipe_checks = (None, None);
                     cur = Val::Mesh(base);
                     continue;
                 }
                 let in_certs = if first_pipe {
-                    head_ident
-                        .as_deref()
-                        .and_then(|id| self.scene.part_certificates_for_arc(id, &base))
+                    pipe_certs.or_else(|| {
+                        head_ident
+                            .as_deref()
+                            .and_then(|id| self.scene.part_certificates_for_arc(id, &base))
+                    })
                 } else {
                     pipe_certs
                 };
@@ -3028,6 +3374,10 @@ impl<'a> Parser<'a> {
                     pipe_checks
                 };
                 first_pipe = false;
+                let mutates_geom = !matches!(
+                    op_name.as_str(),
+                    "mat" | "material" | "color" | "smooth" | "flat" | "pivot" | "decal_anchor" | "anchor" | "group"
+                );
                 let (next_mesh, next_certs, next_checks) = self.apply_pipe_op_certified(
                     base,
                     in_certs,
@@ -3040,42 +3390,65 @@ impl<'a> Parser<'a> {
                     Some((arg_tok_start, arg_tok_end)),
                 )?;
                 pipe_certs = next_certs;
+                if mutates_geom {
+                    certs_stamped = false;
+                }
                 pipe_checks = next_checks;
                 cur = Val::Mesh(Arc::new(next_mesh));
             }
-            if let Some(id) = head_ident {
-                if self.scene.get_part(&id).is_ok() {
-                    if used_bool_op {
-                        self.consumed_reads.push(id);
-                    } else if used_refine_op {
-                        self.refined_reads.push(id);
+            if used_bool_op || used_refine_op {
+                if let Some(id) = head_ident {
+                    if self.scene.has_part(&id) {
+                        if used_bool_op {
+                            self.consumed_reads.push(id);
+                        } else {
+                            self.refined_reads.push(id);
+                        }
                     }
                 }
             }
             if allow_cmp && is_cmp_tok(self.peek()) {
-                let cmp_line = self.line();
-                let op = self.bump();
-                let held = self.hold(&cur)?;
-                let (rhs, _, _) = self.parse_pipe_impl(false)?;
-                self.release(held);
-                let (ok, _) =
-                    eval_comparison(&op, &cur, &rhs, &format!("line {cmp_line}: comparison"))?;
-                return Ok((Val::Bool(ok), None, (None, None)));
+                return self.finish_comparison(cur);
             }
-            Ok((cur, pipe_certs, pipe_checks))
+            Ok((cur, pipe_certs, pipe_checks, certs_stamped))
         })();
         self.leave();
         res
     }
 
+    #[inline(never)]
+    fn finish_comparison(&mut self, mut cur: Val) -> Result<TrackedPipeVal, String> {
+        let mut all_true = true;
+        while is_cmp_tok(self.peek()) {
+            let cmp_line = self.line();
+            let op = self.bump();
+            let held = self.hold(&cur)?;
+            let (rhs, _, _, _) = self.parse_pipe_impl(false)?;
+            self.release(held);
+            let (ok, _) =
+                eval_comparison(&op, &cur, &rhs, &format!("line {cmp_line}: comparison"))?;
+            all_true = all_true && ok;
+            cur = rhs;
+        }
+        Ok((Val::Bool(all_true), None, (None, None), false))
+    }
+
     fn parse_add(&mut self) -> Result<Val, String> {
         let mut lhs = self.parse_mul()?;
         while matches!(self.peek(), Tok::Plus | Tok::Minus) {
+            self.last_fresh_certs = None;
             let line = self.line();
             let op = self.bump();
             let held = self.hold(&lhs)?;
             let rhs = self.parse_mul()?;
             self.release(held);
+            if let (Val::Num(a), Val::Num(b)) = (&lhs, &rhs) {
+                let v = if op == Tok::Plus { a + b } else { a - b };
+                if v.is_finite() {
+                    lhs = Val::Num(v);
+                    continue;
+                }
+            }
             let ctx = format!("line {line}: arithmetic");
             // `"book_" + n` joins strings (and numbers) so a palette macro can
             // mint a distinct material name per colour (#445). `-` never joins.
@@ -3093,7 +3466,19 @@ impl<'a> Parser<'a> {
                 (Tok::Plus, Val::List(xs), Val::List(ys)) => {
                     Val::List(pipe_expr::concat_lists(xs, ys, MAX_BATCH_POINTS, &ctx)?)
                 }
-                (Tok::Plus, Val::List(_), _) | (Tok::Plus, _, Val::List(_)) => {
+                (Tok::Plus, Val::Num3([a, b, c]), Val::List(ys)) => {
+                    let xs = vec![Val::Num(a), Val::Num(b), Val::Num(c)];
+                    Val::List(pipe_expr::concat_lists(xs, ys, MAX_BATCH_POINTS, &ctx)?)
+                }
+                (Tok::Plus, Val::List(xs), Val::Num3([a, b, c])) => {
+                    let ys = vec![Val::Num(a), Val::Num(b), Val::Num(c)];
+                    Val::List(pipe_expr::concat_lists(xs, ys, MAX_BATCH_POINTS, &ctx)?)
+                }
+                (Tok::Plus, Val::Num3([a, b, c]), Val::Num3([d, e, f])) => {
+                    Val::List(vec![Val::Num(a), Val::Num(b), Val::Num(c), Val::Num(d), Val::Num(e), Val::Num(f)])
+                }
+                (Tok::Plus, Val::List(_) | Val::Num3(_), _)
+                | (Tok::Plus, _, Val::List(_) | Val::Num3(_)) => {
                     return Err(format!("{ctx}: '+' requires two numbers or two lists"));
                 }
                 (op, l, r) => {
@@ -3113,11 +3498,26 @@ impl<'a> Parser<'a> {
             self.peek(),
             Tok::Star | Tok::Slash | Tok::SlashSlash | Tok::Percent
         ) {
+            self.last_fresh_certs = None;
             let line = self.line();
             let op = self.bump();
             let held = self.hold(&lhs)?;
             let rhs = self.parse_unary()?;
             self.release(held);
+            if let (Val::Num(a), Val::Num(b)) = (&lhs, &rhs) {
+                let r = match op {
+                    Tok::Star => Some(a * b),
+                    Tok::Slash => Some(a / b),
+                    Tok::SlashSlash => pipe_expr::floored_div(*a, *b),
+                    _ => pipe_expr::floored_rem(*a, *b),
+                };
+                if let Some(v) = r {
+                    if v.is_finite() {
+                        lhs = Val::Num(v);
+                        continue;
+                    }
+                }
+            }
             let ctx = format!("line {line}: arithmetic");
             let a = lhs.as_num(&ctx)?;
             let b = rhs.as_num(&ctx)?;
@@ -3137,16 +3537,19 @@ impl<'a> Parser<'a> {
     fn parse_unary(&mut self) -> Result<Val, String> {
         self.enter()?;
         let res = if matches!(self.peek(), Tok::Minus) {
+            self.last_fresh_certs = None;
             let line = self.line();
             self.bump();
             let v = self.parse_unary()?;
             match v {
+                Val::Num(n) => Ok(Val::Num(-n)),
                 Val::Str(ref s) | Val::BareAxis(ref s) if matches!(s.as_str(), "x" | "y" | "z") => {
                     Ok(Val::Str(format!("-{s}")))
                 }
                 other => Ok(Val::Num(-other.as_num(&format!("line {line}: unary '-'"))?)),
             }
         } else if matches!(self.peek(), Tok::Plus) {
+            self.last_fresh_certs = None;
             self.bump();
             self.parse_unary()
         } else {
@@ -3219,6 +3622,15 @@ impl<'a> Parser<'a> {
                     }
                     val = items.swap_remove(resolved as usize);
                 }
+                Val::Num3(arr) => {
+                    let resolved = if idx_i < 0 { 3 + idx_i } else { idx_i };
+                    if !(0..3).contains(&resolved) {
+                        return Err(format!(
+                            "line {line}: index {idx_i} out of range for list of length 3"
+                        ));
+                    }
+                    val = Val::Num(arr[resolved as usize]);
+                }
                 Val::Str(s) => {
                     let chars: Vec<char> = s.chars().collect();
                     let len = chars.len() as i64;
@@ -3238,7 +3650,7 @@ impl<'a> Parser<'a> {
                         Val::BareAxis(_) => "axis",
                         Val::Mesh(_) => "mesh",
                         Val::Lambda(_) => "function",
-                        Val::List(_) => unreachable!(),
+                        Val::List(_) | Val::Num3(_) => unreachable!(),
                     };
                     return Err(format!(
                         "line {line}: cannot index into {kind} with [...] (only lists, tuples and strings are indexable)"
@@ -3252,7 +3664,7 @@ impl<'a> Parser<'a> {
     /// Holds an item about to be kept in a list, and counts its faces if it is a mesh. A mesh a
     /// variable or part still holds costs the list nothing, and the items of an inner list were
     /// counted already.
-    fn charge_list_item(&mut self, item: &Val, ctx: &str) -> Result<(), String> {
+    fn charge_list_item(&mut self, item: &Val, ctx: impl Fn() -> String) -> Result<(), String> {
         self.hold(item)?;
         let Val::Mesh(m) = item else { return Ok(()) };
         if Arc::strong_count(m) > 1 {
@@ -3262,7 +3674,8 @@ impl<'a> Parser<'a> {
         let max = self.scene.max_faces_per_part.saturating_mul(LIST_FACE_FACTOR);
         if max > 0 && self.list_faces > max {
             return Err(format!(
-                "{ctx}: the lists of this script have held more than {max} faces in all; use fewer or coarser shapes"
+                "{}: the lists of this script have held more than {max} faces in all; use fewer or coarser shapes",
+                ctx()
             ));
         }
         Ok(())
@@ -3288,24 +3701,30 @@ impl<'a> Parser<'a> {
                     }));
                 }
                 if matches!(self.peek(), Tok::RParen) {
-                    self.bump();
+                    self.advance();
                     return Ok(Val::List(Vec::new()));
                 }
-                let first = self.parse_pipe()?;
+                let first = self.parse_arg_expr()?;
                 if matches!(self.peek(), Tok::Comma) {
-                    self.charge_list_item(&first, &format!("line {line}"))?;
+                    self.charge_list_item(&first, || format!("line {line}"))?;
                     let mut items = vec![first];
                     while matches!(self.peek(), Tok::Comma) {
-                        self.bump();
+                        self.advance();
                         if matches!(self.peek(), Tok::RParen) {
                             break;
                         }
-                        let item = self.parse_pipe()?;
-                        self.charge_list_item(&item, &format!("line {line}"))?;
+                        let item = self.parse_arg_expr()?;
+                        self.charge_list_item(&item, || format!("line {line}"))?;
                         items.push(item);
                     }
                     self.expect(&Tok::RParen)?;
-                    Ok(self.finish_list(items))
+                    let list = self.finish_list(items);
+                    if let Val::List(items) = &list {
+                        if let [Val::Num(a), Val::Num(b), Val::Num(c)] = items.as_slice() {
+                            return Ok(Val::Num3([*a, *b, *c]));
+                        }
+                    }
+                    Ok(list)
                 } else {
                     self.expect(&Tok::RParen)?;
                     Ok(first)
@@ -3318,10 +3737,10 @@ impl<'a> Parser<'a> {
                 let mut items = Vec::new();
                 while !matches!(self.peek(), Tok::RBracket | Tok::Eof) {
                     let item = self.parse_pipe()?;
-                    self.charge_list_item(&item, &format!("line {line}"))?;
+                    self.charge_list_item(&item, || format!("line {line}"))?;
                     items.push(item);
                     if matches!(self.peek(), Tok::Comma) {
-                        self.bump();
+                        self.advance();
                     } else {
                         break;
                     }
@@ -3348,14 +3767,19 @@ impl<'a> Parser<'a> {
                     if is_bool {
                         self.bool_read_depth += 1;
                     }
-                    let args_res = self.parse_call_args_named();
+                    let collect_names = is_inplace_refinement_op(&id)
+                        || matches!(
+                            id.as_str(),
+                            "clearance" | "section" | "features" | "facts" | "inst" | "instance"
+                        );
+                    let args_res = self.parse_call_args_impl(collect_names);
                     if is_bool {
                         self.bool_read_depth = self.bool_read_depth.saturating_sub(1);
                     }
                     let (pos_args, kw_args, arg_names) = args_res?;
                     if is_inplace_refinement_op(&id) {
                         if let Some(Some(src_name)) = arg_names.pos.first() {
-                            if self.scene.get_part(src_name).is_ok() {
+                            if self.scene.has_part(src_name) {
                                 self.refined_reads.push(src_name.clone());
                             }
                         }
@@ -3367,17 +3791,20 @@ impl<'a> Parser<'a> {
                     "false" | "False" => Ok(Val::Bool(false)),
                     "pi" | "PI" => Ok(Val::Num(PI)),
                     _ => {
-                        if let Some(v) = self.vars.get(&id) {
-                            if self.bool_read_depth > 0 && self.scene.get_part(&id).is_ok() {
-                                self.consumed_reads.push(id.clone());
+                        if let Some((_, v)) = self.locals.iter().rev().find(|(k, _)| k == &id) {
+                            Ok(v.clone())
+                        } else if let Some(v) = self.vars.get(&id) {
+                            if self.bool_read_depth > 0 && self.scene.has_part(&id) {
+                                self.consumed_reads.push(id);
                             }
                             Ok(v.clone())
-                        } else if let Ok(m) = self.scene.get_part(&id) {
+                        } else if let Some(m) = self.scene.try_get_part(&id) {
+                            let m = Arc::clone(m);
                             if self.bool_read_depth > 0 {
-                                self.consumed_reads.push(id.clone());
+                                self.consumed_reads.push(id);
                             }
-                            Ok(Val::Mesh(Arc::clone(m)))
-                        } else if let Some(mdef) = self.macros.get(&id) {
+                            Ok(Val::Mesh(m))
+                        } else if let Some((_, mdef)) = self.macros.iter().find(|(k, _)| k == &id) {
                             Ok(Val::Lambda(LambdaDef {
                                 params: mdef.params.iter().map(|p| p.name.clone()).collect(),
                                 toks: Arc::clone(&mdef.toks),
@@ -3390,6 +3817,11 @@ impl<'a> Parser<'a> {
                             Ok(Val::Str(id))
                         } else {
                             let mut candidates: Vec<String> = self.vars.keys().cloned().collect();
+                            for (ks, _) in &self.locals {
+                                if !candidates.iter().any(|c| c == ks) {
+                                    candidates.push(ks.clone());
+                                }
+                            }
                             for p in self.scene.part_names() {
                                 if !self.vars.contains_key(&p) {
                                     candidates.push(p);
@@ -3454,6 +3886,45 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
+    fn scan_comp_filter_end(&self, start: usize, line: usize) -> Result<usize, String> {
+        let mut k = start;
+        let mut p_depth = 0usize;
+        let mut b_depth = 0usize;
+        while k < self.toks.len() {
+            match &self.toks[k].0 {
+                Tok::Eof => return Err(format!("line {line}: unclosed '[' in list comprehension")),
+                Tok::LParen => p_depth += 1,
+                Tok::RParen => {
+                    if p_depth == 0 {
+                        return Err(format!("line {}: unexpected ')' in list comprehension", self.toks[k].1));
+                    }
+                    p_depth -= 1;
+                }
+                Tok::LBracket => b_depth += 1,
+                Tok::RBracket => {
+                    if b_depth == 0 {
+                        break;
+                    }
+                    b_depth -= 1;
+                }
+                Tok::Ident(s)
+                    if p_depth == 0 && b_depth == 0 && matches!(s.as_str(), "if" | "for") =>
+                {
+                    break;
+                }
+                _ => {}
+            }
+            k += 1;
+        }
+        if p_depth != 0 || b_depth != 0 {
+            return Err(format!("line {line}: unclosed delimiter in comprehension filter"));
+        }
+        if k == start {
+            return Err(format!("line {line}: list comprehension: missing condition after 'if'"));
+        }
+        Ok(k)
+    }
+
     fn parse_list_comp(
         &mut self,
         body_start: usize,
@@ -3466,6 +3937,7 @@ impl<'a> Parser<'a> {
             iter_start: usize,
             iter_end: usize,
             is_range: bool,
+            filters: Vec<(usize, usize)>,
         }
 
         let ctx = format!("line {line}: list comprehension");
@@ -3476,7 +3948,7 @@ impl<'a> Parser<'a> {
         self.pos = for_pos;
         while matches!(self.peek(), Tok::Ident(s) if s == "for") {
             self.enter()?;
-            self.bump(); // 'for'
+            self.advance(); // 'for'
             let (var_names, unpack) = self.parse_comp_targets(&ctx)?;
             match self.bump() {
                 Tok::Ident(ref s) if s == "in" => {}
@@ -3508,13 +3980,15 @@ impl<'a> Parser<'a> {
                         break;
                     }
                     Tok::RBracket => b_depth = b_depth.saturating_sub(1),
-                    Tok::Ident(s) if p_depth == 0 && b_depth == 0 && s == "for" => {
+                    Tok::Ident(s)
+                        if p_depth == 0 && b_depth == 0 && matches!(s.as_str(), "for" | "if") =>
+                    {
                         iter_end = Some(self.pos);
                         break;
                     }
                     _ => {}
                 }
-                self.bump();
+                self.advance();
             }
             let Some(end_pos) = iter_end else {
                 for _ in 0..=clauses.len() {
@@ -3528,12 +4002,30 @@ impl<'a> Parser<'a> {
                 }
                 return Err(format!("{ctx}: missing iterable expression after 'in'"));
             }
+            let mut filters = Vec::new();
+            while matches!(self.peek(), Tok::Ident(s) if s == "if") {
+                let if_line = self.line();
+                self.advance(); // 'if'
+                let f_start = self.pos;
+                let f_end = match self.scan_comp_filter_end(f_start, if_line) {
+                    Ok(end) => end,
+                    Err(e) => {
+                        for _ in 0..=clauses.len() {
+                            self.leave();
+                        }
+                        return Err(e);
+                    }
+                };
+                filters.push((f_start, f_end));
+                self.pos = f_end;
+            }
             clauses.push(CompClause {
                 var_names,
                 unpack,
                 iter_start,
                 iter_end: end_pos,
                 is_range,
+                filters,
             });
         }
         let close_res = self.expect(&Tok::RBracket);
@@ -3563,14 +4055,14 @@ impl<'a> Parser<'a> {
                         parser.peek().describe()
                     ));
                 }
-                parser.charge_list_item(&item_val, ctx)?;
+                parser.charge_list_item(&item_val, || ctx.to_string())?;
                 out.push(item_val);
                 return Ok(());
             }
             let cl = &clauses[clause_idx];
             parser.pos = cl.iter_start;
             let items = if cl.is_range {
-                parser.bump(); // "range"
+                parser.advance(); // "range"
                 let (r_pos, r_kw) = parser.parse_call_args()?;
                 if parser.pos != cl.iter_end {
                     return Err(format!(
@@ -3579,9 +4071,11 @@ impl<'a> Parser<'a> {
                         parser.peek().describe()
                     ));
                 }
-                pipe_expr::expand_range(r_pos, r_kw, MAX_COMP_ITERS, ctx)?
+                let has_kw = !r_kw.is_empty();
+                parser.recycle_kw_buf(r_kw);
+                pipe_expr::expand_range(r_pos, has_kw, MAX_COMP_ITERS, ctx)?
             } else {
-                let iter_val = parser.parse_pipe()?;
+                let (iter_val, _, _, _) = parser.parse_or_certified()?;
                 if parser.pos != cl.iter_end {
                     return Err(format!(
                         "line {}: unexpected {} in list comprehension iterable",
@@ -3600,16 +4094,13 @@ impl<'a> Parser<'a> {
             for item in &items {
                 held += parser.hold(item)?;
             }
-            let prev_vars: Vec<(String, Option<Val>)> = cl
-                .var_names
-                .iter()
-                .map(|n| (n.clone(), parser.vars.remove(n)))
-                .collect();
+            let locals_mark = parser.locals.len();
             let item_count = items.len();
             let step_res: Result<(), String> = (|| {
                 for (idx, item) in items.into_iter().enumerate() {
+                    parser.drop_locals(locals_mark);
                     if !cl.unpack {
-                        parser.set_var(cl.var_names[0].clone(), item)?;
+                        parser.push_local(cl.var_names[0].clone(), item)?;
                     } else {
                         let values = pipe_expr::unpack_comp_item(
                             item,
@@ -3619,8 +4110,27 @@ impl<'a> Parser<'a> {
                             ctx,
                         )?;
                         for (name, v) in cl.var_names.iter().zip(values) {
-                            parser.set_var(name.clone(), v)?;
+                            parser.push_local(name.clone(), v)?;
                         }
+                    }
+                    let mut keep = true;
+                    for &(f_start, f_end) in &cl.filters {
+                        parser.pos = f_start;
+                        let (cond_val, _, _, _) = parser.parse_or_certified()?;
+                        if parser.pos != f_end {
+                            return Err(format!(
+                                "line {}: unexpected {} in list comprehension filter",
+                                parser.line(),
+                                parser.peek().describe()
+                            ));
+                        }
+                        if !val_is_truthy(&cond_val) {
+                            keep = false;
+                            break;
+                        }
+                    }
+                    if !keep {
+                        continue;
                     }
                     eval_clauses(parser, clauses, clause_idx + 1, body_start, for_pos, ctx, out)?;
                 }
@@ -3628,9 +4138,7 @@ impl<'a> Parser<'a> {
             })();
 
             parser.release(held);
-            for (name, prev) in prev_vars {
-                parser.restore_var(name, prev);
-            }
+            parser.drop_locals(locals_mark);
             step_res
         }
 
@@ -3647,7 +4155,7 @@ impl<'a> Parser<'a> {
     fn parse_comp_targets(&mut self, ctx: &str) -> Result<(Vec<String>, bool), String> {
         let parenthesized = matches!(self.peek(), Tok::LParen);
         if parenthesized {
-            self.bump();
+            self.advance();
         }
         let mut names: Vec<String> = Vec::new();
         let mut saw_comma = false;
@@ -3658,7 +4166,14 @@ impl<'a> Parser<'a> {
                 (false, _) => "','",
             };
             let name = match self.bump() {
-                Tok::Ident(s) if !matches!(s.as_str(), "for" | "in" | "def") => s,
+                Tok::Ident(s)
+                    if !matches!(
+                        s.as_str(),
+                        "for" | "in" | "def" | "if" | "else" | "and" | "or" | "not"
+                    ) =>
+                {
+                    s
+                }
                 other => {
                     return Err(format!(
                         "{ctx}: expected loop variable name after {after}, got {}",
@@ -3671,7 +4186,7 @@ impl<'a> Parser<'a> {
             }
             names.push(name);
             if matches!(self.peek(), Tok::Comma) {
-                self.bump();
+                self.advance();
                 saw_comma = true;
                 if parenthesized && matches!(self.peek(), Tok::RParen) {
                     break;
@@ -3689,54 +4204,58 @@ impl<'a> Parser<'a> {
     fn eval_macro_call(
         &mut self,
         name: &str,
-        mdef: MacroDef,
+        mdef: &MacroDef,
         pos: Vec<Val>,
-        kw: HashMap<String, Val>,
+        mut kw: KwArgs,
         line: usize,
     ) -> Result<Val, String> {
-        let ctx = format!("line {line}: {name}()");
         if self.macro_depth >= MAX_MACRO_DEPTH {
             return Err(format!(
-                "{ctx}: macro call depth exceeds limit ({MAX_MACRO_DEPTH}). \
+                "line {line}: {name}(): macro call depth exceeds limit ({MAX_MACRO_DEPTH}). \
                  Check for recursion or flatten nested def calls"
             ));
         }
         self.macro_calls += 1;
         if self.macro_calls > MAX_MACRO_CALLS {
             return Err(format!(
-                "{ctx}: total macro calls exceed limit ({MAX_MACRO_CALLS}). \
+                "line {line}: {name}(): total macro calls exceed limit ({MAX_MACRO_CALLS}). \
                  Reuse one _proto mesh with at=[...] or inst() instead of calling a macro per copy"
             ));
         }
         if pos.len() > mdef.params.len() {
             return Err(format!(
-                "{ctx}: takes at most {} positional argument(s), got {}",
+                "line {line}: {name}(): takes at most {} positional argument(s), got {}",
                 mdef.params.len(),
                 pos.len()
             ));
         }
-        let param_names: Vec<&str> = mdef.params.iter().map(|p| p.name.as_str()).collect();
-        check_allowed_kwargs(&kw, &param_names, &ctx)?;
-        for (i, p) in mdef.params.iter().enumerate() {
-            if i < pos.len() && kw.contains_key(&p.name) {
-                return Err(format!(
-                    "{ctx}: parameter '{}' passed both positionally and by keyword",
-                    p.name
-                ));
+        if !kw.is_empty() {
+            let ctx = format!("line {line}: {name}()");
+            let param_names: Vec<&str> = mdef.params.iter().map(|p| p.name.as_str()).collect();
+            check_allowed_kwargs(&kw, &param_names, &ctx)?;
+            for (i, p) in mdef.params.iter().enumerate() {
+                if i < pos.len() && kw.contains_key(&p.name) {
+                    return Err(format!(
+                        "{ctx}: parameter '{}' passed both positionally and by keyword",
+                        p.name
+                    ));
+                }
             }
         }
 
         let saved_toks = std::mem::replace(&mut self.toks, Arc::clone(&mdef.toks));
         let saved_pos = self.pos;
+        let locals_mark = self.locals.len();
         self.macro_depth += 1;
-        let mut shadowed: Vec<(String, Option<Val>)> = Vec::with_capacity(mdef.params.len());
+        let mut pos_buf = pos;
+        let mut pos_drain = pos_buf.drain(..);
 
         let result: Result<Val, String> = (|| {
-            for (i, param) in mdef.params.iter().enumerate() {
-                let val = if i < pos.len() {
-                    pos[i].clone()
-                } else if let Some(v) = kw.get(&param.name) {
-                    v.clone()
+            for param in &mdef.params {
+                let val = if let Some(v) = pos_drain.next() {
+                    v
+                } else if let Some(v) = kw.remove(&param.name) {
+                    v
                 } else if let Some((d_start, d_end)) = param.default_range {
                     self.pos = d_start;
                     let v = self.parse_pipe()?;
@@ -3750,13 +4269,15 @@ impl<'a> Parser<'a> {
                     }
                     v
                 } else {
-                    return Err(format!("{ctx}: missing required argument '{}'", param.name));
+                    return Err(format!(
+                        "line {line}: {name}(): missing required argument '{}'",
+                        param.name
+                    ));
                 };
-                self.hold(&val)?;
-                shadowed.push((param.name.clone(), self.vars.insert(param.name.clone(), val)));
+                self.push_local(param.name.clone(), val)?;
             }
             self.pos = mdef.body_start;
-            let val = self.parse_pipe()?;
+            let (val, certs, _, stamped) = self.parse_pipe_certified_tracked()?;
             if self.pos != mdef.body_end {
                 return Err(format!(
                     "line {}: unexpected {} in body of macro '{name}'",
@@ -3764,12 +4285,18 @@ impl<'a> Parser<'a> {
                     self.peek().describe()
                 ));
             }
+            self.last_fresh_certs = if matches!(val, Val::Mesh(_)) {
+                certs.map(|(s, m)| (s, m, stamped))
+            } else {
+                None
+            };
             Ok(val)
         })();
 
-        for (pname, old) in shadowed.into_iter().rev() {
-            self.restore_var(pname, old);
-        }
+        drop(pos_drain);
+        self.recycle_pos_buf(pos_buf);
+        self.recycle_kw_buf(kw);
+        self.drop_locals(locals_mark);
         self.toks = saved_toks;
         self.pos = saved_pos;
         self.macro_depth = self.macro_depth.saturating_sub(1);
@@ -3834,7 +4361,7 @@ impl<'a> Parser<'a> {
         match val {
             Val::Lambda(l) => Ok(l.clone()),
             Val::Str(name) => {
-                if let Some(mdef) = self.macros.get(name) {
+                if let Some((_, mdef)) = self.macros.iter().find(|(k, _)| k == name) {
                     Ok(LambdaDef {
                         params: mdef.params.iter().map(|p| p.name.clone()).collect(),
                         toks: Arc::clone(&mdef.toks),
@@ -3861,13 +4388,12 @@ impl<'a> Parser<'a> {
         }
         let saved_toks = std::mem::replace(&mut self.toks, Arc::clone(&lam.toks));
         let saved_pos = self.pos;
+        let locals_mark = self.locals.len();
         self.macro_depth += 1;
-        let mut shadowed: Vec<(String, Option<Val>)> = Vec::with_capacity(lam.params.len());
         let result: Result<Val, String> = (|| {
             for (i, pname) in lam.params.iter().enumerate() {
                 if let Some(v) = args.get(i) {
-                    self.hold(v)?;
-                    shadowed.push((pname.clone(), self.vars.insert(pname.clone(), v.clone())));
+                    self.push_local(pname.clone(), v.clone())?;
                 }
             }
             self.pos = lam.body_start;
@@ -3881,50 +4407,79 @@ impl<'a> Parser<'a> {
             }
             Ok(val)
         })();
-        for (pname, old) in shadowed.into_iter().rev() {
-            self.restore_var(pname, old);
-        }
+        self.drop_locals(locals_mark);
         self.toks = saved_toks;
         self.pos = saved_pos;
         self.macro_depth = self.macro_depth.saturating_sub(1);
         result
     }
 
-    fn parse_call_args(&mut self) -> Result<(Vec<Val>, HashMap<String, Val>), String> {
-        let (pos, kw, _) = self.parse_call_args_named()?;
+    #[inline]
+    fn take_pos_buf(&mut self) -> Vec<Val> {
+        self.pos_pool.pop().unwrap_or_else(|| Vec::with_capacity(6))
+    }
+
+    #[inline]
+    fn recycle_pos_buf(&mut self, mut buf: Vec<Val>) {
+        if self.pos_pool.len() < 16 && buf.capacity() <= 32 {
+            buf.clear();
+            self.pos_pool.push(buf);
+        }
+    }
+
+    #[inline]
+    fn take_kw_buf(&mut self) -> KwArgs {
+        self.kw_pool.pop().unwrap_or_default()
+    }
+
+    #[inline]
+    fn recycle_kw_buf(&mut self, mut buf: KwArgs) {
+        if buf.0.capacity() > 0 && self.kw_pool.len() < 16 && buf.0.capacity() <= 16 {
+            buf.0.clear();
+            self.kw_pool.push(buf);
+        }
+    }
+
+    fn parse_call_args(&mut self) -> Result<(Vec<Val>, KwArgs), String> {
+        let (pos, kw, _) = self.parse_call_args_impl(false)?;
         Ok((pos, kw))
     }
 
-    fn parse_call_args_named(&mut self) -> Result<ParsedCallArgs, String> {
+    fn parse_call_args_impl(&mut self, collect_names: bool) -> Result<ParsedCallArgs, String> {
         self.expect(&Tok::LParen)?;
-        let mut pos_args = Vec::new();
-        let mut kw_args = HashMap::new();
+        let mut pos_args = self.take_pos_buf();
+        let mut kw_args = self.take_kw_buf();
         let mut names = ArgNames::default();
         let mut held = 0usize;
         while !matches!(self.peek(), Tok::RParen | Tok::Eof) {
-            if let Tok::Ident(k) = self.peek().clone() {
-                if self.pos + 1 < self.toks.len() && matches!(self.toks[self.pos + 1].0, Tok::Eq) {
-                    if kw_args.contains_key(&k) {
-                        return Err(format!(
-                            "line {}: duplicate keyword argument '{k}'",
-                            self.line()
-                        ));
+            let is_kw = self.pos + 1 < self.toks.len()
+                && matches!(self.toks[self.pos + 1].0, Tok::Eq)
+                && matches!(self.peek(), Tok::Ident(_));
+            if is_kw {
+                let Tok::Ident(k_str) = self.bump() else {
+                    unreachable!();
+                };
+                if kw_args.contains_key(&k_str) {
+                    return Err(format!(
+                        "line {}: duplicate keyword argument '{k_str}'",
+                        self.line()
+                    ));
+                }
+                self.advance();
+                let arg_start = self.pos;
+                let v = self.parse_arg_expr()?;
+                held += self.hold(&v)?;
+                if collect_names && self.pos == arg_start + 1 {
+                    if let Tok::Ident(ref id) = self.toks[arg_start].0 {
+                        names.kw.insert(k_str.clone(), id.clone());
                     }
-                    self.bump();
-                    self.bump();
-                    let arg_start = self.pos;
-                    let v = self.parse_pipe()?;
-                    held += self.hold(&v)?;
-                    if self.pos == arg_start + 1 {
-                        if let Tok::Ident(ref id) = self.toks[arg_start].0 {
-                            names.kw.insert(k.clone(), id.clone());
-                        }
-                    }
-                    kw_args.insert(k, v);
-                } else {
-                    let arg_start = self.pos;
-                    let v = self.parse_pipe()?;
-                    held += self.hold(&v)?;
+                }
+                kw_args.insert(k_str, v);
+            } else {
+                let arg_start = self.pos;
+                let v = self.parse_arg_expr()?;
+                held += self.hold(&v)?;
+                if collect_names {
                     let arg_name = if self.pos == arg_start + 1 {
                         if let Tok::Ident(ref id) = self.toks[arg_start].0 {
                             Some(id.clone())
@@ -3934,27 +4489,12 @@ impl<'a> Parser<'a> {
                     } else {
                         None
                     };
-                    pos_args.push(v);
                     names.pos.push(arg_name);
                 }
-            } else {
-                let arg_start = self.pos;
-                let v = self.parse_pipe()?;
-                held += self.hold(&v)?;
-                let arg_name = if self.pos == arg_start + 1 {
-                    if let Tok::Ident(ref id) = self.toks[arg_start].0 {
-                        Some(id.clone())
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                };
                 pos_args.push(v);
-                names.pos.push(arg_name);
             }
             if matches!(self.peek(), Tok::Comma) {
-                self.bump();
+                self.advance();
             } else {
                 break;
             }
@@ -3968,7 +4508,7 @@ impl<'a> Parser<'a> {
         &mut self,
         name: &str,
         pos: Vec<Val>,
-        kw: HashMap<String, Val>,
+        kw: KwArgs,
         arg_names: &ArgNames,
         line: usize,
     ) -> Result<Val, String> {
@@ -3980,12 +4520,87 @@ impl<'a> Parser<'a> {
         &mut self,
         name: &str,
         pos: Vec<Val>,
-        kw: HashMap<String, Val>,
+        kw: KwArgs,
         arg_names: &ArgNames,
         line: usize,
     ) -> Result<Val, String> {
-        if let Some(mdef) = self.macros.get(name).cloned() {
-            return self.eval_macro_call(name, mdef, pos, kw, line);
+        if let Some((_, mdef)) = self.macros.iter().find(|(k, _)| k == name) {
+            let mdef = Rc::clone(mdef);
+            return self.eval_macro_call(name, &mdef, pos, kw, line);
+        }
+        // Fast paths for common primitives (`box`, `cyl`/`cylinder`/`prism`) with numeric args
+        // (including `cyl(r, h, segs=N)`): avoids `format!("line {line}: {name}()")`, recycles
+        // `pos`/`kw`, and skips redundant initial certificate stamping when piped immediately.
+        let defer_stamp = self.bool_read_depth == 0 && matches!(self.peek(), Tok::Pipe);
+        if kw.is_empty() && name == "box" {
+            if let [Val::Num(sx), Val::Num(sy), Val::Num(sz)] = pos.as_slice() {
+                let (sx, sy, sz) = (*sx, *sy, *sz);
+                if sx.is_finite()
+                    && sy.is_finite()
+                    && sz.is_finite()
+                    && sx > 1e-9
+                    && sy > 1e-9
+                    && sz > 1e-9
+                {
+                    self.recycle_pos_buf(pos);
+                    self.recycle_kw_buf(kw);
+                    let op_id = self.scene.next_op();
+                    let mesh = if defer_stamp {
+                        self.last_fresh_certs = Some((true, true, false));
+                        sculta_core::primitives::make_box_raw(sx, sy, sz, op_id)
+                    } else {
+                        self.last_fresh_certs = Some((true, true, true));
+                        sculta_core::primitives::make_box(sx, sy, sz, op_id)
+                    };
+                    return Ok(Val::Mesh(Arc::new(mesh)));
+                }
+            }
+        } else if matches!(name, "cyl" | "cylinder" | "prism")
+            && kw.len() <= 1
+            && self.scene.chord_tol().is_none()
+        {
+            let cyl_args = if kw.is_empty() {
+                match pos.as_slice() {
+                    [Val::Num(r), Val::Num(h)] => Some((*r, *h, 32usize)),
+                    [Val::Num(r), Val::Num(h), Val::Num(s)]
+                        if s.is_finite()
+                            && *s >= 3.0
+                            && *s <= 128.0
+                            && (*s - s.round()).abs() <= 1e-9 =>
+                    {
+                        Some((*r, *h, s.round() as usize))
+                    }
+                    _ => None,
+                }
+            } else {
+                match (pos.as_slice(), kw.0.as_slice()) {
+                    ([Val::Num(r), Val::Num(h)], [(k, Val::Num(s))])
+                        if matches!(k.as_str(), "segs" | "segments" | "sides" | "n")
+                            && s.is_finite()
+                            && *s >= 3.0
+                            && *s <= 128.0
+                            && (*s - s.round()).abs() <= 1e-9 =>
+                    {
+                        Some((*r, *h, s.round() as usize))
+                    }
+                    _ => None,
+                }
+            };
+            if let Some((r, h, segs)) = cyl_args {
+                if r.is_finite() && h.is_finite() && r > 1e-9 && h > 1e-9 {
+                    self.recycle_pos_buf(pos);
+                    self.recycle_kw_buf(kw);
+                    let op_id = self.scene.next_op();
+                    let mesh = if defer_stamp {
+                        self.last_fresh_certs = Some((true, true, false));
+                        sculta_core::primitives::make_cylinder_raw(r, h, segs, op_id)
+                    } else {
+                        self.last_fresh_certs = Some((true, true, true));
+                        sculta_core::primitives::make_cylinder(r, h, segs, op_id)
+                    };
+                    return Ok(Val::Mesh(Arc::new(mesh)));
+                }
+            }
         }
         let ctx = format!("line {line}: {name}()");
         if let Some(allowed) = allowed_call_kwargs(name) {
@@ -4249,6 +4864,8 @@ impl<'a> Parser<'a> {
                     .or_else(|| kw.values().next())
                     .ok_or_else(|| format!("{ctx}: missing argument 'xs' (pos 0)"))?;
                 let items = match v {
+                    Val::Num3(_) if name == "len" => return Ok(Val::Num(3.0)),
+                    Val::Num3([a, b, c]) => return finite_result(*a + *b + *c, &ctx),
                     Val::List(items) if name == "len" => return Ok(Val::Num(items.len() as f64)),
                     Val::List(items) => items,
                     Val::Str(s) | Val::BareAxis(s) if name == "len" => {
@@ -4283,6 +4900,7 @@ impl<'a> Parser<'a> {
                 let weights: Option<Vec<f64>> = kw
                     .get("weights")
                     .map(|v| match v {
+                        Val::Num3([a, b, c]) => Ok(vec![*a, *b, *c]),
                         Val::List(items) => items
                             .iter()
                             .map(|it| it.as_num(&ctx))
@@ -4428,9 +5046,11 @@ impl<'a> Parser<'a> {
                 }
             }
             "range" => {
+                let has_kw = !kw.is_empty();
+                self.recycle_kw_buf(kw);
                 return Ok(Val::List(pipe_expr::expand_range(
                     pos,
-                    kw,
+                    has_kw,
                     MAX_COMP_ITERS,
                     &ctx,
                 )?));
@@ -4657,7 +5277,7 @@ impl<'a> Parser<'a> {
                         let v = pos.first().or(kw.get("mode")).ok_or(format!(
                             "{ctx}: missing pivot mode (\"origin\", \"center\", \"base\")"
                         ))?;
-                        if kw.contains_key("at") || matches!(v, Val::List(_)) {
+                        if kw.contains_key("at") || matches!(v, Val::List(_) | Val::Num3(_)) {
                             return Err(format!("{ctx}: a point pivot applies to one part: `part | pivot((x, y, z))`"));
                         }
                         self.scene.export_settings.pivot =
@@ -4778,6 +5398,12 @@ impl<'a> Parser<'a> {
                             ));
                         }
                         vec![one; n]
+                    } else if let Val::Num3([a, b, c]) = sv {
+                        if n == 3 {
+                            vec![Vec3::splat(*a), Vec3::splat(*b), Vec3::splat(*c)]
+                        } else {
+                            return Err(format!("{ctx}: scale list has 3 items for {n} instances"));
+                        }
                     } else if let Val::List(items) = sv {
                         let mut out = Vec::with_capacity(items.len());
                         for it in items {
@@ -4991,11 +5617,11 @@ impl<'a> Parser<'a> {
             "decal_anchor" | "anchor" if !matches!(pos.first(), Some(Val::Mesh(_))) => {
                 let part_opt = kw.get("part").map(|v| v.as_str(&ctx)).transpose()?;
                 let target_mesh = match part_opt {
-                    Some(p) => self.scene.get_part(p).ok(),
+                    Some(p) => self.scene.try_get_part(p),
                     None => self
                         .scene
                         .last_part_name()
-                        .and_then(|p| self.scene.get_part(p).ok()),
+                        .and_then(|p| self.scene.try_get_part(p)),
                 };
                 let anchor = parse_decal_anchor_val(
                     &pos,
@@ -5037,6 +5663,7 @@ impl<'a> Parser<'a> {
         let op_id = self.scene.next_op();
         // `arc_tube` also takes its place by position; it is set after `rot=`, like `at=`.
         let mut arc_center = Vec3::ZERO;
+        let mut prim_certs: Option<(bool, bool, bool)> = None;
         let mut mesh = match name {
             "box" => {
                 let sx = get_num_any(0, &["sx", "x", "w", "width"], None)?;
@@ -5053,6 +5680,7 @@ impl<'a> Parser<'a> {
                         "{ctx}: box requires finite dimensions > 1e-9 (sx={sx}, sy={sy}, sz={sz})"
                     ));
                 }
+                prim_certs = Some((true, true, true));
                 sculta_core::primitives::make_box(sx, sy, sz, op_id)
             }
             "cyl" | "cylinder" | "prism" => {
@@ -5076,7 +5704,11 @@ impl<'a> Parser<'a> {
                 let mut m = sculta_core::primitives::make_cylinder_with_max_segs(
                     r, h, segs, max_segs, op_id,
                 );
-                orient_along_axis(&mut m, kw.get("axis").or(pos.get(3)), &ctx)?;
+                let axis_arg = kw.get("axis").or(pos.get(3));
+                orient_along_axis(&mut m, axis_arg, &ctx)?;
+                if axis_arg.is_none() {
+                    prim_certs = Some((true, true, true));
+                }
                 m
             }
             "cone" | "frustum" => {
@@ -5104,7 +5736,11 @@ impl<'a> Parser<'a> {
                 let mut m = sculta_core::primitives::make_cone_with_max_segs(
                     r0, r1, h, segs, max_segs, op_id,
                 );
-                orient_along_axis(&mut m, kw.get("axis"), &ctx)?;
+                let axis_arg = kw.get("axis");
+                orient_along_axis(&mut m, axis_arg, &ctx)?;
+                if axis_arg.is_none() {
+                    prim_certs = Some((true, true, true));
+                }
                 m
             }
             "sphere" => {
@@ -5125,6 +5761,7 @@ impl<'a> Parser<'a> {
                     }
                     None => (segs / 2).max(12),
                 };
+                prim_certs = Some((true, true, true));
                 sculta_core::primitives::make_sphere_with_max_segs(
                     r, segs, rings, segs, max_rings, op_id,
                 )
@@ -5980,6 +6617,7 @@ impl<'a> Parser<'a> {
         if let Some(rot) = kw.get_any(&["rot", "rotate"]) {
             let rv = rot.as_vec3(&ctx)?;
             mesh.rotate_deg(rv.x, rv.y, rv.z);
+            prim_certs = None;
         }
         if name == "arc_tube" {
             mesh.translate(arc_center);
@@ -5995,8 +6633,10 @@ impl<'a> Parser<'a> {
                     ));
                 }
                 if pts.len() == 1 {
-                    mesh.translate(pts[0]);
+                    let (si, mf) = mesh.translate_certified(pts[0], prim_certs.map(|(s, m, _)| (s, m)));
+                    prim_certs = Some((si, mf, pts[0] == Vec3::ZERO && prim_certs.is_some_and(|(_, _, st)| st)));
                 } else if pts.len() > 1 {
+                    prim_certs = None;
                     let base = mesh;
                     let base_bb = base.aabb();
                     let mut combined = PolyMesh::new();
@@ -6048,10 +6688,13 @@ impl<'a> Parser<'a> {
                 let z0 = z0v.as_num(&ctx)?;
                 let bb = mesh.aabb();
                 if bb.is_valid() {
-                    mesh.translate(Vec3::new(0.0, 0.0, z0 - bb.min.z));
+                    let delta = Vec3::new(0.0, 0.0, z0 - bb.min.z);
+                    let (si, mf) = mesh.translate_certified(delta, prim_certs.map(|(s, m, _)| (s, m)));
+                    prim_certs = Some((si, mf, delta == Vec3::ZERO && prim_certs.is_some_and(|(_, _, st)| st)));
                 }
             }
         }
+        self.last_fresh_certs = prim_certs;
         Ok(Val::Mesh(Arc::new(mesh)))
     }
 
@@ -6060,7 +6703,7 @@ impl<'a> Parser<'a> {
         &mut self,
         name: &str,
         pos: &[Val],
-        kw: &HashMap<String, Val>,
+        kw: &KwArgs,
         arg_names: &ArgNames,
         ctx: &str,
     ) -> Result<Val, String> {
@@ -6077,7 +6720,7 @@ impl<'a> Parser<'a> {
         };
         let get_num_any = |idx: usize, keys: &[&str], def: Option<f64>| -> Result<f64, String> {
             for k in keys {
-                if let Some(v) = kw.get(*k) {
+                if let Some(v) = kw.get(k) {
                     return v.as_num(ctx);
                 }
             }
@@ -6278,7 +6921,7 @@ impl<'a> Parser<'a> {
         &mut self,
         name: &str,
         pos: &[Val],
-        kw: &HashMap<String, Val>,
+        kw: &KwArgs,
         ctx: &str,
     ) -> Result<Val, String> {
         let get_num = |idx: usize, key: &str, def: Option<f64>| -> Result<f64, String> {
@@ -6294,7 +6937,7 @@ impl<'a> Parser<'a> {
         };
         let get_num_any = |idx: usize, keys: &[&str], def: Option<f64>| -> Result<f64, String> {
             for k in keys {
-                if let Some(v) = kw.get(*k) {
+                if let Some(v) = kw.get(k) {
                     return v.as_num(ctx);
                 }
             }
@@ -6401,7 +7044,7 @@ impl<'a> Parser<'a> {
         &mut self,
         name: &str,
         pos: Vec<Val>,
-        mut kw: HashMap<String, Val>,
+        mut kw: KwArgs,
         line: usize,
         ctx: &str,
     ) -> Result<Val, String> {
@@ -6426,7 +7069,7 @@ impl<'a> Parser<'a> {
         input: Val,
         op_name: &str,
         pos: Vec<Val>,
-        kw: HashMap<String, Val>,
+        kw: KwArgs,
         line: usize,
     ) -> Result<Val, String> {
         let ctx = format!("line {line}: | {op_name}()");
@@ -6575,7 +7218,7 @@ impl<'a> Parser<'a> {
         mesh: Arc<PolyMesh>,
         op_name: &str,
         pos: Vec<Val>,
-        kw: HashMap<String, Val>,
+        kw: KwArgs,
         line: usize,
     ) -> Result<PolyMesh, String> {
         let (mut out, certs, _) = self.apply_pipe_op_certified(
@@ -6606,23 +7249,65 @@ impl<'a> Parser<'a> {
         known_checks: CachedChecks,
         op_name: &str,
         pos: Vec<Val>,
-        kw: HashMap<String, Val>,
+        kw: KwArgs,
         line: usize,
         lhs_ident: Option<&str>,
         arg_tok_span: Option<(usize, usize)>,
     ) -> Result<CertifiedMesh, String> {
+        // Non-boolean transform & metadata ops are not op-cached and can never emit boolean
+        // tool nudges; bypass op-cache & TLS nudge-collector setup/teardown cleanly.
+        if matches!(op_name, "move" | "translate" | "align_z0") {
+            return self
+                .apply_translate_op_certified(
+                    Arc::unwrap_or_clone(mesh),
+                    known_certs,
+                    known_checks,
+                    op_name,
+                    pos,
+                    kw,
+                    line,
+                )
+                .map_err(|err| attach_topic_usage_hint(op_name, err));
+        }
+        if matches!(op_name, "mat" | "material") {
+            let has_tex = kw.0.iter().any(|(k, _)| {
+                matches!(
+                    k.as_str(),
+                    "texture" | "map" | "base_color_texture" | "emissive_texture" | "emissive_map"
+                )
+            });
+            if !has_tex {
+                return self
+                    .apply_mat_op_fast(Arc::unwrap_or_clone(mesh), op_name, pos, kw, line)
+                    .map(|m| (m, known_certs, known_checks))
+                    .map_err(|err| attach_topic_usage_hint(op_name, err));
+            }
+            return self
+                .apply_pipe_op_inner(Arc::unwrap_or_clone(mesh), op_name, pos, kw, line)
+                .map(|m| (m, known_certs, known_checks))
+                .map_err(|err| attach_topic_usage_hint(op_name, err));
+        }
+        if matches!(
+            op_name,
+            "color" | "smooth" | "flat" | "pivot" | "decal_anchor" | "anchor" | "group"
+        ) {
+            return self
+                .apply_pipe_op_inner(Arc::unwrap_or_clone(mesh), op_name, pos, kw, line)
+                .map(|m| (m, known_certs, known_checks))
+                .map_err(|err| attach_topic_usage_hint(op_name, err));
+        }
         let key = self.op_key(&mesh, known_certs, known_checks, op_name, &pos, &kw);
         if let Some(hit) = key.as_ref().and_then(|k| self.scene.cached_op(k)) {
             return Ok(hit);
         }
         let mark = self.scene.op_mark();
         // Carry cached overlap/self-intersection verdicts (and manifold cert) across similarity
-        // transforms (`move`, `rot`, positive uniform `scale`) unless a huge translation could
-        // lose enough f64 mantissa bits to collapse a tiny gap (#830).
+        // transforms (`rot`, positive uniform `scale`) unless coordinates could lose enough
+        // f64 mantissa bits to collapse a tiny gap (#830).
         let can_preserve = (known_checks.0.is_some()
             || known_checks.1.is_some()
             || known_certs.is_some())
-            && matches!(op_name, "move" | "translate" | "rot" | "rotate" | "scale");
+            && matches!(op_name, "rot" | "rotate" | "scale");
         let preserved = if can_preserve {
             let preserve_checks = match op_name {
                 "scale" => {
@@ -6634,32 +7319,6 @@ impl<'a> Parser<'a> {
                         (Some(x), Some(y), Some(z))
                             if x.is_finite() && x > 0.0 && x == y && y == z
                     )
-                }
-                "move" | "translate" => {
-                    let bb = mesh.aabb();
-                    let sz = bb.size();
-                    let ext = sz.x.max(sz.y).max(sz.z);
-                    let shift = if pos.len() == 1 {
-                        pos[0].as_vec3("").ok()
-                    } else {
-                        Some(Vec3::new(
-                            pos.first().and_then(|v| v.as_num("").ok()).unwrap_or(0.0),
-                            pos.get(1).and_then(|v| v.as_num("").ok()).unwrap_or(0.0),
-                            pos.get(2).and_then(|v| v.as_num("").ok()).unwrap_or(0.0),
-                        ))
-                    };
-                    if let Some(d) = shift {
-                        let max_abs = bb.min.x.abs().max(bb.max.x.abs())
-                            .max(bb.min.y.abs()).max(bb.max.y.abs())
-                            .max(bb.min.z.abs()).max(bb.max.z.abs());
-                        let d_max = d.x.abs().max(d.y.abs()).max(d.z.abs());
-                        ext > 0.0
-                            && ext.is_finite()
-                            && d_max.is_finite()
-                            && (max_abs + d_max) <= 1024.0 * ext
-                    } else {
-                        false
-                    }
                 }
                 "rot" | "rotate" => {
                     let bb = mesh.aabb();
@@ -6737,7 +7396,7 @@ impl<'a> Parser<'a> {
         checks: CachedChecks,
         op_name: &str,
         pos: &[Val],
-        kw: &HashMap<String, Val>,
+        kw: &KwArgs,
     ) -> Option<OpKey> {
         let cacheable = is_boolean_op(op_name)
             || is_smooth_boolean_op(op_name)
@@ -6762,11 +7421,11 @@ impl<'a> Parser<'a> {
         }
         key.mesh(mesh);
         pos.iter().for_each(|v| v.hash_content(&mut key));
-        let mut names: Vec<&String> = kw.keys().collect();
-        names.sort_unstable();
-        for name in names {
+        let mut pairs: Vec<(&str, &Val)> = kw.0.iter().map(|(k, v)| (k.as_str(), v)).collect();
+        pairs.sort_unstable_by_key(|&(k, _)| k);
+        for (name, val) in pairs {
             key.text(name);
-            kw[name].hash_content(&mut key);
+            val.hash_content(&mut key);
         }
         self.scene.op_key(key)
     }
@@ -6777,7 +7436,7 @@ impl<'a> Parser<'a> {
         known_certs: Option<(bool, bool)>,
         op_name: &str,
         pos: Vec<Val>,
-        kw: HashMap<String, Val>,
+        kw: KwArgs,
         line: usize,
     ) -> Result<(PolyMesh, (bool, bool)), String> {
         let ctx = format!("line {line}: | {op_name}()");
@@ -6919,12 +7578,365 @@ impl<'a> Parser<'a> {
         }
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "carries input mesh, certificates, cached verdicts, op name, args and line"
+    )]
+    fn apply_translate_op_certified(
+        &mut self,
+        mut mesh: PolyMesh,
+        known_certs: Option<(bool, bool)>,
+        known_checks: CachedChecks,
+        op_name: &str,
+        pos: Vec<Val>,
+        kw: KwArgs,
+        line: usize,
+    ) -> Result<CertifiedMesh, String> {
+        let preserve_for_delta = |mesh: &PolyMesh, d: Vec3| -> bool {
+            let bb = mesh.aabb();
+            let sz = bb.size();
+            let ext = sz.x.max(sz.y).max(sz.z);
+            let max_abs = bb.min.x.abs().max(bb.max.x.abs())
+                .max(bb.min.y.abs()).max(bb.max.y.abs())
+                .max(bb.min.z.abs()).max(bb.max.z.abs());
+            let d_max = d.x.abs().max(d.y.abs()).max(d.z.abs());
+            ext > 0.0
+                && ext.is_finite()
+                && d_max.is_finite()
+                && (max_abs + d_max) <= 1024.0 * ext
+        };
+        let finish_translate = |mesh: &mut PolyMesh, delta: Vec3| -> (Option<(bool, bool)>, CachedChecks) {
+            let safe = preserve_for_delta(mesh, delta);
+            if safe {
+                let (si_c, mf_c) = mesh.translate_certified(delta, known_certs);
+                let si = si_c || known_checks.1 == Some(sculta_core::boolean::OverlapCheck::Clear);
+                let checks = (
+                    known_checks.0,
+                    known_checks.1.or_else(|| {
+                        si.then_some(sculta_core::boolean::OverlapCheck::Clear)
+                    }),
+                );
+                let certs = (si || mf_c).then_some((si, mf_c));
+                (certs, checks)
+            } else {
+                mesh.translate(delta);
+                (None, (None, None))
+            }
+        };
+        // Fast path for the common `| move(x, y, z)` call with 3 numeric args and no kwargs:
+        // avoids allocating `format!("line {line}: | {op_name}()")`.
+        if kw.is_empty() && matches!(op_name, "move" | "translate") {
+            if let [Val::Num(x), Val::Num(y), Val::Num(z)] = pos.as_slice() {
+                let delta = Vec3::new(*x, *y, *z);
+                self.recycle_pos_buf(pos);
+                self.recycle_kw_buf(kw);
+                let (certs, checks) = finish_translate(&mut mesh, delta);
+                return Ok((mesh, certs, checks));
+            }
+        }
+        let ctx = format!("line {line}: | {op_name}()");
+        if let Some(allowed) = allowed_pipe_kwargs(op_name) {
+            check_allowed_kwargs(&kw, allowed, &ctx)?;
+        }
+        check_positional_count(
+            pos.len(),
+            max_pipe_positional(op_name),
+            allowed_pipe_kwargs(op_name),
+            &ctx,
+        )?;
+        let delta = match op_name {
+            "move" | "translate" => {
+                if pos.len() == 1 {
+                    pos[0].as_vec3(&ctx)?
+                } else {
+                    Vec3::new(
+                        pos.first()
+                            .map(|v| v.as_num(&ctx))
+                            .transpose()?
+                            .unwrap_or(0.0),
+                        pos.get(1)
+                            .map(|v| v.as_num(&ctx))
+                            .transpose()?
+                            .unwrap_or(0.0),
+                        pos.get(2)
+                            .map(|v| v.as_num(&ctx))
+                            .transpose()?
+                            .unwrap_or(0.0),
+                    )
+                }
+            }
+            "align_z0" => {
+                let z = pos
+                    .first()
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(0.0);
+                let bb = mesh.aabb();
+                if bb.is_valid() {
+                    Vec3::new(0.0, 0.0, z - bb.min.z)
+                } else {
+                    Vec3::ZERO
+                }
+            }
+            _ => unreachable!(),
+        };
+        let (certs, checks) = finish_translate(&mut mesh, delta);
+        self.recycle_pos_buf(pos);
+        self.recycle_kw_buf(kw);
+        Ok((mesh, certs, checks))
+    }
+
+    fn apply_mat_op_fast(
+        &mut self,
+        mut mesh: PolyMesh,
+        op_name: &str,
+        mut pos: Vec<Val>,
+        mut kw: KwArgs,
+        line: usize,
+    ) -> Result<PolyMesh, String> {
+        if pos.len() > 5 {
+            let ctx = format!("line {line}: | {op_name}()");
+            if let Some(allowed) = allowed_pipe_kwargs(op_name) {
+                check_allowed_kwargs(&kw, allowed, &ctx)?;
+            }
+            check_positional_count(pos.len(), max_pipe_positional(op_name), allowed_pipe_kwargs(op_name), &ctx)?;
+        }
+        let mut kw_name_idx: Option<usize> = None;
+        let mut kw_color: Option<usize> = None;
+        let mut kw_metallic: Option<usize> = None;
+        let mut kw_m: Option<usize> = None;
+        let mut kw_roughness: Option<usize> = None;
+        let mut kw_r: Option<usize> = None;
+        let mut kw_alpha: Option<usize> = None;
+        let mut kw_opacity: Option<usize> = None;
+        let mut kw_a: Option<usize> = None;
+        let mut kw_emissive: Option<usize> = None;
+        let mut kw_emissive_strength: Option<usize> = None;
+        let mut kw_transmission: Option<usize> = None;
+        let mut kw_ior: Option<usize> = None;
+        let mut kw_double_sided: Option<usize> = None;
+        let mut kw_faces: Option<usize> = None;
+        let mut kw_tag: Option<usize> = None;
+        let mut all_name_or_filter = true;
+        for (idx, (k, _)) in kw.0.iter().enumerate() {
+            match k.as_str() {
+                "name" => kw_name_idx = Some(idx),
+                "faces" => kw_faces = Some(idx),
+                "tag" => kw_tag = Some(idx),
+                "color" => {
+                    all_name_or_filter = false;
+                    kw_color = Some(idx);
+                }
+                "metallic" => {
+                    all_name_or_filter = false;
+                    kw_metallic = Some(idx);
+                }
+                "m" => {
+                    all_name_or_filter = false;
+                    kw_m = Some(idx);
+                }
+                "roughness" => {
+                    all_name_or_filter = false;
+                    kw_roughness = Some(idx);
+                }
+                "r" => {
+                    all_name_or_filter = false;
+                    kw_r = Some(idx);
+                }
+                "alpha" => {
+                    all_name_or_filter = false;
+                    kw_alpha = Some(idx);
+                }
+                "opacity" => {
+                    all_name_or_filter = false;
+                    kw_opacity = Some(idx);
+                }
+                "a" => {
+                    all_name_or_filter = false;
+                    kw_a = Some(idx);
+                }
+                "emissive" => {
+                    all_name_or_filter = false;
+                    kw_emissive = Some(idx);
+                }
+                "emissive_strength" => {
+                    all_name_or_filter = false;
+                    kw_emissive_strength = Some(idx);
+                }
+                "transmission" => {
+                    all_name_or_filter = false;
+                    kw_transmission = Some(idx);
+                }
+                "ior" => {
+                    all_name_or_filter = false;
+                    kw_ior = Some(idx);
+                }
+                "double_sided" => {
+                    all_name_or_filter = false;
+                    kw_double_sided = Some(idx);
+                }
+                _ => {
+                    let ctx = format!("line {line}: | {op_name}()");
+                    if let Some(allowed) = allowed_pipe_kwargs(op_name) {
+                        check_allowed_kwargs(&kw, allowed, &ctx)?;
+                    }
+                    return Err(format!("{ctx}: unknown keyword argument '{k}'"));
+                }
+            }
+        }
+        let mk_ctx = || format!("line {line}: | {op_name}()");
+        let mname = if let Some(idx) = kw_name_idx {
+            match &mut kw.0[idx].1 {
+                Val::Str(s) | Val::BareAxis(s) => std::mem::take(s),
+                v => v.as_str(&mk_ctx())?.to_string(),
+            }
+        } else if let Some(v) = pos.first_mut() {
+            match v {
+                Val::Str(s) | Val::BareAxis(s) => std::mem::take(s),
+                _ => v.as_str(&mk_ctx())?.to_string(),
+            }
+        } else {
+            String::from("mat")
+        };
+        let mut rgba = match kw_color.map(|i| &kw.0[i].1).or_else(|| pos.get(1)) {
+            Some(Val::Num3([r, g, b])) => [*r as f32, *g as f32, *b as f32, 1.0],
+            Some(cv) => match cv {
+                Val::List(v) if v.len() == 3 => {
+                    if let [Val::Num(r), Val::Num(g), Val::Num(b)] = v.as_slice() {
+                        [*r as f32, *g as f32, *b as f32, 1.0]
+                    } else {
+                        cv.as_rgba(&mk_ctx())?
+                    }
+                }
+                _ => cv.as_rgba(&mk_ctx())?,
+            },
+            None => [0.78, 0.80, 0.84, 1.0],
+        };
+        let metallic = match kw_metallic.or(kw_m).map(|i| &kw.0[i].1).or_else(|| pos.get(2)) {
+            Some(Val::Num(n)) => *n as f32,
+            Some(v) => v.as_num(&mk_ctx())? as f32,
+            None => 0.0,
+        };
+        let roughness = match kw_roughness.or(kw_r).map(|i| &kw.0[i].1).or_else(|| pos.get(3)) {
+            Some(Val::Num(n)) => *n as f32,
+            Some(v) => v.as_num(&mk_ctx())? as f32,
+            None => 0.5,
+        };
+        if let Some(av) = kw_alpha
+            .or(kw_opacity)
+            .or(kw_a)
+            .map(|i| &kw.0[i].1)
+            .or_else(|| pos.get(4))
+        {
+            rgba[3] = match av {
+                Val::Num(n) => *n as f32,
+                v => v.as_num(&mk_ctx())? as f32,
+            };
+        }
+        if rgba[0] < 0.0 || rgba[0] > 1.0 || rgba[1] < 0.0 || rgba[1] > 1.0 || rgba[2] < 0.0 || rgba[2] > 1.0 {
+            warn_if_outside_unit(self.scene, &mk_ctx(), "color", &rgba[..3]);
+        }
+        if !(0.0..=1.0).contains(&rgba[3]) {
+            warn_if_outside_unit(self.scene, &mk_ctx(), "alpha", &rgba[3..]);
+        }
+        if !(0.0..=1.0).contains(&metallic) {
+            warn_if_outside_unit(self.scene, &mk_ctx(), "metallic", &[metallic]);
+        }
+        if !(0.0..=1.0).contains(&roughness) {
+            warn_if_outside_unit(self.scene, &mk_ctx(), "roughness", &[roughness]);
+        }
+        rgba = [
+            rgba[0].clamp(0.0, 1.0),
+            rgba[1].clamp(0.0, 1.0),
+            rgba[2].clamp(0.0, 1.0),
+            rgba[3].clamp(0.0, 1.0),
+        ];
+        let emissive = if let Some(ev) = kw_emissive.map(|i| &kw.0[i].1) {
+            let v = ev.as_vec3(&mk_ctx())?;
+            let e = [v.x as f32, v.y as f32, v.z as f32];
+            if e.iter().any(|c| !(0.0..=1.0).contains(c)) {
+                warn_if_outside_unit(self.scene, &mk_ctx(), "emissive", &e);
+            }
+            e.map(|c| c.clamp(0.0, 1.0))
+        } else {
+            [0.0, 0.0, 0.0]
+        };
+        let emissive_strength = match kw_emissive_strength.map(|i| &kw.0[i].1) {
+            Some(Val::Num(n)) => *n as f32,
+            Some(v) => v.as_num(&mk_ctx())? as f32,
+            None => 1.0,
+        };
+        if emissive_strength < 0.0 || !emissive_strength.is_finite() {
+            warn_if_outside_range(
+                self.scene,
+                &mk_ctx(),
+                "emissive_strength",
+                &[emissive_strength],
+                0.0,
+                f32::INFINITY,
+                "",
+            );
+        }
+        let transmission = match kw_transmission.map(|i| &kw.0[i].1) {
+            Some(Val::Num(n)) => *n as f32,
+            Some(v) => v.as_num(&mk_ctx())? as f32,
+            None => 0.0,
+        };
+        if !(0.0..=1.0).contains(&transmission) {
+            warn_if_outside_unit(self.scene, &mk_ctx(), "transmission", &[transmission]);
+        }
+        let ior = match kw_ior.map(|i| &kw.0[i].1) {
+            Some(Val::Num(n)) => *n as f32,
+            Some(v) => v.as_num(&mk_ctx())? as f32,
+            None => 1.5,
+        };
+        if !(1.0..=3.0).contains(&ior) {
+            warn_if_outside_range(self.scene, &mk_ctx(), "ior", &[ior], 1.0, 3.0, "");
+        }
+        let double_sided = match kw_double_sided.map(|i| &kw.0[i].1) {
+            Some(Val::Bool(b)) => *b,
+            Some(v) => v.as_bool(&mk_ctx())?,
+            None => false,
+        };
+        let tag_filter = match kw_faces.or(kw_tag).map(|i| &kw.0[i].1) {
+            Some(Val::Str(s)) | Some(Val::BareAxis(s)) => Some(s.as_str()),
+            Some(v) => Some(v.as_str(&mk_ctx())?),
+            None => None,
+        };
+        let mat = sculta_core::Material {
+            name: mname,
+            color: rgba,
+            metallic: metallic.clamp(0.0, 1.0),
+            roughness: roughness.clamp(0.0, 1.0),
+            emissive,
+            emissive_strength: emissive_strength.max(0.0),
+            transmission: transmission.clamp(0.0, 1.0),
+            ior: ior.clamp(1.0, 3.0),
+            double_sided,
+            ..Default::default()
+        };
+        if (pos.len() == 1 || (pos.is_empty() && kw_name_idx.is_some())) && all_name_or_filter {
+            self.name_only_mats
+                .entry(mat.name.clone())
+                .or_insert_with(|| NameOnlyMaterial {
+                    line,
+                    material: mat.clone(),
+                    used: false,
+                    other_owner: None,
+                });
+        }
+        mesh.assign_material(mat, tag_filter);
+        self.recycle_pos_buf(pos);
+        self.recycle_kw_buf(kw);
+        Ok(mesh)
+    }
+
     fn apply_pipe_op_inner(
         &mut self,
         mut mesh: PolyMesh,
         op_name: &str,
         pos: Vec<Val>,
-        kw: HashMap<String, Val>,
+        kw: KwArgs,
         line: usize,
     ) -> Result<PolyMesh, String> {
         let ctx = format!("line {line}: | {op_name}()");
@@ -7348,7 +8360,7 @@ impl<'a> Parser<'a> {
                 if (pos.len() == 1 || (pos.is_empty() && kw.contains_key("name")))
                     && kw
                         .keys()
-                        .all(|k| matches!(k.as_str(), "name" | "faces" | "tag"))
+                        .all(|k| matches!(k, "name" | "faces" | "tag"))
                 {
                     self.name_only_mats
                         .entry(mat.name.clone())
@@ -7592,11 +8604,11 @@ impl<'a> Parser<'a> {
             "deform" => {
                 let mode = kw.get("mode").or(pos.first())
                     .ok_or(format!(
-                        "{ctx}: missing deform mode (bend|twist|taper|curve|lattice)"
+                        "{ctx}: missing deform mode (bend|twist|taper|shear|curve|lattice)"
                     ))?
                     .as_str(&ctx)?;
                 // The parameter each positional argument fills, as the arms below read them: the 3rd is
-                // the angle for bend and twist and the factor for taper. Any other mode is left unchecked
+                // the angle for bend and twist and the factor for taper/shear. Any other mode is left unchecked
                 // so that deform_simple reports it as unknown.
                 let slots: Option<&[&str]> = match mode.to_lowercase().as_str() {
                     "curve" => Some(&["mode", "path", "axis"]),
@@ -7604,6 +8616,7 @@ impl<'a> Parser<'a> {
                     "bend" | "twist" => Some(&["mode", "axis", "angle"]),
                     "taper" => Some(&["mode", "axis", "factor"]),
                     "noise" => Some(&["mode", "amount", "scale", "octaves", "seed"]),
+                    "shear" => Some(&["mode", "axis", "factor", "dir"]),
                     _ => None,
                 };
                 if let Some(slots) = slots {
@@ -7647,6 +8660,43 @@ impl<'a> Parser<'a> {
                         })?;
                         sculta_core::deform::deform_lattice(&mesh, &corners, op_id)
                             .map_err(|e| format!("{ctx}: {e}"))
+                    }
+                    "shear" => {
+                        let axis = axis_letter(kw.get("axis").or_else(|| pos.get(1)), &ctx)?;
+                        let (dir_char, dir_sign) =
+                            shear_dir(kw.get("dir").or_else(|| pos.get(3)), axis, &ctx)?;
+                        let has_angle = kw.contains_key("angle");
+                        let has_factor = kw.contains_key("factor") || pos.len() >= 3;
+                        if has_angle && has_factor {
+                            return Err(format!(
+                                "{ctx}: deform('shear'): specify either 'factor' or 'angle', not both"
+                            ));
+                        }
+                        let mut slope = if let Some(av) = kw.get("angle") {
+                            let angle_deg = av.as_num(&ctx)?;
+                            if !angle_deg.is_finite() || angle_deg.abs() >= 89.0 {
+                                return Err(format!(
+                                    "{ctx}: deform('shear'): angle must be strictly between -89 and 89 degrees (got {angle_deg})"
+                                ));
+                            }
+                            angle_deg.to_radians().tan()
+                        } else if let Some(fv) = kw.get("factor").or_else(|| pos.get(2)) {
+                            fv.as_num(&ctx)?
+                        } else {
+                            0.5
+                        };
+                        slope *= dir_sign;
+                        let subdivs = whole_count(
+                            kw.get("subdivs")
+                                .map(|v| v.as_num(&ctx))
+                                .transpose()?
+                                .unwrap_or(0.0),
+                            &ctx,
+                        )?;
+                        sculta_core::deform::deform_shear(
+                            &mesh, axis, dir_char, slope, subdivs, op_id,
+                        )
+                        .map_err(|e| format!("{ctx}: {e}"))
                     }
                     "noise" => {
                         let amount = kw
@@ -8241,7 +9291,7 @@ fn parse_dir_vec(v: &Val, ctx: &str) -> Result<Vec3, String> {
 
 fn parse_decal_anchor_val(
     pos: &[Val],
-    kw: &HashMap<String, Val>,
+    kw: &KwArgs,
     target_mesh: Option<&PolyMesh>,
     ctx: &str,
 ) -> Result<sculta_core::DecalAnchor, String> {
@@ -8312,10 +9362,13 @@ fn parse_imprint_curves(
                 return Err(format!("{ctx}: empty curve list"));
             }
             // Detect single polyline (list of 2D/3D points) vs list of polylines.
-            let first_is_point = matches!(
-                items.first(),
-                Some(Val::List(pt)) if (pt.len() == 2 || pt.len() == 3) && pt.iter().all(|v| matches!(v, Val::Num(_)))
-            );
+            let first_is_point = match items.first() {
+                Some(Val::Num3(_)) => true,
+                Some(Val::List(pt)) => {
+                    (pt.len() == 2 || pt.len() == 3) && pt.iter().all(|v| matches!(v, Val::Num(_)))
+                }
+                _ => false,
+            };
             if first_is_point {
                 parse_single_imprint_polyline(items, explicit_closed, ctx).map(|c| vec![c])
             } else {
@@ -8356,6 +9409,7 @@ fn parse_single_imprint_polyline(
         return Err(format!("{ctx}: imprint polyline requires at least 2 points"));
     }
     let first_len = match &items[0] {
+        Val::Num3(_) => 3,
         Val::List(pt) => pt.len(),
         _ => return Err(format!("{ctx}: expected (x, y) or (x, y, z) point in polyline")),
     };
@@ -8492,7 +9546,8 @@ pub(crate) fn eval_pipe_inner(scene: &mut Scene, src: &str) -> Result<(), crate:
         timer: crate::EvalTimer::start(scene),
         scene,
         vars,
-        macros: HashMap::new(),
+        locals: Vec::with_capacity(8),
+        macros: Vec::new(),
         last_stmt_bare_selector: None,
         current_target: None,
         pending_group: None,
@@ -8501,10 +9556,122 @@ pub(crate) fn eval_pipe_inner(scene: &mut Scene, src: &str) -> Result<(), crate:
         refined_reads: Vec::new(),
         invariant_err: None,
         name_only_mats: HashMap::new(),
+        last_fresh_certs: None,
+        pos_pool: Vec::with_capacity(4),
+        kw_pool: Vec::new(),
     };
     p.run().map_err(|msg| {
         p.invariant_err
             .take()
             .unwrap_or(crate::LangError::Message(msg))
     })
+}
+
+#[cfg(test)]
+mod p30_tests {
+    use super::*;
+
+    #[test]
+    fn byte_tokenizer_utf8_strings_and_lexical_macro_locals_shadow_cleanly() {
+        // Multi-byte UTF-8 inside string literal, leading-dot float, scientific notation,
+        // nested macro + list comprehension lexical shadowing without mutating outer vars.
+        let src = r#"
+x = 100
+def inner(x) = x + .5 + 1e-1
+def outer(x, k=2) = [inner(x + i) for i in range(k)]
+res = outer(10, k=3)
+a = box(1, 2, 3) | mat("café_αβγ", color=(0.5, 0.5, 0.5), metallic=0.2) | move(x, 0, 0)
+"#;
+        let mut sc = Scene::new();
+        eval_pipe_typed(&mut sc, src).expect("script must succeed");
+        assert_eq!(sc.scalars().get("x"), Some(&100.0));
+        let bb = sc.get_part("a").unwrap().aabb();
+        assert!((bb.center().x - 100.0).abs() < 1e-9);
+        assert_eq!(sc.get_part("a").unwrap().materials[0].name, "café_αβγ");
+
+        // Duplicate keyword argument must still be rejected cleanly by KwArgs.
+        let mut sc2 = Scene::new();
+        let err = eval_pipe_typed(&mut sc2, "a = box(1, 1, 1) | mat(\"m\", metallic=0.1, metallic=0.2)")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("duplicate keyword argument 'metallic'"), "got: {err}");
+
+        // Unexpected non-ASCII token outside string reports the decoded char.
+        let err_utf8 = tokenize("x = 1 § 2").unwrap_err();
+        assert!(err_utf8.contains("unexpected character '§'"), "got: {err_utf8}");
+    }
+
+    #[test]
+    fn cyl_fast_path_scalar_to_mesh_shadowing_and_pos_pool_recycling() {
+        let src = r#"
+x = 5
+x = box(2, 2, 2)
+y = x | move(3, 0, 0)
+c1 = cyl(1.5, 4) | move(0, 5, 0)
+c2 = cylinder(1.0, 3.0, 16)
+def pair(r, h, dx) = cyl(r, h, 12) | move(dx, 0, 0)
+p1 = pair(0.5, 2.0, -4.0)
+p2 = pair(0.6, 2.5, -8.0)
+_tmp = box(1, 1, 1)
+c_dist = clearance(x, y)
+sec = section(c2, 0)
+"#;
+        let mut sc = Scene::new();
+        let obs = crate::eval_script_typed(&mut sc, crate::Dialect::Pipe, src).expect("script must succeed");
+        assert!(sc.has_part("x"));
+        assert!(sc.has_part("y"));
+        assert!(sc.has_part("c1"));
+        assert!(sc.has_part("c2"));
+        assert!(sc.has_part("p1"));
+        assert!(sc.has_part("p2"));
+        assert!(!sc.has_part("_tmp"));
+        // Clearance between x ([-1,1]) and y ([2,4]) is 1.0, and arg names "x"/"y" were captured.
+        assert!((sc.scalars().get("c_dist").copied().unwrap() - 1.0).abs() < 1e-6);
+        assert!(obs.text.contains("clearance(x, y)"), "obs: {}", obs.text);
+        assert!(obs.text.contains("section(c2,"), "obs: {}", obs.text);
+
+        // Invalid cyl dimensions still hit full validation error path cleanly.
+        let mut sc_err = Scene::new();
+        assert!(eval_pipe_typed(&mut sc_err, "bad = cyl(-1, 2)").is_err());
+
+        // Fast `cyl(..., segs=N)` + `mat(...)` + `make_*_raw` deferred stamping preserves certificates
+        // on committed parts, local `_` bindings, and boolean operands, while rejecting bad kwargs.
+        let src_fast = r#"
+def peg(r, h) = cyl(r, h, segs=16) | mat("brass", color=(0.8, 0.65, 0.3), metallic=0.85, roughness=0.3)
+p0 = peg(2.0, 6.0) | move(10, 0, 3)
+b0 = box(4, 4, 4) | mat("alu", color=(0.7, 0.7, 0.75), alpha=0.8) | move(-6, 0, 2)
+_loc = box(2, 2, 2) | mat("tmp") | move(0, 0, 1)
+c0 = box(6, 6, 2) | cut(cyl(1, 4, segs=16) | mat("cut"))
+"#;
+        let mut sc_fast = Scene::new();
+        eval_pipe_typed(&mut sc_fast, src_fast).expect("fast mat/cyl pipeline must succeed");
+        for part in ["p0", "b0", "c0"] {
+            let m = sc_fast.get_part(part).unwrap();
+            assert!(m.manifold_certified(), "{part} should be manifold-certified");
+            assert!(m.self_intersection_certified(), "{part} should be si-certified");
+        }
+        assert!((sc_fast.get_part("b0").unwrap().materials[0].color[3] - 0.8).abs() < 1e-6);
+        let mut sc_bad_kw = Scene::new();
+        let err_kw = eval_pipe_typed(&mut sc_bad_kw, "x = box(1, 1, 1) | mat(\"m\", bogus=1)")
+            .unwrap_err()
+            .to_string();
+        assert!(err_kw.contains("unknown keyword argument 'bogus'"), "got: {err_kw}");
+
+        // Inline `Val::Num3` matches 3-number `Val::List` across len/sum/concat/comp/move/pivot/color.
+        let src_num3 = r#"
+t3 = (1, 2, 3)
+n_len = len(t3)
+n_sum = sum(t3)
+n_cat = len(t3 + (4, 5, 6))
+n_comp = sum([v * 2 for v in t3])
+m3 = box(2, 2, 2) | move(t3) | pivot(t3) | mat("c", color=(0.2, 0.4, 0.6))
+"#;
+        let mut sc_n3 = Scene::new();
+        eval_pipe_typed(&mut sc_n3, src_num3).expect("Val::Num3 parity script must succeed");
+        assert_eq!(sc_n3.scalars().get("n_len").copied(), Some(3.0));
+        assert_eq!(sc_n3.scalars().get("n_sum").copied(), Some(6.0));
+        assert_eq!(sc_n3.scalars().get("n_cat").copied(), Some(6.0));
+        assert_eq!(sc_n3.scalars().get("n_comp").copied(), Some(12.0));
+        assert!(sc_n3.has_part("m3"));
+    }
 }
