@@ -1252,6 +1252,39 @@ fn max_pipe_positional(op_name: &str) -> Option<usize> {
     })
 }
 
+/// Faces of `tools` that a union with `base` and each other leaves alone: those that reach into
+/// no other solid's bounding box. A tool made of the same shape several times over is counted
+/// too high, as the union keeps one of each.
+fn untouched_faces(base: &PolyMesh, tools: &[PolyMesh]) -> usize {
+    let boxes: Vec<Aabb> = tools.iter().chain([base]).map(PolyMesh::aabb).collect();
+    let reach = boxes
+        .iter()
+        .filter(|b| b.is_valid())
+        .map(|b| b.min.len().max(b.max.len()))
+        .fold(1.0, f64::max);
+    let touching = 1e-5 * reach;
+    let untouched = |(i, tool): (usize, &PolyMesh)| {
+        let near: Vec<&Aabb> = boxes
+            .iter()
+            .enumerate()
+            .filter(|&(k, b)| k != i && b.is_valid() && b.overlaps(&boxes[i], touching))
+            .map(|(_, b)| b)
+            .collect();
+        if near.is_empty() {
+            return tool.faces.len();
+        }
+        let is_clear = |face: &&sculta_core::mesh::Face| {
+            let mut own = Aabb::empty();
+            for &v in &face.verts {
+                own.include(tool.verts[v]);
+            }
+            !near.iter().any(|b| b.overlaps(&own, touching))
+        };
+        tool.faces.iter().filter(is_clear).count()
+    };
+    tools.iter().enumerate().map(untouched).sum()
+}
+
 /// True for every command a script can call or pipe into, under any of its names.
 pub(crate) fn is_command(name: &str) -> bool {
     CALL_NAMES.contains(&name)
@@ -2410,6 +2443,14 @@ impl<'a> Parser<'a> {
     }
     fn line(&self) -> usize {
         self.toks[self.pos].1
+    }
+    /// True at the end of `name = ...`, where the value becomes a part and no later step can
+    /// shrink it. A name starting with `_` is no part.
+    fn ends_named_part(&self) -> bool {
+        let before = &self.toks[..self.pos];
+        let start = before.iter().rposition(|(t, _)| matches!(t, Tok::Newline)).map_or(0, |i| i + 1);
+        matches!(self.peek(), Tok::Newline | Tok::Eof)
+            && matches!(&before[start..], [(Tok::Ident(name), _), (Tok::Eq, _), ..] if !name.starts_with('_'))
     }
     #[inline(always)]
     fn advance(&mut self) {
@@ -7566,6 +7607,18 @@ impl<'a> Parser<'a> {
                     })
                 })
                 .collect();
+            let max = self.scene.max_faces_per_part;
+            let kept = if kind == BoolOp::Union && max > 0 && faces > max && self.ends_named_part() {
+                untouched_faces(&mesh, &tools)
+            } else {
+                0
+            };
+            if kept > max {
+                return Err(format!(
+                    "{ctx}: the joined part would have at least {kept} faces, exceeding max_faces_per_part ({max}). \
+                     Lower segs/subsurf levels, or use inst(proto, at=[...]) for separate copies"
+                ));
+            }
             match Arc::try_unwrap(mesh) {
                 Ok(owned) => sculta_core::boolean::boolean_batch_owned_certified(
                     owned,

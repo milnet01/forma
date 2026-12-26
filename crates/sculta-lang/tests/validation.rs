@@ -1932,3 +1932,32 @@ fn an_arc_tube_warns_only_of_a_clamp_that_happens() {
     assert!(clamped(tube));
     assert!(!clamped(&format!("chord_tol(0.01)\n{tube}")));
 }
+
+#[test]
+fn a_union_that_must_exceed_the_face_limit_is_refused_before_it_runs() {
+    let faces = |src: &str, limit: usize| {
+        let mut scene = Scene::new();
+        scene.max_faces_per_part = limit;
+        eval_script(&mut scene, Dialect::Pipe, src).map(|_| scene.get_part("a").unwrap().faces.len())
+    };
+    let row = "box(1,1,1) | union(box(1,1,1), at=[(3,0,0),(6,0,0),(9,0,0)])";
+    let e = faces(&format!("a={row}"), 17).unwrap_err();
+    assert!(e.contains("at least 18 faces, exceeding max_faces_per_part (17)"), "{e}");
+    // A later step can still shrink the part, in the same line or from a helper mesh.
+    for src in [format!("a={row} | intersect(box(2,2,2))"), format!("_a={row}\na=_a | intersect(box(2,2,2))")] {
+        assert!(faces(&src, 17).is_ok(), "{src}");
+    }
+    // The forecast never counts more faces than the join really keeps.
+    for (src, none) in [
+        ("a=box(1,1,1) | union(sphere(1,segs=16), at=[(0,0,0),(3,0,0),(6,0,0)])", false),
+        ("a=box(1,1,1) | union(sphere(1,segs=24), at=[(1.9,0,0),(3.8,0,0),(5.7,0,0)])", false),
+        ("a=box(9,9,1) | union(cyl(1,3,segs=24), at=[(-3,0,0),(0,0,0),(3,0,0),(20,0,0)])", false),
+        ("a=box(4,4,4) | union([box(1,1,1),sphere(0.5)], at=[(0,0,0),(2,2,2),(9,0,0)])", true),
+        ("a=box(1,1,1) | union(box(1,1,1), at=[(1,0,0),(2,0,0),(3,0,0)])", true),
+    ] {
+        let made = faces(src, 0).unwrap();
+        let e = faces(src, 1).unwrap_err();
+        let forecast = e.split_once("at least ").map_or(0, |(_, r)| r.split(' ').next().unwrap().parse().unwrap());
+        assert!(forecast <= made && (forecast == 0) == none, "{src}: forecast {forecast}, made {made}");
+    }
+}
