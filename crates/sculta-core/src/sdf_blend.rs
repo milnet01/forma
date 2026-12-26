@@ -6,6 +6,7 @@
 //! `Q_3` manifold topology guarantee (`WT=ok NM=0 B=0`), and Newton-Raphson zero-level
 //! surface projection for smooth organic/cast fillets without external dependencies.
 
+use crate::boolean::{main_color, merge_palettes, remap_material, BoolOp};
 use crate::bvh4::Bvh4;
 use crate::invariants::MeshInvariants;
 use crate::math::{Aabb, Vec3};
@@ -610,9 +611,14 @@ pub fn smooth_boolean(
     };
 
     let mut out = PolyMesh::new();
-    out.materials = a.materials.clone();
-    let b_mat_offset = out.materials.len() as u16;
-    out.materials.extend(b.materials.iter().cloned());
+    let palette_op = match op {
+        SmoothBoolOp::Union => BoolOp::Union,
+        SmoothBoolOp::Difference => BoolOp::Difference,
+        SmoothBoolOp::Intersection => BoolOp::Intersect,
+    };
+    let (materials, b_mats) = merge_palettes(a, b, palette_op);
+    out.materials = materials;
+    let (a_color, b_color) = (main_color(a), remap_material(main_color(b), &b_mats));
     out.smooth_angle_deg = a.smooth_angle_deg;
     out.weighted_normals = a.weighted_normals;
 
@@ -738,11 +744,7 @@ pub fn smooth_boolean(
         let c = (verts[quad[0]] + verts[quad[1]] + verts[quad[2]] + verts[quad[3]]) * 0.25;
         let da = sdf_a.unsigned_dist(c);
         let db = sdf_b.unsigned_dist(c);
-        if db < da && !b.materials.is_empty() {
-            b_mat_offset
-        } else {
-            0
-        }
+        if db < da { b_color } else { a_color }
     };
 
     let mut emit_quad = |q: [u32; 4], flip: bool| {

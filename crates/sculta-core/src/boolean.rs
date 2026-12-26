@@ -1309,12 +1309,51 @@ fn intern_tags(
     id
 }
 
+/// The palette for `a` combined with `b`, and where each of `b`'s materials went in it
+/// (empty when neither is painted). An added part keeps its own color. A cut's walls take
+/// the part's [`main_color`], unless the cutter is painted.
+pub(crate) fn merge_palettes(a: &PolyMesh, b: &PolyMesh, op: BoolOp) -> (Vec<crate::mesh::Material>, Vec<u16>) {
+    let mut merged = a.materials.clone();
+    if merged.is_empty() && b.materials.is_empty() {
+        return (merged, Vec::new());
+    }
+    let unpainted = crate::mesh::Material::default();
+    if merged.is_empty() && !a.faces.is_empty() {
+        merged.push(unpainted.clone());
+    }
+    let b_mats = if b.materials.is_empty() { std::slice::from_ref(&unpainted) } else { &b.materials };
+    let mut remap = Vec::with_capacity(b_mats.len());
+    for bm in b_mats {
+        let pos = if op != BoolOp::Union && !a.faces.is_empty() && *bm == unpainted {
+            usize::from(main_color(a))
+        } else {
+            merged.iter().position(|m| m == bm).unwrap_or_else(|| {
+                merged.push(bm.clone());
+                merged.len() - 1
+            })
+        };
+        remap.push(pos as u16);
+    }
+    (merged, remap)
+}
+
+/// The first palette entry that a face of `mesh` uses. Earlier entries can be left over from
+/// paint that was painted over.
+pub(crate) fn main_color(mesh: &PolyMesh) -> u16 {
+    if mesh.materials.len() < 2 {
+        return 0;
+    }
+    let known = |id: &u16| usize::from(*id) < mesh.materials.len();
+    mesh.faces.iter().map(|f| f.mat_id).filter(known).min().unwrap_or(0)
+}
+
+/// Where `mat_id` of `b` went, by [`merge_palettes`]. A stale ID counts as the first.
+pub(crate) fn remap_material(mat_id: u16, remap: &[u16]) -> u16 {
+    remap.get(mat_id as usize).or(remap.first()).copied().unwrap_or(mat_id)
+}
+
 fn remap_face_refs(f: &Face, mat_remap: &[u16], surf_offset: u32) -> (u16, Option<SurfaceRef>) {
-    let mat_id = if mat_remap.is_empty() {
-        f.mat_id
-    } else {
-        mat_remap.get(f.mat_id as usize).copied().unwrap_or(0)
-    };
+    let mat_id = remap_material(f.mat_id, mat_remap);
     let surface = f.surface.map(|sr| SurfaceRef::new(sr.id + surf_offset, sr.same_sense));
     (mat_id, surface)
 }
@@ -2423,26 +2462,11 @@ impl<'a> PreparedCsgA<'a> {
     fn with_faces(
         a: &'a PolyMesh,
         b: &PolyMesh,
+        op: BoolOp,
         nf_frame: &NormFrame,
         local: Option<&LocalPatch>,
     ) -> Self {
-        // Merge material palettes from A and B (invariant across vertex perturbations of B)
-        let mut merged_mats = a.materials.clone();
-        let mut b_mat_remap: Vec<u16> = Vec::new();
-        if !b.materials.is_empty() {
-            if merged_mats.is_empty() && !a.faces.is_empty() {
-                merged_mats.push(crate::mesh::Material::default());
-            }
-            for bm in &b.materials {
-                if let Some(pos) = merged_mats.iter().position(|m| m == bm) {
-                    b_mat_remap.push(pos as u16);
-                } else {
-                    let idx = merged_mats.len() as u16;
-                    merged_mats.push(bm.clone());
-                    b_mat_remap.push(idx);
-                }
-            }
-        }
+        let (merged_mats, b_mat_remap) = merge_palettes(a, b, op);
 
         let mut tag_table: Vec<(SmallVec<[Tag; 2]>, u32)> = Vec::with_capacity(16);
         let mut color_srcs: Vec<ColorSrc> = Vec::new();
@@ -2494,35 +2518,16 @@ impl<'a> PreparedCsgA<'a> {
     fn with_faces_and_b(
         a: &'a PolyMesh,
         b: &PolyMesh,
+        op: BoolOp,
         nf_frame: &NormFrame,
         b_tag: Option<&str>,
         op_id: u32,
     ) -> Self {
         if a.faces.len() + b.faces.len() < 512 {
-            return Self::with_faces(a, b, nf_frame, None);
+            return Self::with_faces(a, b, op, nf_frame, None);
         }
-        let mut merged_mats = a.materials.clone();
-        let mut b_mat_remap: Vec<u16> = Vec::new();
-        if !b.materials.is_empty() {
-            if merged_mats.is_empty() && !a.faces.is_empty() {
-                merged_mats.push(crate::mesh::Material::default());
-            }
-            for bm in &b.materials {
-                if let Some(pos) = merged_mats.iter().position(|m| m == bm) {
-                    b_mat_remap.push(pos as u16);
-                } else {
-                    let idx = merged_mats.len() as u16;
-                    merged_mats.push(bm.clone());
-                    b_mat_remap.push(idx);
-                }
-            }
-        }
+        let (merged_mats, b_mat_remap) = merge_palettes(a, b, op);
         let b_surf_offset = a.surfaces.len() as u32;
-        let b_remap_slice: &[u16] = if b.materials.is_empty() && !merged_mats.is_empty() {
-            &[0]
-        } else {
-            b_mat_remap.as_slice()
-        };
 
         // Phase 1 (2 threads): extract triangles + root-split BVH items for A and B concurrently.
         let ((tris_a, meta_a, mut tag_table, mut color_srcs, split_a), (tris_b, mut meta_b, b_tags, b_colors, split_b)) =
@@ -2541,7 +2546,7 @@ impl<'a> PreparedCsgA<'a> {
                         b,
                         &NormFrame::IDENTITY,
                         b_tag,
-                        b_remap_slice,
+                        &b_mat_remap,
                         b_surf_offset,
                         Some(op_id),
                         &mut tt,
@@ -2657,12 +2662,7 @@ impl<'a> PreparedCsgA<'a> {
 
     fn run(&mut self, b: &PolyMesh, op: BoolOp, b_tag: Option<&str>, op_id: u32) -> Result<(PolyMesh, usize), String> {
         let b_surf_offset = self.a.surfaces.len() as u32;
-        let b_mat_remap: &[u16] = if b.materials.is_empty() && !self.merged_mats.is_empty() {
-            // With no palette of its own, B uses the default slot even if a face has a stale ID.
-            &[0]
-        } else {
-            self.b_mat_remap.as_slice()
-        };
+        let b_mat_remap = self.b_mat_remap.as_slice();
         if self.tris_a.is_empty() {
             let m = match op {
                 BoolOp::Union => {
@@ -8278,36 +8278,28 @@ pub fn union_components(mesh: &PolyMesh, op_id: u32) -> Result<PolyMesh, String>
     let mut parts: Vec<PolyMesh> = Vec::with_capacity(groups.len());
     for g in groups {
         let mut sub = PolyMesh::new();
-        sub.materials = mesh.materials.clone();
         sub.smooth_angle_deg = mesh.smooth_angle_deg;
         sub.weighted_normals = mesh.weighted_normals;
-        sub.surfaces = mesh.surfaces.clone();
-        let mut vmap: Vec<Option<usize>> = vec![None; mesh.verts.len()];
+        // Only what the piece uses: a copy of every surface for each piece adds up.
+        let mut vmap = std::collections::HashMap::new();
+        let mut mats = std::collections::HashMap::new();
+        let mut surfaces = std::collections::HashMap::new();
         for fi in g {
-            let f = &mesh.faces[fi];
-            let mut nf = f.clone();
-            for v_slot in &mut nf.verts {
-                let old_v = *v_slot;
-                let new_v = match vmap[old_v] {
-                    Some(nv) => nv,
-                    None => {
-                        let nv = sub.add_vert(mesh.verts[old_v]);
-                        vmap[old_v] = Some(nv);
-                        nv
-                    }
-                };
-                *v_slot = new_v;
+            let mut nf = mesh.faces[fi].clone();
+            for v in &mut nf.verts {
+                *v = *vmap.entry(*v).or_insert_with(|| sub.add_vert(mesh.verts[*v]));
             }
+            if let Some(mat) = mesh.materials.get(nf.mat_id as usize) {
+                nf.mat_id = *mats.entry(nf.mat_id).or_insert_with(|| sub.add_material(mat.clone()));
+            }
+            nf.surface = sub.take_surface(nf.surface, mesh, &mut surfaces);
             sub.faces.push(nf);
         }
         sub.ensure_outward_winding();
         parts.push(sub);
     }
-    let mut acc = parts.remove(0);
-    for (i, part) in parts.into_iter().enumerate() {
-        acc = boolean_op(&acc, &part, BoolOp::Union, None, op_id.wrapping_add(i as u32))?;
-    }
-    Ok(acc)
+    // Together, as one by one would copy the growing result for every piece.
+    boolean_batch(&parts[0], &parts[1..], BoolOp::Union, None, op_id)
 }
 
 /// Boolean operation returning each output face's originating operand face and retaining
@@ -9700,7 +9692,7 @@ fn boolean_op_unchecked_core(
             let Some(lp) = LocalPatch::select(a_ref, tool, &nf_frame, wide) else {
                 return Err(LocalFail::CannotLocalize);
             };
-            let mut prep = PreparedCsgA::with_faces(a_ref, tool, &nf_frame, Some(&lp));
+            let mut prep = PreparedCsgA::with_faces(a_ref, tool, op, &nf_frame, Some(&lp));
             prep.arrangement = arr;
             // Too much work for the patch is too much for the whole part, which then says so.
             let (m, bad) = prep
@@ -9800,7 +9792,7 @@ fn boolean_op_unchecked_core(
 
     let a = a_op.as_ref();
     let make_global_prep = |arr: bool| -> PreparedCsgA<'_> {
-        let mut p = PreparedCsgA::with_faces(a, b_ref, &nf_frame, None);
+        let mut p = PreparedCsgA::with_faces(a, b_ref, op, &nf_frame, None);
         p.arrangement = arr;
         p
     };
@@ -9811,7 +9803,7 @@ fn boolean_op_unchecked_core(
     } else {
         #[cfg(not(target_arch = "wasm32"))]
         let mut prep_a = {
-            let mut p = PreparedCsgA::with_faces_and_b(a, b_ref, &nf_frame, tag_str.as_deref(), op_id);
+            let mut p = PreparedCsgA::with_faces_and_b(a, b_ref, op, &nf_frame, tag_str.as_deref(), op_id);
             p.arrangement = arrangement;
             p
         };
@@ -11038,7 +11030,8 @@ fn connected_component_aabbs(mesh: &PolyMesh, max_windows: usize) -> Vec<Aabb> {
     out
 }
 
-pub(crate) fn connected_face_groups(mesh: &PolyMesh) -> Vec<Vec<usize>> {
+/// The faces of each piece of `mesh` that is joined along edges.
+pub fn connected_face_groups(mesh: &PolyMesh) -> Vec<Vec<usize>> {
     let n_faces = mesh.faces.len();
     if n_faces == 0 {
         return Vec::new();
@@ -14819,7 +14812,7 @@ mod tests {
         let (local, prov, _) =
             boolean_op_unchecked_core(OperandA::Borrowed(&a), &b, BoolOp::Union, Some("box"), 3, true).unwrap();
         assert!(prov.kept_prefix > 0, "the local splice ran");
-        let mut prep = PreparedCsgA::with_faces(&a, &b, &NormFrame::IDENTITY, None);
+        let mut prep = PreparedCsgA::with_faces(&a, &b, BoolOp::Union, &NormFrame::IDENTITY, None);
         let (global, bad) = prep.run(&b, BoolOp::Union, Some("bool:box"), 3).unwrap();
         assert_eq!(bad, 0);
         // Every corner of a face from the sphere has a color, and both results give each position

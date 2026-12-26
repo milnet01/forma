@@ -150,10 +150,13 @@ pub(super) fn combine(
     // Reuse the normal palette, surface and render metadata remapping.
     let mut out = a.clone();
     out.append_mesh(b);
+    let (materials, mat_remap) = super::merge_palettes(a, b, op);
+    out.materials = materials;
     let tag = b_name.map(|name| format!("bool:{name}"));
     for (face, original) in out.faces[a.faces.len()..].iter_mut().zip(&b.faces) {
         face.op_id = op_id;
         face.lineage = original.lineage;
+        face.mat_id = super::remap_material(original.mat_id, &mat_remap);
         if let Some(t) = &tag {
             face.add_tag(t.as_str());
         }
@@ -320,25 +323,9 @@ pub(super) fn single_plane_slab_cut(
     // Transfer material, tags, and analytic Plane surface from `b`'s cutting face onto the cap.
     let cap_src_fi = b_sides[cut_axis][cut_side];
     let cap_src = &b.faces[cap_src_fi];
-    let cap_mat_id = if !b.materials.is_empty() {
-        if out.materials.is_empty() {
-            out.materials.push(crate::mesh::Material::default());
-        }
-        let b_mat = &b.materials[cap_src.mat_id as usize];
-        if let Some(pos) = out
-            .materials
-            .iter()
-            .position(|m| m.name == b_mat.name && m.color == b_mat.color)
-        {
-            pos as u16
-        } else {
-            let idx = out.materials.len() as u16;
-            out.materials.push(b_mat.clone());
-            idx
-        }
-    } else {
-        0
-    };
+    let (materials, mat_remap) = super::merge_palettes(a, b, op);
+    out.materials = materials;
+    let cap_mat_id = super::remap_material(cap_src.mat_id, &mat_remap);
 
     let cap_surf = {
         let origin = dir * d_plane;

@@ -458,3 +458,67 @@ fn translucent_vcolor_emits_alpha_mode_blend_in_part_and_scene_glb() {
     assert_eq!(seen.get("mat_blend").and_then(|v| v.as_deref()), Some("BLEND"));
     assert_eq!(seen.get("mat_opaque").and_then(|v| v.as_deref()), None);
 }
+
+/// Area of each color of `mesh`, by material name.
+fn painted_areas(mesh: &PolyMesh) -> std::collections::BTreeMap<String, f64> {
+    let mut areas = std::collections::BTreeMap::new();
+    for (i, f) in mesh.faces.iter().enumerate() {
+        *areas.entry(mesh.materials[f.mat_id as usize].name.clone()).or_insert(0.0) += mesh.face_area(i);
+    }
+    areas
+}
+
+fn painted(mut mesh: PolyMesh, name: &str) -> PolyMesh {
+    mesh.assign_material(sculta_core::Material { name: name.into(), ..Default::default() }, None);
+    mesh
+}
+
+// FORMA-0089: a square hole used to be grey in a red part where a round one was red.
+#[test]
+fn a_cut_shows_the_color_of_the_part_and_an_added_part_keeps_its_own() {
+    use sculta_core::boolean::boolean_batch;
+    let part = painted(make_box(2.0, 2.0, 1.0, 1), "red");
+    let mut turned = make_box(0.5, 0.5, 4.0, 2);
+    turned.rotate_deg(10.0, 20.0, 30.0);
+    let mut half = make_box(9.0, 9.0, 9.0, 2);
+    half.translate(Vec3::new(5.0, 0.0, 0.0));
+    let tools = [
+        ("square", make_box(0.5, 0.5, 4.0, 2)),
+        ("round", make_cylinder(0.3, 4.0, 24, 2)),
+        ("ball", make_sphere(0.6, 24, 12, 2)),
+        ("turned", turned),
+        ("half", half),
+    ];
+    for (name, tool) in &tools {
+        for op in [BoolOp::Difference, BoolOp::Intersect] {
+            let plain = painted_areas(&boolean_op(&part, tool, op, None, 3).unwrap());
+            assert_eq!(plain.keys().collect::<Vec<_>>(), ["red"], "{name} {op:?}");
+            let paint = painted(tool.clone(), "yellow");
+            let paint = painted_areas(&boolean_op(&part, &paint, op, None, 3).unwrap());
+            assert_eq!(paint.keys().collect::<Vec<_>>(), ["red", "yellow"], "{name} {op:?}");
+        }
+        let added = painted_areas(&boolean_op(&part, tool, BoolOp::Union, None, 3).unwrap());
+        assert_eq!(added.keys().collect::<Vec<_>>(), ["default", "red"], "{name}");
+    }
+
+    // Paint under later paint no longer counts, and smooth cuts follow the same rule.
+    let blue = painted(part.clone(), "blue");
+    let square = boolean_op(&blue, &tools[0].1, BoolOp::Difference, None, 3).unwrap();
+    assert_eq!(painted_areas(&square).keys().collect::<Vec<_>>(), ["blue"]);
+    use sculta_core::sdf_blend::SmoothBoolOp;
+    let ball = &tools[2].1;
+    for (op, want) in [
+        (SmoothBoolOp::Difference, vec!["blue"]),
+        (SmoothBoolOp::Union, vec!["blue", "default"]),
+    ] {
+        let smooth = sculta_core::sdf_blend::smooth_boolean(&blue, ball, op, 0.1, 0.1, 3).unwrap();
+        assert_eq!(painted_areas(&smooth).into_keys().collect::<Vec<_>>(), want, "{op:?}");
+    }
+
+    // Joined into one cutter, an unpainted tool still counts as unpainted.
+    let mut side = painted(make_box(0.2, 0.2, 4.0, 4), "yellow");
+    side.translate(Vec3::new(0.7, 0.7, 0.0));
+    let both = [tools[1].1.clone(), side];
+    let two = painted_areas(&boolean_batch(&part, &both, BoolOp::Difference, None, 5).unwrap());
+    assert_eq!(two.keys().collect::<Vec<_>>(), ["red", "yellow"]);
+}
