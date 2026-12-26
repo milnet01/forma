@@ -8138,8 +8138,53 @@ pub fn boolean_op(
     b_name: Option<&str>,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
-    let (res, _) = boolean_op_with_certs(a, None, b, op, b_name, op_id, true)?;
-    Ok(res)
+    if a.smooth_spans().is_empty() {
+        return boolean_op_with_certs(a, None, b, op, b_name, op_id, true).map(|(res, _)| res);
+    }
+    keep_smoothing(a.clone(), |a| boolean_op_with_certs(&a, None, b, op, b_name, op_id, true)).map(|(res, _)| res)
+}
+
+/// Run a boolean on a part whose faces do not all smooth alike.
+///
+/// Smoothing is kept by face number, and a boolean renumbers the faces, so each face carries its
+/// setting through as a tag. A face the boolean adds keeps the setting the result gives it.
+fn keep_smoothing(
+    mut a: PolyMesh,
+    run: impl FnOnce(PolyMesh) -> Result<(PolyMesh, (bool, bool)), String>,
+) -> Result<(PolyMesh, (bool, bool)), String> {
+    // A control character, so no name from a script can match it.
+    const TAG: &str = "\u{1}smooth";
+    let mut policies: Vec<(Option<f64>, bool)> = Vec::new();
+    for fi in 0..a.faces.len() {
+        let policy = a.face_smooth_policy(fi);
+        let known = policies.iter().position(|&p| crate::mesh::SmoothSpan::same_policy(p, policy));
+        let id = known.unwrap_or_else(|| {
+            policies.push(policy);
+            policies.len() - 1
+        });
+        a.faces[fi].add_tag(format!("{TAG}{id}"));
+    }
+    a.set_smooth_spans(Vec::new());
+
+    let (mut res, certs) = run(a)?;
+    let given: Vec<_> = (0..res.faces.len()).map(|fi| res.face_smooth_policy(fi)).collect();
+    let mut spans = Vec::new();
+    for (fi, (f, mut policy)) in res.faces.iter_mut().zip(given).enumerate() {
+        f.tags.retain(|t| {
+            let id = t.strip_prefix(TAG).and_then(|id| id.parse::<usize>().ok());
+            if let Some(&p) = id.and_then(|id| policies.get(id)) {
+                policy = p;
+            }
+            id.is_none()
+        });
+        crate::mesh::SmoothSpan::extend_spans(&mut spans, fi + 1, policy);
+    }
+    if let [only] = spans[..] {
+        (res.smooth_angle_deg, res.weighted_normals) = (only.smooth_angle_deg, only.weighted_normals);
+        spans.clear();
+    }
+    res.set_smooth_spans(spans);
+    Ok((res, certs))
 }
 
 /// Which input operand and face produced an output face of a Boolean operation.
@@ -8271,6 +8316,14 @@ impl CornerSample {
 ///
 /// Returns `mesh.clone()` directly when the mesh already has 0 or 1 connected component.
 pub fn union_components(mesh: &PolyMesh, op_id: u32) -> Result<PolyMesh, String> {
+    if mesh.smooth_spans().is_empty() {
+        return union_components_inner(mesh, op_id);
+    }
+    // No certificates are asked for, so none are claimed.
+    keep_smoothing(mesh.clone(), |m| Ok((union_components_inner(&m, op_id)?, (false, false)))).map(|(res, _)| res)
+}
+
+fn union_components_inner(mesh: &PolyMesh, op_id: u32) -> Result<PolyMesh, String> {
     let groups = connected_face_groups(mesh);
     if groups.len() <= 1 {
         return Ok(mesh.clone());
@@ -8606,6 +8659,13 @@ fn restore_untouched_base_quads(
     }
 
     if removed.iter().any(|&r| r) {
+        if !out.smooth_spans().is_empty() {
+            let mut spans = Vec::new();
+            for (kept, fi) in (0..nf).filter(|&fi| !removed[fi]).enumerate() {
+                crate::mesh::SmoothSpan::extend_spans(&mut spans, kept + 1, out.face_smooth_policy(fi));
+            }
+            out.set_smooth_spans(spans);
+        }
         let mut keep_idx = 0usize;
         out.faces.retain(|_| {
             let keep = !removed[keep_idx];
@@ -8639,7 +8699,10 @@ pub fn boolean_op_certified(
     b_name: Option<&str>,
     op_id: u32,
 ) -> Result<(PolyMesh, (bool, bool)), String> {
-    boolean_op_with_certs(a, known_a_certs, b, op, b_name, op_id, false)
+    if a.smooth_spans().is_empty() {
+        return boolean_op_with_certs(a, known_a_certs, b, op, b_name, op_id, false);
+    }
+    keep_smoothing(a.clone(), |a| boolean_op_with_certs(&a, known_a_certs, b, op, b_name, op_id, false))
 }
 
 /// Like [`boolean_op_certified`], consuming uniquely owned `a` so localized booleans move kept
@@ -8654,7 +8717,12 @@ pub fn boolean_op_owned_certified(
     op_id: u32,
 ) -> Result<(PolyMesh, (bool, bool)), String> {
     let a_certs = known_a_certs.unwrap_or_else(|| a.certificates());
-    boolean_op_owned_step(a, a_certs, b, op, b_name, op_id, false).map_err(|e| e.1)
+    let run = |a| boolean_op_owned_step(a, a_certs, b, op, b_name, op_id, false).map_err(|e| e.1);
+    if a.smooth_spans().is_empty() {
+        run(a)
+    } else {
+        keep_smoothing(a, run)
+    }
 }
 
 type OwnedBoolStepResult = Result<(PolyMesh, (bool, bool)), Box<(PolyMesh, String)>>;
@@ -10458,7 +10526,8 @@ pub fn boolean_batch_owned_certified(
     b_name: Option<&str>,
     op_id: u32,
 ) -> Result<(PolyMesh, (bool, bool)), String> {
-    report_nudges_in_scope(|| boolean_batch_owned_certified_inner(acc, known_a_certs, tools, op, b_name, op_id))
+    let run = |acc| boolean_batch_owned_certified_inner(acc, known_a_certs, tools, op, b_name, op_id);
+    report_nudges_in_scope(|| if acc.smooth_spans().is_empty() { run(acc) } else { keep_smoothing(acc, run) })
 }
 
 fn boolean_batch_owned_certified_inner(
@@ -14794,6 +14863,97 @@ mod tests {
         for (fi, f) in refined.faces.iter().enumerate() {
             let on_box = refined.verts[f.verts[0]].x < -2.0;
             assert_eq!(refined.face_smooth_policy(fi).0.is_none(), on_box, "face {fi}");
+        }
+    }
+
+    /// Smoothing is kept by face number, and a boolean renumbers the faces.
+    #[test]
+    fn a_boolean_keeps_each_part_smoothing() {
+        let mut a = crate::primitives::make_sphere(1.0, 32, 16, 1);
+        a.smooth_angle_deg = Some(35.0);
+        let mut flat = crate::primitives::make_box(1.0, 1.0, 1.0, 2);
+        flat.translate(Vec3::new(5.0, 0.0, 0.0));
+        flat.smooth_angle_deg = None;
+        a.append_mesh(&flat);
+        assert_eq!(a.smooth_spans().len(), 2);
+        let tool_at = |x: f64| {
+            let mut t = crate::primitives::make_box(0.4, 0.4, 0.4, 3);
+            t.translate(Vec3::new(x, 0.1, 0.9 - 0.08 * x));
+            t
+        };
+        let tools = [tool_at(0.0), tool_at(5.0)];
+        let results = [
+            boolean_op(&a, &tools[0], BoolOp::Difference, None, 4).unwrap(),
+            boolean_op(&a, &tools[1], BoolOp::Difference, None, 4).unwrap(),
+            boolean_op(&a, &tools[1], BoolOp::Union, None, 4).unwrap(),
+            boolean_op_certified(&a, None, &tools[0], BoolOp::Difference, None, 4).unwrap().0,
+            boolean_op_owned_certified(a.clone(), None, &tools[0], BoolOp::Difference, None, 4).unwrap().0,
+            boolean_batch(&a, &tools, BoolOp::Difference, None, 4).unwrap(),
+        ];
+        for (ri, res) in results.iter().enumerate() {
+            assert_ne!(res.faces.len(), a.faces.len(), "result {ri}: nothing was cut");
+            let mut kept = [0, 0];
+            for (fi, f) in res.faces.iter().enumerate() {
+                assert!(f.tags.iter().all(|t| !t.starts_with('\u{1}')), "result {ri}: tag left on face {fi}");
+                if f.op_id == 4 {
+                    continue; // a wall the tool made
+                }
+                let on_box = res.verts[f.verts[0]].x > 2.0;
+                kept[usize::from(on_box)] += 1;
+                assert_eq!(res.face_smooth_policy(fi).0.is_none(), on_box, "result {ri}, face {fi}");
+            }
+            assert!(kept[0] > 100 && kept[1] >= 5, "result {ri}: {kept:?}");
+        }
+    }
+
+    /// A flat box, then a smooth ball beside it.
+    fn flat_box_and_smooth_ball() -> PolyMesh {
+        let mut a = crate::primitives::make_box(1.0, 1.0, 1.0, 2);
+        a.translate(Vec3::new(5.0, 0.0, 0.0));
+        a.smooth_angle_deg = None;
+        let mut ball = crate::primitives::make_sphere(1.0, 32, 16, 1);
+        ball.smooth_angle_deg = Some(35.0);
+        a.append_mesh(&ball);
+        a
+    }
+
+    fn assert_box_flat_and_ball_smooth(res: &PolyMesh, tool_op: Option<u32>) {
+        for (fi, f) in res.faces.iter().enumerate() {
+            let on_box = res.verts[f.verts[0]].x > 2.0;
+            if Some(f.op_id) != tool_op {
+                assert_eq!(res.face_smooth_policy(fi).0.is_none(), on_box, "face {fi}");
+            }
+        }
+    }
+
+    #[test]
+    fn restored_quads_do_not_move_smoothing_to_other_faces() {
+        let mut tool = crate::primitives::make_box(0.4, 0.4, 0.4, 3);
+        tool.translate(Vec3::new(0.0, 0.1, 0.9));
+        let a = flat_box_and_smooth_ball();
+        let (cut, _) = boolean_op_with_uvs(&a, &tool, BoolOp::Difference, None, 4).unwrap();
+        assert_box_flat_and_ball_smooth(&cut, Some(4));
+    }
+
+    #[test]
+    fn joining_loose_pieces_keeps_each_piece_smoothing() {
+        assert_box_flat_and_ball_smooth(&union_components(&flat_box_and_smooth_ball(), 4).unwrap(), None);
+    }
+
+    #[test]
+    fn joined_flat_shapes_keep_their_own_smoothing() {
+        let card = |x: f64, angle: Option<f64>| {
+            let mut c = crate::flat::make_card(1.0, 1.0, crate::flat::FULL_UV, 1).unwrap();
+            c.translate(Vec3::new(x, 0.0, 0.0));
+            c.smooth_angle_deg = angle;
+            c
+        };
+        let mut cards = card(0.0, None);
+        cards.append_mesh(&card(3.0, Some(35.0)));
+        let joined = boolean_op(&cards, &card(6.0, Some(60.0)), BoolOp::Union, None, 4).unwrap();
+        for (fi, f) in joined.faces.iter().enumerate() {
+            let want = [None, Some(35.0), Some(60.0)][(joined.verts[f.verts[0]].x / 3.0).round() as usize];
+            assert_eq!(joined.face_smooth_policy(fi).0, want, "card face {fi}");
         }
     }
 
