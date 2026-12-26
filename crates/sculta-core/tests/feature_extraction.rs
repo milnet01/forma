@@ -41,6 +41,34 @@ fn box_planes_symmetry_and_wall_thickness() {
     assert!((wt.min - 0.4).abs() < 1e-3, "expected min thickness 0.4, got {}", wt.min);
 }
 
+/// A round end divided finely starts almost upright, and was taken for part of the wall.
+#[test]
+fn a_hole_with_a_finely_divided_round_end_is_found_in_an_stl() {
+    use sculta_core::boolean::boolean_op;
+    for (segs, rings) in [(64, 16), (64, 32), (64, 48), (32, 32), (32, 48)] {
+        // The hole runs from the top at z = 5 to z = 1, then ends in a ball of the same radius.
+        let mut wall = make_cylinder(2.0, 5.0, segs, 1);
+        wall.translate(Vec3::new(0.0, 0.0, 3.5));
+        let mut end = make_sphere(2.0, 64, rings, 2);
+        end.translate(Vec3::new(0.0, 0.0, 1.0));
+        let tool = boolean_op(&wall, &end, BoolOp::Union, None, 3).unwrap();
+        let block = make_box(20.0, 20.0, 10.0, 4);
+        let part = boolean_op(&block, &tool, BoolOp::Difference, None, 5).unwrap();
+        let stl = export_mesh_bytes_with_unit(&part, "stl", Unit::Millimeter).unwrap();
+        let features = extract_features(&import_mesh_bytes(&stl, "stl").unwrap());
+        let bores: Vec<_> = features.cylinders.iter().filter(|c| c.kind == "bore").collect();
+        assert_eq!(bores.len(), 1, "segs={segs} rings={rings}: {:?}", features.cylinders);
+        assert!((bores[0].radius - 2.0).abs() < 0.02, "rings={rings}: r={}", bores[0].radius);
+        assert!((bores[0].height - 4.0).abs() < 0.3, "rings={rings}: h={}", bores[0].height);
+    }
+    // A ball alone holds no wall, however finely it is divided.
+    for (segs, rings) in [(64, 15), (64, 31), (64, 32), (64, 47), (64, 48), (96, 16), (96, 47), (96, 48), (120, 24)] {
+        let stl = export_mesh_bytes_with_unit(&make_sphere(5.0, segs, rings, 1), "stl", Unit::Millimeter).unwrap();
+        let features = extract_features(&import_mesh_bytes(&stl, "stl").unwrap());
+        assert!(features.cylinders.is_empty(), "segs={segs} rings={rings}: {:?}", features.cylinders);
+    }
+}
+
 #[test]
 fn pipe_detects_boss_bore_and_wall_thickness() {
     let m = make_pipe(1.0, 0.75, 2.0, 32, 1).unwrap();

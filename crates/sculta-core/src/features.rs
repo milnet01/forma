@@ -777,10 +777,19 @@ fn detect_cylinders(
     let mut rejected: Vec<Option<(Vec3, f64, u32)>> = vec![None; np];
     let mut claimed_gen = 0u32;
 
-    for p0 in 0..np {
+    // The first pass lets walls lean a little, as worn or rounded meshes do. The second is strict:
+    // it finds a wall whose finely divided round end leans so little that the first pass took the
+    // two for one shape and rejected both.
+    for (max_lean, p0) in [0.05, 0.005].into_iter().flat_map(|lean| (0..np).map(move |p| (lean, p))) {
+        if p0 == 0 {
+            rejected.fill(None);
+        }
         if claimed[p0] {
             continue;
         }
+        // Beyond this a patch curves away from the wall. A little over `max_lean`, as the axis is
+        // refined after the patches are chosen.
+        let max_tilt = 1.2 * max_lean;
         // Find a smooth curved neighbor to establish a candidate cylinder axis.
         let mut seed_axis: Option<Vec3> = None;
         for &q0 in &patch_adj[p0] {
@@ -829,11 +838,11 @@ fn detect_cylinders(
                     continue;
                 }
                 let ad = patches[nb].normal.dot(init_axis).abs();
-                let diff = (ad - 0.05).abs();
+                let diff = (ad - max_lean).abs();
                 if diff < axis_margin {
                     axis_margin = diff;
                 }
-                if ad > 0.05 {
+                if ad > max_lean {
                     continue;
                 }
                 let dot = patches[cur].normal.dot(patches[nb].normal);
@@ -850,7 +859,7 @@ fn detect_cylinders(
                              axis_margin: f64,
                              claimed_gen: u32| {
             // `|n · (a' - a)| <= |a' - a|`, so any `a'` within `0.25 * min_margin` preserves
-            // every `|n · a| <= 0.05` branch strictly; also cap at `1e-4` so refined axis matches.
+            // every `|n · a| <= max_lean` branch strictly; also cap at `1e-4` so refined axis matches.
             let safe_m = (axis_margin * 0.25).min(1e-7);
             if safe_m > 0.0 {
                 for &pid in cluster {
@@ -888,7 +897,7 @@ fn detect_cylinders(
         };
 
         // Re-verify all patches remain perpendicular to the refined axis.
-        if cluster.iter().any(|&p| patches[p].normal.dot(axis).abs() > 0.06) {
+        if cluster.iter().any(|&p| patches[p].normal.dot(axis).abs() > max_tilt) {
             record_reject(&cluster, &mut rejected, init_axis, axis_margin, claimed_gen);
             continue;
         }
@@ -906,13 +915,13 @@ fn detect_cylinders(
                     continue;
                 }
                 let n_ax = patches[nb].normal.dot(axis);
-                if n_ax.abs() > 0.06 && patches[pid].normal.dot(patches[nb].normal) >= smooth_tilt_cos {
+                if n_ax.abs() > max_tilt && patches[pid].normal.dot(patches[nb].normal) >= smooth_tilt_cos {
                     has_tilted = true;
                     let dt = (patches[nb].centroid - patches[pid].centroid).dot(axis);
                     let bend = n_ax * if dt >= 0.0 { 1.0 } else { -1.0 };
-                    if bend > 0.06 {
+                    if bend > max_tilt {
                         pos_axial_bend += 1;
-                    } else if bend < -0.06 {
+                    } else if bend < -max_tilt {
                         neg_axial_bend += 1;
                     }
                 }
