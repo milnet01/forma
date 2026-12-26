@@ -1183,8 +1183,12 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Source: review-code-2026-12-24.
   Priority: 2 — Later features and fixes depend on it.
 
-- 📋 [FORMA-0109] **Merge upstream 0.5.0 (1c43ab1e).**
+- ✅ [FORMA-0109] **Merge upstream 0.5.0 (1c43ab1e).**
   Its CI passed 2026-12-24. 81 files, about 46,000 lines added; 17 files conflict, boolean.rs, export.rs and mesh.rs the largest. Adds a vendored C and assembly JPEG library: check its licence and its input limits. Start after 0.4.8 is pushed.
+  2026-12-26: merged with 0.5.1 (6b63c235) on top. The JPEG encoder is
+  MIT licensed, off by default, only writes images and stops at 2048 px
+  a side. Upstream's shortcut routes skipped some of the fork's checks;
+  they make them again.
   **Layman:** Makes cuts, previews and exports faster, and adds conditions to scripts.
   Kind: chore.
   Source: review-code-2026-12-24.
