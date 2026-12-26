@@ -1,6 +1,6 @@
 <!-- ants-roadmap-format: 1 -->
 <!-- Generated from the Ants Terminal roadmap store. Edit it with roadmap_log; hand edits are discarded by the next write. -->
-<!-- ants-roadmap-id-high-water: FORMA=109 -->
+<!-- ants-roadmap-id-high-water: FORMA=131 -->
 # Forma (fork) — Roadmap
 
 Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.md`.
@@ -222,22 +222,25 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: fix.
   Source: fork-survey-2026-12-08.
 
-- 📋 [FORMA-0012] **Show metal, roughness and normal maps in the sculta-texture preview.**
+- ✅ [FORMA-0012] **Show metal, roughness and normal maps in the sculta-texture preview.**
   Port the shading of upstream PR #41 (GGX, studio light, ACES tone
   mapping, smooth normals) into crates/sculta-texture/src/render.rs, not
   core. Upstream is unlikely to take #41 into core (CONTRIBUTING rule 4).
   Moved up: texture work may be needed sooner (user, 2026-12-08).
+  Shipped 2026-12-26.
   **Layman:** Makes texture previews look like the finished game asset.
   Kind: feature.
   Source: fork-survey-2026-12-08.
 
-- 📋 [FORMA-0013] **Add texture baking to sculta-texture: ambient occlusion, normal maps and lightmap UVs.**
+- ✅ [FORMA-0013] **Add texture baking to sculta-texture: ambient occlusion, normal maps and lightmap UVs.**
   The swaindrops fork (formaPro) has a tested baker: AO, high-to-low
   normal maps, chart-edge padding, a second UV set for lightmaps, one
   atlas across parts. It rewrites core, so port the methods into our
   add-on under a new FORMA spec. Check upstream PR #265 (forma-gamedev,
   by the author, FORMA-0018) first: it bakes AO and lightmap UVs too.
   Moved up: texture work may be needed sooner (user, 2026-12-08).
+  Shipped as the opt-in tool sculta-gamedev: detail levels, collision
+  shapes, light-map UVs, baked and set pictures, --root.
   **Layman:** Lets Sculta paint shadows and surface detail into textures, as games expect.
   Kind: feature.
   Source: fork-survey-2026-12-08.
@@ -268,7 +271,7 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: feature.
   Source: fork-survey-2026-12-08.
 
-- 📋 [FORMA-0016] **Keep lights and cameras when load_scene() reads a glTF file.**
+- ✅ [FORMA-0016] **Keep lights and cameras when load_scene() reads a glTF file.**
   The cykaan fork (forma-tr) exports lights (KHR_lights_punctual) and
   cameras and restores them in load_scene. It is core code, so offer it
   upstream first. Also from that fork: a size-first release profile
@@ -276,6 +279,7 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   2026-12-26: planned (user). light() and camera() are in since upstream
   #472 and export correctly. Left: load_scene() drops both; run
   2026-12-26.
+  Shipped 2026-12-26.
   **Layman:** Lets a model file carry its own lights and camera angle.
   Kind: feature.
   Source: fork-survey-2026-12-08.
@@ -296,7 +300,7 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: feature.
   Source: fork-survey-2026-12-08.
 
-- 📋 [FORMA-0018] **Port the game-asset tool of upstream PR #265, forma-gamedev.**
+- ✅ [FORMA-0018] **Port the game-asset tool of upstream PR #265, forma-gamedev.**
   The author's game-asset compiler: UVs, lightmap UVs, colliders, LODs,
   baked AO and PBR maps, Godot output. Its MCP server writes to any path:
   add --root, and make it work with sculta-texture. Its baking overlaps
@@ -305,6 +309,8 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   it will never merge there; the code was still downloadable and is kept
   as refs/scratch/pr-265 here (14,000 lines). Do it with FORMA-0013:
   both bake AO and lightmap UVs.
+  Shipped with FORMA-0013 in sculta-gamedev; ported from wrong-nebula's
+  work with faults fixed.
   **Layman:** Brings in the original author's game-asset tool, limited to the project folder.
   Kind: feature.
   Source: fork-survey-2026-12-08.
@@ -327,7 +333,7 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: optimize.
   Source: fork-survey-2026-12-08.
 
-- 📋 [FORMA-0020] **Port the procedural textures of upstream PR #335.**
+- ✅ [FORMA-0020] **Port the procedural textures of upstream PR #335.**
   Opt-in sculta-tex: short material recipes baked to colour, ORM, normal
   and emissive maps, with labels and numbers. Then make our image sets
   work beside it.
@@ -335,6 +341,9 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   it will never merge there; the code was still downloadable and is kept
   as refs/scratch/pr-335 here (39,600 lines). Large to carry alone:
   choose which parts sculta-texture needs first.
+  sculta-recipes: a short text recipe makes colour, surface and bump
+  pictures and a texture set. Painting straight onto a model's shape is
+  left out; it needs core changes and is a separate item.
   **Layman:** Lets Sculta make textures such as wood or metal from a short recipe instead of a picture.
   Kind: feature.
   Source: fork-survey-2026-12-08.
@@ -365,7 +374,7 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: fix.
   Source: fork-survey-2026-12-08.
 
-- 📋 [FORMA-0023] **Let one mesh be the glTF parent of others, as in upstream PR #216.**
+- ✅ [FORMA-0023] **Let one mesh be the glTF parent of others, as in upstream PR #216.**
   Joins parts with several materials without a boolean, and lets one mesh
   parent others (LOD and collision nodes). See which the author picks.
   2026-12-26: planned (user). merge() is in since upstream 058d7f4.
@@ -373,6 +382,7 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   mesh that holds its detail levels; run 2026-12-26. Upstream has turned
   pull requests off, so it will never merge there; the code was still
   downloadable and is kept as refs/scratch/pr-216 here.
+  Shipped 2026-12-26.
   **Layman:** Lets a model keep several materials and its detail levels in one tidy file.
   Kind: feature.
   Source: fork-survey-2026-12-08.
@@ -421,19 +431,23 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: security.
   Source: fork-survey-2026-12-08.
 
-- 📋 [FORMA-0027] **Port the character rigging of upstream PR #250, sculta-rig.**
+- ✅ [FORMA-0027] **Port the character rigging of upstream PR #250, sculta-rig.**
   Opt-in crate for rigged, skinned glTF characters, poses and clips.
   The author has not answered the proposal (issue #249).
   2026-12-26: planned (user). Upstream has turned pull requests off, so
   it will never merge there; the code was still downloadable and is kept
   as refs/scratch/pr-250 here (32,800 lines). A crate of its own; no
   game has asked for it yet.
+  sculta-rig: lists clips, draws a .glb at any moment, compares two
+  files and counts mesh faults. The parts that build one particular
+  character are left out. Giving a Sculta model bones is a separate
+  item.
   **Layman:** Would let Sculta make characters that can move in a game.
   Kind: feature.
   Source: fork-survey-2026-12-08.
   Priority: 5 — No game needs it yet.
 
-- 📋 [FORMA-0028] **Answer malformed MCP requests with an error, as in upstream PR #52.**
+- ✅ [FORMA-0028] **Answer malformed MCP requests with an error, as in upstream PR #52.**
   The npm server drops null, [] and {} requests with no reply and
   answers a wrong-version request as valid; this answers each with
   error -32600 and keeps the session. Low value.
@@ -441,6 +455,7 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   it will never merge there; the code was still downloadable and is kept
   as refs/scratch/pr-52 here (42 lines). null, [] and {} still get no
   reply, from the npm server and the native one; run 2026-12-26.
+  Shipped 2026-12-26.
   **Layman:** Makes the server say what went wrong instead of staying silent.
   Kind: fix.
   Source: fork-survey-2026-12-08.
@@ -824,7 +839,7 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Source: review-code-2026-12-23.
   Priority: 3 — Exact round surfaces become flat facets without a warning.
 
-- 📋 [FORMA-0064] **Keep each part's smoothing when a mixed-smoothing part is cut.**
+- ✅ [FORMA-0064] **Keep each part's smoothing when a mixed-smoothing part is cut.**
   set_output_metadata (core boolean.rs) copies smoothing spans unchanged
   after a boolean, though they are face ranges and the faces have
   changed. Older upstream code; read, not yet run.
@@ -832,6 +847,7 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   ranges at each is a wide change. Cheaper route to try first: mark each
   face of A with a temporary tag per range, then rebuild the ranges from
   the tags on the result and remove them.
+  2026-12-26: shipped in 94351f94.
   **Layman:** Stops smooth and flat areas swapping places after a cut.
   Kind: fix.
   Source: review-code-2026-12-23.
@@ -846,11 +862,12 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Source: review-code-2026-12-23.
   Priority: 4 — The listed shapes keep their fixed sides; nothing breaks.
 
-- 📋 [FORMA-0066] **Find a hole with a finely divided round end in an STL file.**
+- ✅ [FORMA-0066] **Find a hole with a finely divided round end in an STL file.**
   detect_cylinders (core features.rs) joins the first rings of a round
   end to the hole's wall, then rejects the whole group. Reproduced
   2026-12-23: a hole r=2 mm, 4 mm deep, ending in sphere(2, segs=64,
   rings=32), saved as STL, gives 0 detected bores; rings=16 gives 1.
+  2026-12-26: shipped in 7f66ca6b.
   **Layman:** Lets the print check see round-bottomed holes in detailed STL files.
   Kind: fix.
   Source: review-code-2026-12-23.
@@ -1142,8 +1159,9 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Source: review-code-2026-12-24.
   Priority: 3 — A documented selector gives an error.
 
-- 📋 [FORMA-0099] **Export hollow parts to STEP with exact surfaces.**
+- ✅ [FORMA-0099] **Export hollow parts to STEP with exact surfaces.**
   One sealed cavity makes the whole part export as flat facets (core export.rs, step_brep.rs has no voids). Read 2026-12-24, not yet run: sphere(10) with sphere(5) cut out.
+  2026-12-26: shipped in 21ada970.
   **Layman:** Keeps round surfaces round in CAD files of hollow parts.
   Kind: fix.
   Source: review-code-2026-12-24.
@@ -1229,3 +1247,222 @@ Work on the milnet01/forma fork only. The author's roadmap is the root `ROADMAP.
   Kind: chore.
   Source: review-code-2026-12-24.
   Priority: 3 — Large speed gain, but it overlaps most of the fork's fixes.
+
+## FP03 — Back within the author's limits
+
+- ✅ [FORMA-0110] **Bring the program and the WASM file back under the author's size limits.**
+  CONTRIBUTING.md rule 1 allows 7,800,000 bytes for the native program and
+  3,200,000 for wasm/sculta.wasm. On 2026-12-26 the fork had 7,924,952 and
+  3,260,637, and its scripts/check_budgets.py was raised to 8,200,000 and
+  3,400,000. Upstream's own wasm at v0.5.1 is 3,333,279, over its limit too.
+  Measure where the bytes go, cut, then put the author's two numbers back in
+  check_budgets.py.
+  2026-12-26: shipped in d5fdaa27. Program 7,551,592 bytes, WASM
+  3,183,845; the author's two limits are back.
+  **Layman:** Makes Sculta small again, as its author asks, without losing features.
+  Kind: optimize.
+  Source: user-request-2026-12-26.
+  Priority: 2 — The author set the limit and the fork moved it.
+
+- 📋 [FORMA-0111] **Keep the core within the author's limits as features are added.**
+  New features go in an add-on crate unless they are small and general
+  (CONTRIBUTING.md rule 4). The gate already fails past the numbers in
+  check_budgets.py; with the author's numbers back, no change may raise them.
+  Each core item in FP04 states what it added in bytes.
+  **Layman:** Stops the fork from drifting away from the author's rules again.
+  Kind: chore.
+  Source: user-request-2026-12-26.
+  Priority: 3 — Follows from the item above.
+
+## FP04 — Catching up with Blender and similar tools
+
+Checked against Blender's manual and the documentation of OpenSCAD, BOSL2,
+build123d, Zoo, Manifold, trimesh and gltf-transform on 2026-12-26. Each gap
+was run or searched for in Sculta first.
+
+- ✅ [FORMA-0112] **Document the commands the built-in help never mentions.**
+  Run 2026-12-26: hull, heightfield, include, slope, box_uv, grid_on, merge,
+  capsule, ellipsoid, load_csv, conform, nurbs_surface, bevel_gear, worm,
+  scatter options and more work but appear in no `sculta spec` text; nor do
+  tag selectors or their and/or/not forms. Put them in topic pages, so the
+  always-sent text and the MCP tool list do not grow, and add a test that
+  every accepted command is named somewhere. Let a topic also be a command
+  name, answering with that command's usage (Blender's own MCP server has a
+  searchable manual).
+  Shipped 2026-12-26. Correction: face and edge selectors joined with
+  and/or/not have no script form; only assert takes them.
+  **Layman:** An AI can only use what the help tells it about; dozens of working commands are hidden.
+  Kind: doc.
+  Source: user-request-2026-12-26.
+  Priority: 1 — Cheapest gain: the features already exist.
+
+- 📋 [FORMA-0113] **Allow a loose solid inside a hollow part in strict mode.**
+  Run 2026-12-26: sphere(10) | cut(sphere(7)) | add(sphere(3)) is refused as
+  "3 components overlap" though the ball touches nothing. The check (core
+  scene.rs) should compare a solid with the material around it, not with the
+  filled outer shell.
+  **Layman:** A ball in a cage or a rattle is refused today, though nothing touches.
+  Kind: fix.
+  Source: user-request-2026-12-26.
+  Priority: 3 — A wrong refusal, but in a rare shape.
+
+- 📋 [FORMA-0114] **Turn a profile through part of a circle, or along a rising spiral.**
+  revolve() has no angle: it always goes the full circle (run 2026-12-26).
+  Blender's Screw modifier has angle and rise. Add angle= and rise= to
+  revolve(), with flat end caps.
+  **Layman:** Makes pipe bends, arches, springs and spiral stairs from any outline.
+  Kind: feature.
+  Source: user-request-2026-12-26.
+  Priority: 2 — Common shape, small change.
+
+- 📋 [FORMA-0115] **Place copies along a path, turned to follow it.**
+  inst() takes positions and rotations but nothing works them out from a
+  curve. Blender has Curve to Points, BOSL2 path_copies. Add along=path with
+  n= or spacing= to inst(); copies stay instances.
+  **Layman:** Makes fences, chains, rivet lines and track links in one line.
+  Kind: feature.
+  Source: user-request-2026-12-26.
+  Priority: 2 — Often needed for game scenery.
+
+- 📋 [FORMA-0116] **Give a tube a different thickness at each point.**
+  tube(r=[...]) is refused with "expected number"; sweep(scales=) covers a
+  single rail only (run 2026-12-26). Blender's Skin modifier also joins
+  branches: a second step, in an add-on if it is large.
+  **Layman:** Makes branches, tentacles, horns and roots that thicken and thin.
+  Kind: feature.
+  Source: user-request-2026-12-26.
+  Priority: 3 — sweep(scales=) covers part of it.
+
+- 📋 [FORMA-0117] **Set script values from outside, and keep named sets of them.**
+  sculta eval has no -D option (run 2026-12-26). OpenSCAD has -D name=value and
+  saved parameter sets. Add -D and a JSON file of sets to the CLI; over MCP a
+  second eval call that changes a value already works.
+  **Layman:** Makes ten variants of a crate or rock from one script without editing it.
+  Kind: feature.
+  Source: user-request-2026-12-26.
+  Priority: 2 — Saves tokens on every variant.
+
+- 📋 [FORMA-0118] **Pick faces and edges by measure and order.**
+  Selectors know directions, tags, extremes and slope. build123d and Zoo also
+  pick by length, area, position and shape, sorted, with first or last n. Add
+  these to the existing selector grammar (core selector.rs).
+  **Layman:** Lets a script say 'the longest edge' or 'the two highest faces' instead of guessing.
+  Kind: feature.
+  Source: user-request-2026-12-26.
+  Priority: 3 — Tags and and/or/not already cover many cases.
+
+- 📋 [FORMA-0119] **Compare two versions of a part.**
+  eval reports sizes and volume after an edit, not where material changed.
+  agentcad reports shared, added and removed volume. Do it with the boolean
+  engine from a checkpoint, as an option of inspect, so there stay 4 tools.
+  **Layman:** Shows exactly what an edit added, removed or broke, without a new picture.
+  Kind: feature.
+  Source: user-request-2026-12-26.
+  Priority: 3 — Helps an AI check its own edit cheaply.
+
+- 📋 [FORMA-0120] **Control texture seams, detail level and shared texture space.**
+  unwrap() takes only angle and margin; box_uv() is the one projection. Blender
+  has chosen seams, cylinder and sphere projection, equal picture detail per
+  metre, and identical pieces sharing one patch. Needed before baking pays
+  off (FORMA-0013).
+  **Layman:** Textures come out evenly sharp, with seams where they do not show.
+  Kind: feature.
+  Source: user-request-2026-12-26.
+  Priority: 2 — Texturing is a main goal of the fork.
+
+- 📋 [FORMA-0121] **Join parts by named connection points.**
+  on(), align() and pivot() exist. build123d joints and BOSL2 attachments let a
+  part carry named points with a direction, and mate two of them; hinges keep
+  their axis, which swing_clear() could then use.
+  **Layman:** Puts a wheel on an axle by name instead of by worked-out numbers.
+  Kind: feature.
+  Source: user-request-2026-12-26.
+  Priority: 3 — Fewer placement mistakes by an AI.
+
+- 📋 [FORMA-0122] **Add see-through and face-direction preview views.**
+  --mode has shaded, section, wire and scale. Blender's viewport also has X-ray
+  and red back faces. Flat cards are where a wrong side matters most.
+  **Layman:** Shows hidden parts and inside-out faces at a glance.
+  Kind: feature.
+  Source: user-request-2026-12-26.
+  Priority: 4 — Strict mode already refuses inside-out solids.
+
+- 📋 [FORMA-0123] **Report the centre of mass and inertia of a part.**
+  volume() exists; centroid() is an unknown function (run 2026-12-26). trimesh
+  reports both. Add mass_center(part) and inertia to features(part).
+  **Layman:** Gives a game's physics the right balance point for a prop.
+  Kind: feature.
+  Source: user-request-2026-12-26.
+  Priority: 4 — Small; useful for physics props.
+
+- 📋 [FORMA-0124] **Break a solid into pieces.**
+  bisect() makes one cut at a time. Blender has Cell Fracture. Cut by cells
+  around scattered points in the game-asset add-on (FORMA-0018).
+  **Layman:** Makes rubble, broken pots and walls that can be destroyed.
+  Kind: feature.
+  Source: user-request-2026-12-26.
+  Priority: 4 — Wanted by games, but no project has asked yet.
+
+- 📋 [FORMA-0125] **Order and compress meshes and textures for fast drawing.**
+  GLB output drops duplicates but does not order triangles for the graphics
+  card, compress meshes (EXT_meshopt_compression) or write KTX2 textures.
+  gltf-transform and meshoptimizer do. Goes in the game-asset add-on; check
+  which of them our games can read first.
+  **Layman:** Models load faster and use less video memory.
+  Kind: feature.
+  Source: user-request-2026-12-26.
+  Priority: 4 — Depends on what each engine reads.
+
+- 📋 [FORMA-0126] **Turn a picture into a raised surface.**
+  heightfield() takes typed numbers only; core reads no pictures. OpenSCAD's
+  surface() does. Goes in sculta-texture, which already reads PNG and JPEG.
+  **Layman:** Makes terrain or an embossed logo from an image.
+  Kind: feature.
+  Source: user-request-2026-12-26.
+  Priority: 4 — Small, and the parts exist.
+
+- 📋 [FORMA-0127] **Cover a surface with a repeated raised pattern.**
+  map_surface() wraps a detail mesh made by hand. BOSL2 has named textures for
+  swept and turned surfaces. Offer them as macros in an includable file
+  first; that costs the core nothing.
+  **Layman:** Real bricks, planks, treads or knurling in one line.
+  Kind: feature.
+  Source: user-request-2026-12-26.
+  Priority: 4 — map_surface() does it with more typing.
+
+- 📋 [FORMA-0128] **Build shapes from a formula.**
+  remesh() and smooth_add() already hold a distance-field mesher, but no script
+  formula reaches it. Manifold and libfive have this. Add-on.
+  **Layman:** Makes lattices and sponge-like shapes that cannot be cut from blocks.
+  Kind: feature.
+  Source: user-request-2026-12-26.
+  Priority: 5 — No project needs it yet.
+
+- 📋 [FORMA-0129] **Write FBX without Blender.**
+  FBX export goes through an installed Blender (core write_fbx_from_glb_bytes).
+  Add-on; the format has no public specification, so test against real tools.
+  **Layman:** Lets older game tools that only read FBX take Sculta models directly.
+  Kind: feature.
+  Source: user-request-2026-12-26.
+  Priority: 4 — Works today where Blender is installed.
+
+- 📋 [FORMA-0130] **Give a Sculta model bones and animation clips.**
+  Sculta writes still models; only build and turntable animations exist. Upstream
+  PR #250 animates one character of its own and offers no way to attach bones
+  to a script's parts. Start without skinning: a small file names the bones,
+  the parts each one moves and the key poses, and an add-on writes them as
+  node animation in the GLB. Smooth skinning comes after that works.
+  **Layman:** A door that opens or a character that walks, made in Sculta and played in a game.
+  Kind: feature.
+  Source: user-request-2026-12-26.
+  Priority: 3 — The largest gap for games; sculta-rig can already check the result.
+
+- 📋 [FORMA-0131] **Paint a texture recipe onto the shape of a model.**
+  sculta-recipes makes repeating pictures and refuses recipes that read the
+  model's shape (edge, wpos, n, ao). Upstream PR #335 bakes those straight
+  onto the surface, with changes to the core. Find out first whether the
+  add-on can do it from a finished GLB, which would cost the core nothing.
+  **Layman:** Worn edges, dirt in corners and moss on top, placed by the shape itself.
+  Kind: feature.
+  Source: user-request-2026-12-26.
+  Priority: 4 — Repeating pictures cover most needs, and this needs core changes.
