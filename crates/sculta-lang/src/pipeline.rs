@@ -1252,6 +1252,15 @@ fn max_pipe_positional(op_name: &str) -> Option<usize> {
     })
 }
 
+/// True for every command a script can call or pipe into, under any of its names.
+pub(crate) fn is_command(name: &str) -> bool {
+    CALL_NAMES.contains(&name)
+        || PIPE_OP_NAMES.contains(&name)
+        || matches!(name, "concat" | "assert" | "def")
+        || allowed_call_kwargs(name).is_some()
+        || allowed_pipe_kwargs(name).is_some()
+}
+
 fn check_positional_count(
     n: usize,
     max: Option<usize>,
@@ -3006,12 +3015,31 @@ impl<'a> Parser<'a> {
         self.parse_pipe()
     }
 
+    /// True when `and`, `or` or `not` joins the condition that starts here. A single comparison is
+    /// left to `assert` itself, which can then report both of its values.
+    fn condition_has_bool_op(&self) -> bool {
+        let mut depth = 0usize;
+        for (tok, _) in &self.toks[self.pos..] {
+            match tok {
+                Tok::LParen | Tok::LBracket => depth += 1,
+                Tok::RParen | Tok::RBracket => depth = depth.saturating_sub(1),
+                Tok::Comma | Tok::Newline | Tok::Eof if depth == 0 => return false,
+                Tok::Ident(s) if depth == 0 && matches!(s.as_str(), "and" | "or" | "not") => return true,
+                _ => {}
+            }
+        }
+        false
+    }
+
     fn parse_assert_stmt(&mut self) -> Result<(), String> {
         let assert_line = self.line();
         let ctx = format!("line {assert_line}: assert");
         self.advance(); // 'assert'
-        let (lhs, _, _, _) = self.parse_pipe_impl(false)?;
-        let (ok, detail) = if is_cmp_tok(self.peek()) {
+        let compound = self.condition_has_bool_op();
+        let (lhs, _, _, _) = if compound { self.parse_or_certified()? } else { self.parse_pipe_impl(false)? };
+        let (ok, detail) = if compound {
+            (val_is_truthy(&lhs), "condition evaluated to false".to_string())
+        } else if is_cmp_tok(self.peek()) {
             let op = self.bump();
             let (rhs, _, _, _) = self.parse_pipe_impl(false)?;
             eval_comparison(&op, &lhs, &rhs, &ctx)?
@@ -6051,10 +6079,15 @@ impl<'a> Parser<'a> {
                 };
                 let mut face_indices: Vec<Vec<usize>> = Vec::with_capacity(face_rows.len());
                 for (fi, row) in face_rows.iter().enumerate() {
-                    let Val::List(idxs) = row else {
-                        return Err(format!(
-                            "{ctx}: face {fi} must be a tuple/list of vertex indices"
-                        ));
+                    // Three plain numbers are kept as a point, so a triangle arrives as one.
+                    let triangle;
+                    let idxs: &[Val] = match row {
+                        Val::List(idxs) => idxs,
+                        Val::Num3(v) => {
+                            triangle = v.map(Val::Num);
+                            &triangle
+                        }
+                        _ => return Err(format!("{ctx}: face {fi} must be a tuple/list of vertex indices")),
                     };
                     let mut fv = Vec::with_capacity(idxs.len());
                     for item in idxs {

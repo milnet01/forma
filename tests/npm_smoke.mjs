@@ -972,8 +972,8 @@ section(flange, 0.0)
   assert.equal(mcpResponses[1].result.tools[0].inputSchema.properties.part.type, "string");
   const inspectTool = mcpResponses[1].result.tools.find((t) => t.name === "inspect");
   assert.ok(
-    inspectTool.inputSchema.properties.topic.enum.includes("normals"),
-    `inspect topic enum must advertise normals: ${JSON.stringify(inspectTool.inputSchema.properties.topic.enum)}`
+    inspectTool.inputSchema.properties.topic.description.includes("normals"),
+    `inspect topic must advertise normals: ${JSON.stringify(inspectTool.inputSchema.properties.topic)}`
   );
   assert.deepEqual(mcpResponses[1].result.tools[0].inputSchema.properties.out.type, ["string", "array"]);
   const exportTool = mcpResponses[1].result.tools.find((t) => t.name === "export");
@@ -1541,7 +1541,7 @@ section(flange, 0.0)
   );
   assert.ok(prResps[3].result.messages[0].content.text.includes("flange"));
   assert.equal(prResps[4].error.code, -32602);
-  assert.equal(prResps[5].result.resources.length, 8);
+  assert.equal(prResps[5].result.resources.length, 9);
   assert.ok(prResps[6].result.contents[0].text.includes("deform("));
   assert.equal(prResps[7].error.code, -32602);
   console.log("PASS 8/8: MCP prompts and resources");

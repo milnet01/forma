@@ -174,6 +174,7 @@ Query via `sculta spec --topic <name>`, `npx sculta-3d spec --topic <name>`, `GE
 | `uv` | `uv`, `normals` | `smooth(angle=35, weighted=true)`, `flat()`, `unwrap(angle=45, margin=0.01)`, `decimate(ratio=0.5, faces=)` |
 | `remesh` | `remesh` | `repair(weld_tol=0.0, fill_holes=true, fix_winding=true)`, `remesh(voxel_size=0.0)` (`0` = auto `diag/28`), `bisect(normal=(0,0,1), offset=0.0, clear_inner=false)`, `load("path.glb\|obj\|stl", yup=)` |
 | `scene` | `scene` | Declarative `assert` contracts (`grounded`, `connected`, `swing_clear`, `slide_clear`), multi-object scene graph export & rendering (`--scene` in CLI, `scene: true` in MCP `export` for `.glb`, `.blend`, `.obj`, `.3mf`, `.stl`, `.step`, `.png`, and `.svg`, `exportSceneBytes(format)` in JS/TS); `_`-prefixed locals and `del("name")`. |
+| `more` | `more` | Further shapes (`hull`, `capsule`, `facets`, `heightfield`, ...), `merge`, `imprint`, `grid_on`, face and edge selectors, numbers and lists, file loading, `camera`, `light`, and the other names of each command. Any command name also works as a topic and gives its own help line. |
 | `stdlib` | `stdlib`, `lib`, `library`, `hardware`, `macros`, `idioms` | Lazy catalog of 8 verified strict-watertight industrial-design `def` macros (`cbore_hole`, `heatset_boss`, `snap_hook`, `gusset`, `pip_hinge_leaf`, `living_hinge_cuts`, `d_shaft`, `oring_groove`) at zero base-schema tokens. |
 
 ## Invariant metrics (`MeshInvariants`)

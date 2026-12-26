@@ -335,7 +335,7 @@ fn main() {
                     "--topic" | "-t" => {
                         if option_value(&args, i).is_none() {
                             eprintln!(
-                                "ERR: --topic requires value (patterns|deform|curves|uv|remesh|scene|stdlib|limits)"
+                                "ERR: --topic requires value (patterns|deform|curves|uv|remesh|scene|stdlib|limits|more)"
                             );
                             process::exit(2);
                         }

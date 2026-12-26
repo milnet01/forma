@@ -105,6 +105,7 @@ const SPEC_RESOURCE_TOPICS: &[(&str, &str)] = &[
     ("normals", "Smooth normals, tangents, UVs, and vertex color baking"),
     ("remesh", "Voxel remesh, topology repair, plane bisect, and asset load"),
     ("scene", "Multi-part hierarchy, assertions, lint intents, and instancing"),
+    ("more", "Further shapes, face and edge selectors, numbers, files, cameras, and lights"),
 ];
 
 fn prompts_list() -> Value {
@@ -279,8 +280,7 @@ fn tools_schema() -> Value {
                     "part": { "type": "string" },
                     "topic": {
                         "type": "string",
-                        "enum": ["patterns", "deform", "curves", "uv", "normals", "remesh", "scene", "stdlib", "limits"],
-                        "description": "Spec topic."
+                        "description": "Topic (patterns, deform, curves, uv, normals, remesh, scene, stdlib, limits, more) or command name"
                     }
                 }
             }
@@ -1302,6 +1302,7 @@ mod tests {
                 "sculta://spec/normals",
                 "sculta://spec/remesh",
                 "sculta://spec/scene",
+                "sculta://spec/more",
             ]
         );
         for uri in uris {
@@ -1422,13 +1423,8 @@ mod tests {
         let schema = tools_schema();
         let tools = schema.as_array().unwrap();
         let inspect = tools.iter().find(|t| t["name"] == "inspect").unwrap();
-        let topics = inspect["inputSchema"]["properties"]["topic"]["enum"]
-            .as_array()
-            .unwrap();
-        assert!(
-            topics.iter().any(|t| t == "normals"),
-            "inspect topic enum must advertise `normals`: {topics:?}"
-        );
+        let topics = inspect["inputSchema"]["properties"]["topic"]["description"].as_str().unwrap();
+        assert!(topics.contains("normals"), "inspect topic must advertise `normals`: {topics}");
 
         let mut scene = Scene::new();
         let served = handle_tool_call(&mut scene, "inspect", &json!({ "topic": "normals" }));
@@ -1489,11 +1485,12 @@ mod tests {
         let tools = schema.as_array().unwrap();
         let inspect = tools.iter().find(|t| t["name"] == "inspect").unwrap();
         let topic_prop = &inspect["inputSchema"]["properties"]["topic"];
-        assert_eq!(
-            topic_prop["enum"],
-            json!(["patterns", "deform", "curves", "uv", "normals", "remesh", "scene", "stdlib", "limits"])
-        );
-        assert!(topic_prop["description"].as_str().is_some());
+        // No enum: a command name is a topic too.
+        assert!(topic_prop["enum"].is_null());
+        let listed = topic_prop["description"].as_str().unwrap();
+        for topic in ["patterns", "deform", "curves", "uv", "normals", "remesh", "scene", "stdlib", "limits", "more"] {
+            assert!(listed.contains(topic), "{topic} not in: {listed}");
+        }
 
         let export = tools.iter().find(|t| t["name"] == "export").unwrap();
         assert!(export["inputSchema"]["properties"]["scene"]["description"].as_str().is_some());

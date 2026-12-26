@@ -98,7 +98,7 @@ Convert 3D/2D assets and `.sculta` scripts across 20 formats:
 
 ### `spec`
 
-- Both CLIs: `spec [--dialect pipe|compact] [--topic <deform|curves|uv|normals|remesh|scene|stdlib|limits>] [--gbnf]` (also accepts topic as a positional argument, e.g. `sculta spec stdlib`).
+- Both CLIs: `spec [--dialect pipe|compact] [--topic <deform|curves|uv|normals|remesh|scene|stdlib|limits|more>] [--gbnf]` (also accepts topic as a positional argument, e.g. `sculta spec stdlib`, and any command name, e.g. `sculta spec hull`).
 - Preview render mode flag on `eval`/`render`/`lint`/`draw`: `--mode shaded|section|wire|scale` (`section` = mid-plane cutaway with hatched cap; `wire` = clay + full mesh edge overlay; `scale` = orthographic ruler ticks + scale bar); pass `--aa` for opt-in 2x supersampled antialiasing on PNG previews.
 
 ### `doctor`

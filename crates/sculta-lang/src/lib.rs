@@ -241,7 +241,7 @@ bevel(edges,w,segs=1) [vertical|top_rim|bottom_rim|outer_rim|sharp|seam|between(
 move(x,y,z) rot(rx,ry,rz) scale(sx,sy,sz) align(x|y|z,min|center|max,val) on(base) align_z0(z)
 mat(name,color=(r,g,b[,a]),metallic=0,roughness=0.5,alpha=1,emissive=(r,g,b),transmission=0,double_sided=false) color(r,g,b[,a]) smooth(angle=35) flat() group(path) inst(p,at=,rot=,group=) units("mm") [m|cm|mm|um|in|ft] clearance(a,b) section(part,z) features(part)
 Limits: 4096 stmts, 200k faces/part, 2048 range, 512 at/batch, 32768 comp, 16/8192 macro, 256 array (64 overlap); inst() for copies.
-Topics: patterns(multi-part hero props,visual refinement) deform(solidify,deform,map_surface,smooth_add/cut) curves(bezier,nurbs,sweep,rect2d/fillet2d/cut2d,card/poly2d flat) uv(unwrap,tangents,decimate,vcolor) remesh(remesh,repair,bisect,load) scene(group,inst,assert,swing_clear) stdlib(cbore,heatset,snap,gusset,hinge,d_shaft,oring) limits"#;
+Topics: patterns(multi-part hero props,visual refinement) deform(solidify,deform,map_surface,smooth_add/cut) curves(bezier,nurbs,sweep,rect2d/fillet2d/cut2d,card/poly2d flat) uv(unwrap,tangents,decimate,vcolor) remesh(remesh,repair,bisect,load) scene(group,inst,assert,swing_clear) stdlib(cbore,heatset,snap,gusset,hinge,d_shaft,oring) limits more(hull,capsule,heightfield,merge,camera,light,selectors,math), or any command name"#;
 
 /// Compact 1-line usage signature for progressive-topic ops, attached inline on errors to save an `inspect(topic=...)` turn.
 pub fn op_usage_hint(name: &str) -> Option<&'static str> {
@@ -291,7 +291,35 @@ pub fn op_usage_hint(name: &str) -> Option<&'static str> {
     }
 }
 
-/// Progressive on-demand domain specs (loaded only when requested).
+const SPEC_TOPICS: &[&str] = &["patterns", "deform", "curves", "uv", "remesh", "scene", "stdlib", "limits", "more"];
+
+/// The help line of one command, such as `hull`: its signature, not a passing mention.
+fn command_help(name: &str) -> Option<&'static str> {
+    if !pipeline::is_command(name) {
+        return None;
+    }
+    if let Some(usage) = op_usage_hint(name) {
+        return Some(usage);
+    }
+    let is_name = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let line_with = |text: &'static str, before: &str, after: &str| {
+        text.lines().find(|line| {
+            line.match_indices(name).any(|(at, _)| {
+                let (left, rest) = (&line[..at], &line[at + name.len()..]);
+                !left.ends_with(is_name) && !rest.starts_with(is_name) && left.ends_with(before) && rest.starts_with(after)
+            })
+        })
+    };
+    let topics = || ["deform", "curves", "uv", "remesh", "scene", "more"].iter().filter_map(|t| spec_topic(t).ok());
+    // Other names for a command, `sin` and `assert` stand without a bracket.
+    let other_names = spec_topic("more").ok().and_then(|text| text.lines().last());
+    line_with(SPEC_PIPE, "", "(")
+        .or_else(|| topics().find_map(|text| line_with(text, "`", "(")))
+        .or_else(|| topics().find_map(|text| line_with(text, "", "(")))
+        .or_else(|| other_names.into_iter().chain(spec_topic("scene")).chain([SPEC_PIPE]).find_map(|text| line_with(text, "", "")))
+}
+
+/// Progressive on-demand domain specs (loaded only when requested). A command name gives its line.
 pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
     match topic.trim().to_lowercase().as_str() {
         "patterns" => Ok(
@@ -343,7 +371,7 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
         ),
         "scene" => Ok(
             "Sculta-Pipe // Multi-Object Scene Graph, Contracts & Instancing:\n\
-             - `assert <expr> [, \"msg\"]` — declarative spatial & kinematic contract (supports `== != < <= > >=`; fails with invariant violation + rollback): `grounded(part, z=0, tol=1e-4)`, `connected([part], tol=1e-4)`, `clearance(a, b)`, `swing_clear(moving, obstacle, origin=, axis=, deg=, steps=24, tol=0)`, `slide_clear(moving, obstacle, dir=, dist=, steps=24, tol=0)`, `section_loops(part, z)`, `section_area(part, z)`, `volume(part)`, `size_x/y/z(part)`, `tris(part)` or `tris()` for the whole scene with every copy (triangle budget: `assert tris() <= 5000`).\n\
+             - `assert <expr> [, \"msg\"]` — declarative spatial & kinematic contract (supports `== != < <= > >=`; fails with invariant violation + rollback): `grounded(part, z=0, tol=1e-4)`, `connected([part], tol=1e-4)`, `clearance(a, b)`, `swing_clear(moving, obstacle, origin=, axis=, deg=, steps=24, tol=0)`, `slide_clear(moving, obstacle, dir=, dist=, steps=24, tol=0)`, `section_loops(part, z)`, `section_area(part, z)`, `volume(part)`, `size_x(part)` `size_y(part)` `size_z(part)`, `tris(part)` or `tris()` for the whole scene with every copy (triangle budget: `assert tris() <= 5000`).\n\
              - `part = expr | group(\"pavilion/drum\")` or `group(\"pavilion/drum\", [\"a\", \"b\"])` — build nested glTF parents. Both forms accept pivot=\"origin\" (default), \"base\", \"center\" or (x,y,z) in world units. Bounds include all descendants.\n\
              - `inst(proto, at=[(x,y,z),...], rot=[(rx,ry,rz),...], scale=..., group=\"pavilion/grille\", name=\"bar\")` — spawn lightweight instances sharing 1 `Arc<PolyMesh>` prototype (O(1) RAM, 1-line observe summary, shared glTF mesh).\n\
              - `part | decal_anchor(\"label\", size=(w,h[,d]), at=(x,y,z), normal=(0,0,1), up=(0,1,0), mode=\"foil_sticker\")` — attach an OBB decal projection frame (auto-transforms with part & exports in glTF `extras` / `asset.extras.sculta_decals`).\n\
@@ -385,7 +413,33 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
              - Segment ranges: `bevel` segs 1..8 (rims, vertical edges and shape= 1..32); `grid_on` 1,024 openings per face; `revolve`/`pipe` segs 3..128; `loft` segs 8..128; `torus` segs 3..96, rings 3..48; `sphere` rings 3..48\n\
              - Imports (`load`/`load_scene`): 32 MB file size, 200,000 faces, 4,096 instances, 16,384 node visits; MCP frame limit 16 MiB"
         ),
-        other => Err(format!("unknown spec topic '{other}' (valid: patterns, deform, curves, uv, remesh, scene, stdlib, limits)")),
+        "more" => Ok(
+            "Sculta-Pipe // More Shapes, Selectors, Numbers, Files & Views:\n\
+             Shapes (all take at=, z0=, rot=):\n\
+             - `ellipsoid(rx, ry, rz, segs=32, rings=)`; `capsule(r, h, segs=32, axis=z)` — `h` is the straight part, without the round ends\n\
+             - `hull(a, b, ...)`, `hull([(x,y,z), ...])` or `[a, b] | hull()` — smallest convex solid around parts or points\n\
+             - `facets([(x,y,z), ...], [(i,j,k, ...), ...], t=, offset=0, tags=[\"name\", ...])` — solid from corners and faces; an open sheet needs a thickness `t`; one tag per face\n\
+             - `nurbs_surface([[(x,y,z), ...], ...], degree_u=2, degree_v=2, tol=0.01, t=0.05, weights=, wrap_u=false)` — curved sheet over a grid of control points\n\
+             - `heightfield(grid | \"file.csv\" | \"file.asc\", cell=1, base=0, z_scale=1)` — terrain solid from rows of heights\n\
+             - `conform([(x,y), ...], onto=part, t=0.05, dir=(0,0,-1), offset=0)` — patch that follows the surface it is projected on\n\
+             - `bevel_gear(teeth, m=1, cone=45, face_width=, pressure_angle=20, bore=0)`; `worm(m, starts=1, length=, r=0)`\n\
+             2D profiles: `superellipse(a, b, n=2.5, segs=48)`, `lens(length, width, segs=32)`. Path through every point: `spline([(x,y,z), ...], segs=12, closed=false)`\n\
+             Ops:\n\
+             - `merge(a, b, ...)` or `[a, b] | merge()` — one part from several without a union; overlaps stay, each keeps its material\n\
+             - `part | imprint([(x,y), ...], faces=top, tag=\"logo\")` — draws an outline or `text3d` into flat faces, ready for `extrude(\"tag:logo\", d)`\n\
+             - `part | grid_on(front, du=, dv=, w=0.05, d=0.1, offset=1)` — returns only the bars over a flat face; give the spacing `du`, `dv` or both (`offset`: 1 outside, 0 centered, -1 sunk in); `add` or `cut` them\n\
+             - `part | offset(d)` — moves the whole surface out (negative: in); `part | box_uv(scale=1, axis=, rect=(u0,v0,u1,v1))` — flat texture mapping from six sides\n\
+             Face selectors (`faces=`, extrude, inset, grid_on): top bottom front back left right sides all, \"max_x\" \"min_x\" (also y, z), \"z>1\" \"x<0\", `slope(min_deg, max_deg)` (0 faces up, 90 is a wall, 180 faces down), \"tag:name\" (tags from `facets`, `imprint`)\n\
+             Edge selectors (bevel), besides the usual: horizontal boundary \"sharp:60\" (degrees) `on(top)` `between(top, slope(80, 100))`\n\
+             Numbers: `clamp(x, lo, hi)` `lerp(a, b, t)` `smoothstep(e0, e1, x)` `pow(x, n)` `hypot(a, b)` `exp(x)` `log(x)` (natural) `sign(x)` `min(..)` `max(..)` `floor(x)` `ceil(x)` `round(x)` `deg(rad)` `rad(deg)` `rand(i, seed=0)` (0 to 1, the same every run)\n\
+             Lists: `linspace(start, stop, n)` `rev(list)` `concat(a, b, ...)`. Files: `load_csv(\"f.csv\", header=false, sep=\",\")` `load_json(\"f.json\", key=\"a.b\")` `include(\"lib.sculta\")`\n\
+             - `load_scene(\"f.glb\", yup=)` — every part under its own name; `load_solid(\"f.glb\")` — all its parts joined into one solid\n\
+             - `camera(eye=, target=(0,0,0), fov=35, name=)`, `light(\"directional\"|\"point\"|\"spot\", at=, target=, color=(1,1,1), intensity=1, inner_cone=15, outer_cone=30)`, `sun(at=, target=, color=, intensity=1)` — saved in .glb for the game or renderer; previews here ignore them\n\
+             - `chord_tol(0.01)` — choose segments so round shapes stay this close to true; `checkpoint(\"a\")` / `rollback(\"a\")` inside one script; `undo()` takes back an earlier eval\n\
+             Same command, other name: cylinder prism = cyl; frustum = cone; hollow_cyl = pipe; helix = thread; text = text3d; rrect = rect2d; ellipse = ellipse2d; bspline = nurbs; curve = spline; import = load; union = add; sub diff = cut; sadd scut sintersect = smooth_add smooth_cut smooth_intersect; translate = move; rotate = rot; place_on = on; pattern_linear = array; pattern_radial = radial; subdiv = subsurf; material = mat; lod = decimate; bake_color = vcolor; anchor = decal_anchor; instance = inst; facts = features; remove = del; unit = units"
+        ),
+        other => command_help(other)
+            .ok_or_else(|| format!("unknown spec topic '{other}' (valid: {}, or a command name)", SPEC_TOPICS.join(", "))),
     }
 }
 

@@ -26,6 +26,7 @@ const SPEC_RESOURCE_TOPICS = [
   ["normals", "Smooth normals, tangents, UVs, and vertex color baking"],
   ["remesh", "Voxel remesh, topology repair, plane bisect, and asset load"],
   ["scene", "Multi-part hierarchy, assertions, lint intents, and instancing"],
+  ["more", "Further shapes, face and edge selectors, numbers, files, cameras, and lights"],
 ];
 
 function buildPromptsList() {
@@ -205,8 +206,7 @@ function buildToolsSchema(specPipe) {
           part: { type: "string" },
           topic: {
             type: "string",
-            enum: ["patterns", "deform", "curves", "uv", "normals", "remesh", "scene", "stdlib", "limits"],
-            description: "Spec topic.",
+            description: "Topic (patterns, deform, curves, uv, normals, remesh, scene, stdlib, limits, more) or command name",
           },
         },
       },
